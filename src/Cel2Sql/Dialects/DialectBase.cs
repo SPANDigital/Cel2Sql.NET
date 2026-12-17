@@ -72,10 +72,10 @@ public abstract class DialectBase : IDialect
 
     /// <summary>
     /// Default <c>string(bool)</c>: a plain cast to the dialect's string type, which gives
-    /// <c>true</c>/<c>false</c> on the dialects with a boolean type. MySQL and SQLite, where
-    /// a boolean is the integer 1 or 0, override this.
+    /// <c>true</c>/<c>false</c>, and NULL for NULL, on the dialects with a boolean type. MySQL
+    /// and SQLite, where a boolean is the integer 1 or 0, override this.
     /// </summary>
-    public virtual void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr)
+    public virtual void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr, bool canBeNull)
     {
         w.Append("CAST(");
         writeExpr();
@@ -85,13 +85,37 @@ public abstract class DialectBase : IDialect
     }
 
     /// <summary>
-    /// The <c>CASE</c> form of <c>string(bool)</c> for dialects without a boolean type.
+    /// The <c>CASE</c> form of <c>string(bool)</c> for dialects without a boolean type. A
+    /// boolean literal cannot be NULL and gets the short form with ELSE. Anything else gets a
+    /// branch for false and no ELSE, so that NULL stays NULL: with <c>ELSE 'false'</c> a NULL
+    /// boolean would become the string <c>false</c>.
     /// </summary>
-    protected static void WriteBoolNameCase(StringBuilder w, SqlWriter writeExpr)
+    protected static void WriteBoolNameCase(StringBuilder w, SqlWriter writeExpr, bool canBeNull)
     {
         w.Append("CASE WHEN ");
         writeExpr();
-        w.Append(" THEN 'true' ELSE 'false' END");
+        if (!canBeNull)
+        {
+            w.Append(" THEN 'true' ELSE 'false' END");
+            return;
+        }
+        w.Append(" THEN 'true' WHEN NOT ");
+        writeExpr();
+        w.Append(" THEN 'false' END");
+    }
+
+    /// <summary>Default: no part is written with a top-level operator.</summary>
+    public virtual bool ExtractHasTopLevelOperator(string part) => false;
+
+    /// <summary>Writes <c>expr</c>, or <c>expr AT TIME ZONE tz</c> when a zone is given.</summary>
+    protected static void WriteAtTimeZone(StringBuilder w, SqlWriter writeExpr, SqlWriter? writeTz)
+    {
+        writeExpr();
+        if (writeTz != null)
+        {
+            w.Append(" AT TIME ZONE ");
+            writeTz();
+        }
     }
 
     /// <summary>

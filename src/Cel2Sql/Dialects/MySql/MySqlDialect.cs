@@ -246,8 +246,8 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// MySQL has no boolean type: TRUE is the integer 1 and <c>CAST(TRUE AS CHAR)</c> is
     /// <c>'1'</c>. CEL's <c>string(true)</c> is <c>"true"</c>, so the name is chosen with CASE.
     /// </summary>
-    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr) =>
-        WriteBoolNameCase(w, writeExpr);
+    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr, bool canBeNull) =>
+        WriteBoolNameCase(w, writeExpr, canBeNull);
 
     /// <summary>
     /// <c>LENGTH()</c> counts bytes on MySQL; <c>CHAR_LENGTH()</c> counts characters, which is
@@ -281,20 +281,36 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
             w.Append(')');
         }
 
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        switch (part)
         {
-            w.Append("(DAYOFWEEK(");
-            WriteValue();
-            w.Append(") + 5) % 7");
-        }
-        else
-        {
-            w.Append("EXTRACT(").Append(part).Append(" FROM ");
-            WriteValue();
-            w.Append(')');
+            case "DOW":
+                // DAYOFWEEK is 1 for Sunday; CEL's getDayOfWeek() is 0 for Sunday.
+                w.Append("DAYOFWEEK(");
+                WriteValue();
+                w.Append(") - 1");
+                break;
+            case "DOY":
+                // MySQL's EXTRACT has no day-of-year unit.
+                w.Append("DAYOFYEAR(");
+                WriteValue();
+                w.Append(')');
+                break;
+            case "MILLISECOND":
+                // MySQL's EXTRACT has no millisecond unit; MICROSECOND is the fraction of
+                // the second in microseconds.
+                w.Append("EXTRACT(MICROSECOND FROM ");
+                WriteValue();
+                w.Append(") DIV 1000");
+                break;
+            default:
+                w.Append("EXTRACT(").Append(part).Append(" FROM ");
+                WriteValue();
+                w.Append(')');
+                break;
         }
     }
+
+    public override bool ExtractHasTopLevelOperator(string part) => part is "DOW" or "MILLISECOND";
 
     // --- String Functions ---
 

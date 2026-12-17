@@ -9,10 +9,9 @@ namespace Cel2Sql.IntegrationTests;
 /// <summary>
 /// Runs on real engines the SQL forms that depend on the argument's checked type or on what
 /// the dialect can express: <c>int(bool)</c>, <c>string(bool)</c>, the character length of a
-/// string with a multi-byte character, and timestamp accessors with a time zone.
-/// Uses the shared <c>test_data</c> table: rows 1, 3, 4 and 5 are adults; row 6
-/// (<c>aardvark</c>) was created at 2024-02-29 23:59:59 UTC, which is Friday
-/// 2024-03-01 08:59:59 in Tokyo.
+/// string with a multi-byte character. Uses the shared <c>test_data</c> table: rows 1, 3, 4
+/// and 5 are adults. Timestamp accessors and NULL booleans are in
+/// <c>TimestampAccessorIntegrationTest.cs</c>.
 /// </summary>
 public abstract class BoolCastTimeZoneTestBase
 {
@@ -90,37 +89,5 @@ public sealed class MySqlBoolCastTimeZoneTest : BoolCastTimeZoneTestBase, IClass
         // 'zoë' is three characters and four bytes in utf8mb4.
         AssertSelects("size(\"zoë\") == 3", 1, 2, 3, 4, 5, 6);
         AssertSelects("size(name + \"ë\") == 4", 2, 5);
-    }
-
-    [Theory]
-    [InlineData("getFullYear", 2024)]
-    [InlineData("getDate", 1)]
-    [InlineData("getHours", 8)]
-    [InlineData("getMinutes", 59)]
-    [InlineData("getSeconds", 59)]
-    public void AccessorInTokyo(string accessor, int expected) =>
-        AssertSelects($"name == \"aardvark\" && created_at.{accessor}(\"Asia/Tokyo\") == {expected}", 6);
-
-    /// <summary>
-    /// getMonth, getDayOfMonth and getDayOfWeek are compared with their own UTC value, not
-    /// with a constant: the zone moves row 6 from Thursday 29 February to Friday 1 March.
-    /// Their absolute values on MySQL are a separate matter from the time zone (the month and
-    /// the day of the month are not yet zero-based, and the day-of-week formula is off by
-    /// one), and getDayOfYear is not valid MySQL with or without a zone.
-    /// </summary>
-    [Theory]
-    [InlineData("created_at.getMonth(\"Asia/Tokyo\") == created_at.getMonth() + 1")]
-    [InlineData("created_at.getDayOfMonth(\"Asia/Tokyo\") == created_at.getDayOfMonth() - 28")]
-    [InlineData("created_at.getDayOfWeek(\"Asia/Tokyo\") == created_at.getDayOfWeek() + 1")]
-    public void AccessorMovesWithTheZone(string condition) =>
-        AssertSelects("name == \"aardvark\" && " + condition, 6);
-
-    [Fact]
-    public void TheZoneChangesTheResult()
-    {
-        // In UTC the same instant is still the 29th of February, 23 hours.
-        AssertSelects("name == \"aardvark\" && created_at.getDate() == 29", 6);
-        AssertSelects("name == \"aardvark\" && created_at.getHours() == 23", 6);
-        AssertSelects("created_at.getHours(\"Asia/Tokyo\") == 19", 1);
     }
 }

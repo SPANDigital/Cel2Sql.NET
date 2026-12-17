@@ -1955,7 +1955,20 @@ internal sealed class Converter
         }
         if (TYPE_CONVERT_STRING == fun && argIsBool)
         {
-            _dialect.WriteBoolToStringCast(_str, () => Visit(arg));
+            // A boolean literal cannot be NULL; anything else can. The argument may be written
+            // twice (WHEN x ... WHEN NOT x), so a logical AND or OR is parenthesised:
+            // NOT a OR b is not NOT (a OR b). NOT binds looser than a comparison.
+            bool wrap = arg.Kind == CelExprKind.Call
+                && arg.Call().Function is LOGICAL_AND or LOGICAL_OR;
+            _dialect.WriteBoolToStringCast(
+                _str,
+                () =>
+                {
+                    if (wrap) _str.Append('(');
+                    Visit(arg);
+                    if (wrap) _str.Append(')');
+                },
+                canBeNull: !IsBoolLiteral(arg));
             return;
         }
 
@@ -2114,6 +2127,53 @@ internal sealed class Converter
         {
             _dialect.WriteExtract(_str, part, () => Visit(target), null!);
         }
+
+        // CEL counts months, days of the month (getDayOfMonth, not getDate) and days of the
+        // year from zero; SQL counts them from one.
+        if (IsZeroBasedTimeFunction(fun))
+        {
+            _str.Append(" - 1");
+        }
+    }
+
+    /// <summary>The accessors whose CEL result is one less than the SQL field.</summary>
+    private static bool IsZeroBasedTimeFunction(string fun) =>
+        fun is TIME_GET_MONTH or TIME_GET_DAY_OF_MONTH or TIME_GET_DAY_OF_YEAR;
+
+    /// <summary>
+    /// True when <paramref name="expr"/> is a timestamp accessor that is written with an
+    /// operator at its top level (<c>EXTRACT(MONTH FROM x) - 1</c>), so that it must be
+    /// parenthesised where it is an operand of arithmetic.
+    /// </summary>
+    private bool IsTimeAccessorWithTopLevelOperator(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call) return false;
+        CelCallNode call = expr.Call();
+        if (call.Target == null) return false;
+        switch (call.Function)
+        {
+            case TIME_GET_FULL_YEAR:
+            case TIME_GET_MONTH:
+            case TIME_GET_DATE:
+            case TIME_GET_HOURS:
+            case TIME_GET_MINUTES:
+            case TIME_GET_SECONDS:
+            case TIME_GET_MILLISECONDS:
+            case TIME_GET_DAY_OF_YEAR:
+            case TIME_GET_DAY_OF_MONTH:
+            case TIME_GET_DAY_OF_WEEK:
+                return IsZeroBasedTimeFunction(call.Function)
+                    || _dialect.ExtractHasTopLevelOperator(MapTimeFunctionToPart(call.Function));
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>True for the arithmetic operators, binary and unary.</summary>
+    private static bool IsArithmeticOperator(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call) return false;
+        return expr.Call().Function is ADD or SUBTRACT or MULTIPLY or DIVIDE or MODULO or NEGATE;
     }
 
     /// <summary>Maps CEL time function names to SQL EXTRACT parts.</summary>
@@ -2875,7 +2935,8 @@ internal sealed class Converter
     /// </summary>
     private void VisitMaybeNested(CelExprNode parent, CelExprNode child)
     {
-        bool needsParens = IsComplexOperatorWithRespectTo(parent, child);
+        bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
+            || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child));
         if (needsParens)
         {
             _str.Append('(');

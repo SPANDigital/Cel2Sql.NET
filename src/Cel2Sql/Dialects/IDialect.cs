@@ -58,9 +58,13 @@ public interface IDialect
 
     /// <summary>
     /// Writes the conversion of a boolean expression to a string, for CEL <c>string(bool)</c>:
-    /// the text <c>true</c> or <c>false</c>, never <c>1</c> or <c>0</c>.
+    /// the text <c>true</c> or <c>false</c>, never <c>1</c> or <c>0</c>, and NULL for NULL.
+    /// <paramref name="canBeNull"/> is false only when the argument is a boolean literal;
+    /// for anything else the SQL must give NULL when the argument is NULL, because CEL's
+    /// <c>string(null)</c> fails and the row must not be selected. <paramref name="writeExpr"/>
+    /// writes the argument, already parenthesised if it needs to be, and may be called twice.
     /// </summary>
-    void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr);
+    void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr, bool canBeNull);
 
     /// <summary>
     /// Writes the length of a string expression in characters, for CEL <c>size(string)</c>.
@@ -123,12 +127,29 @@ public interface IDialect
     void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit);
 
     /// <summary>
-    /// Writes a timestamp field extraction expression. <paramref name="writeTz"/> is null
-    /// when the CEL accessor has no time zone argument; otherwise the field is taken in that
-    /// zone. A dialect that cannot convert between time zones must throw
-    /// <see cref="Cel2Sql.Errors.ConversionException"/> and never ignore the zone.
+    /// Writes the extraction of one field of a timestamp. <paramref name="part"/> is one of:
+    /// <list type="bullet">
+    /// <item><c>YEAR</c>, <c>HOUR</c>, <c>MINUTE</c>: the field as it is.</item>
+    /// <item><c>MONTH</c>: 1 to 12. <c>DAY</c>: 1 to 31. <c>DOY</c>: 1 to 366. The converter
+    /// subtracts 1 for the zero-based CEL accessors getMonth, getDayOfMonth and getDayOfYear.</item>
+    /// <item><c>DOW</c>: 0 to 6 with 0 for Sunday, which is CEL's getDayOfWeek.</item>
+    /// <item><c>SECOND</c>: a whole number, 0 to 59; a fraction of a second is dropped.</item>
+    /// <item><c>MILLISECOND</c>: the milliseconds within the second, 0 to 999.</item>
+    /// </list>
+    /// <paramref name="writeTz"/> is null when the CEL accessor has no time zone argument;
+    /// otherwise the field is taken in that zone. A dialect that cannot give a field with
+    /// this meaning, or cannot convert between time zones, must throw
+    /// <see cref="Cel2Sql.Errors.ConversionException"/> and never write a different value.
     /// </summary>
     void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz);
+
+    /// <summary>
+    /// True when <see cref="WriteExtract"/> writes, for this part, an expression with an
+    /// operator at its top level, such as <c>DAYOFWEEK(x) - 1</c> or
+    /// <c>EXTRACT(MILLISECONDS FROM x) % 1000</c>. The converter then parenthesises it where
+    /// it is an operand of arithmetic. A comparison needs no parentheses.
+    /// </summary>
+    bool ExtractHasTopLevelOperator(string part);
 
     /// <summary>Writes timestamp arithmetic.</summary>
     void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur);

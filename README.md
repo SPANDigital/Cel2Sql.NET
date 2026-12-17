@@ -246,6 +246,13 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Timestamp extraction | `getFullYear`, `getMonth`, `getDate`, `getDayOfMonth`, `getDayOfYear`, `getDayOfWeek`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds` |
 | Comprehensions | `all`, `exists`, `exists_one`, `map`, `filter` |
 
+> **Timestamp accessors follow the CEL language definition** &mdash; `getMonth()` is 0 to 11,
+> `getDate()` 1 to 31, `getDayOfMonth()` 0 to 30, `getDayOfWeek()` 0 for Sunday, `getDayOfYear()`
+> counts from 0, `getSeconds()` is a whole number and `getMilliseconds()` 0 to 999. The SQL
+> adjusts where the database counts differently (`EXTRACT(MONTH FROM x) - 1`). With a zone
+> argument, such as `getHours("Asia/Tokyo")`, the value is taken in that zone; SQLite has no
+> time zone data and throws.
+
 > **Functions the CEL standard library does not declare** &mdash; `int(bool)` and `bool(int)` are
 > translated to casts, but CEL itself has no such overloads, so declare them on the environment:
 > `builder.AddFunction("int", "bool_to_int", CelVarType.Int, CelVarType.Bool)`. Member functions
@@ -266,8 +273,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Regex | `~` / `~*` | `REGEXP` | unsupported | `~` / `~*` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
 | JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
-| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
+| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
 | `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` |
+| `getDayOfWeek` (0 = Sunday) | `EXTRACT(DOW ...)` | `DAYOFWEEK(x) - 1` | `strftime('%w')` | `EXTRACT(DOW ...)` | `(EXTRACT(DAYOFWEEK ...) - 1)` | `(dayofweek(x) - 1)` |
+| `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` |
+| `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` |
+| `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) |
 | Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` |
 | Index advisor | yes | yes | yes | yes | yes | no (storage-specific) |
 
