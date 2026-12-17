@@ -129,7 +129,8 @@ Integration tests (`test/Cel2Sql.IntegrationTests/`) execute generated SQL again
 - One case on one dialect is one unit and one test. A failure not in `gaps.yaml` fails; a unit in `gaps.yaml` that passes fails as a stale gap; a listed unit that fails is a skipped test marked "expected failure". Skips use `Xunit.SkippableFact` because xUnit 2 cannot skip a running test.
 - When a fix closes a gap, remove its entry from `gaps.yaml` in the same change. When a change makes a case fail, fix it; add a gap only for a known difference, with the observed SQL or database error as the reason.
 - `opensearch` is not implemented and is skipped, not listed. Capabilities are declared in `ConformanceCapabilities`; each has a probe that must agree with the claim.
-- `CelEnvironmentBuilder` cannot declare global function overloads, so `bool(int)`, `int(bool)` and `matches(string, string)` do not compile; those cases are gaps.
+- `CelEnvironmentBuilder` cannot declare global function overloads. `bool(int)` and `int(bool)` therefore do not compile and `casts/cast_bool` and `casts/cast_int` are gaps; the function form `matches(string, string)` is the unclaimed capability `matches-function`, so `regex/function_style` is skipped.
+- Every `map<K,V>` variable of an environment is passed to `WithJsonVariables`, as SPEC.md requires; all other options are the defaults.
 
 ## CI/CD
 

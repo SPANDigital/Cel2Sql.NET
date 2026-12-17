@@ -158,10 +158,14 @@ public sealed class ConformanceRunner
             compileError = e.GetType().Name + ": " + e.Message;
         }
 
+        // The dialect, and the environment's map variables named as JSON columns. SPEC.md makes
+        // the latter part of building the environment; every other option is the default.
         IDialect target = Implemented[dialect];
+        string[] json = ConformanceEnvironments.JsonVariables(_suite.Environments[c.Env]);
+        Action<ConvertOptions> options = o => o.WithDialect(target).WithJsonVariables(json);
         if (wantError)
         {
-            CheckError(u, c, target, ast, compileError);
+            CheckError(u, c, options, ast, compileError);
             return u;
         }
         if (ast == null)
@@ -175,7 +179,7 @@ public sealed class ConformanceRunner
         {
             try
             {
-                gotSql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(target));
+                gotSql = Cel2SqlConverter.Convert(ast, options);
                 u.Produced.Add("sql: " + gotSql);
                 if (gotSql != wantSql)
                 {
@@ -193,7 +197,7 @@ public sealed class ConformanceRunner
         {
             try
             {
-                gotParams = Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(target));
+                gotParams = Cel2SqlConverter.ConvertParameterized(ast, options);
                 List<string> want = DescribeWant(c.Params!.Values);
                 List<string> got = DescribeGot(gotParams.Parameters);
                 u.Produced.Add($"params: {gotParams.Sql}  [{string.Join(", ", got)}]");
@@ -215,7 +219,8 @@ public sealed class ConformanceRunner
 
         // rows: asserted on each engine listed under sql and not under rows.except, with the
         // SQL this library generated, and again with the parameterized SQL and its bound
-        // values when the case has params for the engine.
+        // values when the case has params for the engine. A case without rows says why in
+        // "unexecuted", which a runner does nothing with: only its text is checked.
         if (c.Rows == null || !hasSql || !ConformanceSuite.Engines.Contains(dialect) || c.Rows.Except.ContainsKey(dialect))
         {
             return u;
@@ -359,7 +364,8 @@ public sealed class ConformanceRunner
     /// <c>compile-error</c> or an absent kind, and <c>compile-error</c> is satisfied only by
     /// a failure to compile.
     /// </summary>
-    private static void CheckError(UnitResult u, SuiteCase c, IDialect target, CelAst? ast, string? compileError)
+    private static void CheckError(
+        UnitResult u, SuiteCase c, Action<ConvertOptions> options, CelAst? ast, string? compileError)
     {
         string? kind = string.IsNullOrEmpty(c.Error!.Kind) ? null : c.Error.Kind;
         if (ast == null)
@@ -376,9 +382,8 @@ public sealed class ConformanceRunner
             u.Failures.Add("error: want a compile error, but the expression compiled");
             return;
         }
-        ExpectFailure(u, "Convert", () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(target)));
-        ExpectFailure(u, "ConvertParameterized",
-            () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(target)).Sql);
+        ExpectFailure(u, "Convert", () => Cel2SqlConverter.Convert(ast, options));
+        ExpectFailure(u, "ConvertParameterized", () => Cel2SqlConverter.ConvertParameterized(ast, options).Sql);
     }
 
     private static void ExpectFailure(UnitResult u, string api, Func<string> convert)

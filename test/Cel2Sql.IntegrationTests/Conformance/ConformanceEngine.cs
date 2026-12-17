@@ -13,6 +13,10 @@ namespace Cel2Sql.IntegrationTests.Conformance;
 /// Every query runs on that one connection: the fixture SQL sets the session time zone to
 /// UTC, so SPEC.md requires the queries to run in the session that loaded the fixtures. For
 /// the in-memory engines it is also the only connection that sees the tables.
+///
+/// The fixture SQL drops and recreates only its own tables, so SPEC.md allows loading it
+/// beside the <c>test_data</c> table the fixture already created. The file is UTF-8 with
+/// characters outside ASCII: it is read as UTF-8, and MySqlConnector always talks utf8mb4.
 /// </summary>
 public sealed class ConformanceEngine<TFixture> : IAsyncLifetime
     where TFixture : IDialectFixture, new()
@@ -57,7 +61,7 @@ public sealed class ConformanceEngine<TFixture> : IAsyncLifetime
     private void LoadFixtures(string path)
     {
         int lineNumber = 0;
-        foreach (string line in File.ReadLines(path))
+        foreach (string line in File.ReadLines(path, new System.Text.UTF8Encoding(false, true)))
         {
             lineNumber++;
             if (string.IsNullOrWhiteSpace(line) || line.StartsWith("--", StringComparison.Ordinal))

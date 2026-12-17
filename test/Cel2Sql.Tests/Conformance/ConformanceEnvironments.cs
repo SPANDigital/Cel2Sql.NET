@@ -48,6 +48,19 @@ public static class ConformanceEnvironments
     }
 
     /// <summary>
+    /// The variables of an environment that are JSON columns: every <c>map&lt;K,V&gt;</c>
+    /// variable. SPEC.md makes naming them to the port's JSON-variables option
+    /// (<c>ConvertOptions.WithJsonVariables</c>) part of building the environment, because the
+    /// CEL type alone does not say that a map is stored as one JSON column.
+    /// </summary>
+    public static string[] JsonVariables(SuiteEnvironment spec) =>
+        spec.Variables
+            .Where(v => v.Value.Trim().StartsWith("map<", StringComparison.Ordinal))
+            .Select(v => v.Key)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+
+    /// <summary>
     /// Maps a neutral type name of the suite to a <see cref="CelVarType"/>.
     /// <c>null</c> becomes <c>dyn</c>, as SPEC.md prescribes for a port that cannot declare a
     /// variable of null type. Throws <see cref="NotSupportedException"/> for anything else
@@ -181,9 +194,18 @@ public static class ConformanceCapabilities
         new Probe("regex", true,
             "matches() converts to the dialect's regex operator.",
             p => p.Converts("default", false, "name.matches(\"a+\")", "name ~ 'a+'")),
+        new Probe("matches-function", false,
+            "Cel.NET declares matches only as a member function, name.matches(re). The function " +
+            "form matches(name, re) does not compile, and CelEnvironmentBuilder cannot declare a " +
+            "global overload to add it.",
+            p => p.Converts("default", false, "matches(name, \"a+\")", "a+")),
         new Probe("format", true,
             "format() converts to FORMAT(); the member overload is declared with AddMemberFunction.",
             p => p.Converts("default", true, "\"%s!\".format([name]) == \"a!\"", "FORMAT(")),
+        // Claimed on purpose, although no extension library is loaded: SPEC.md defines the
+        // capability as compiling the extension's functions, and they compile once the runner
+        // declares the member overloads (DeclareStringsExtension), which is what a user of this
+        // library does too. strings.quote, a global function, is the one that cannot be declared.
         new Probe("strings-ext", true,
             "The member functions of the strings extension compile once they are declared with " +
             "AddMemberFunction, overload sets included. Cel.NET has no extension library to load, " +
@@ -244,7 +266,8 @@ public sealed class SuiteProbe
         try
         {
             CelAst ast = ConformanceEnvironments.Build(_suite.Environments[environment], stringsExtension).Compile(cel);
-            string sql = Cel2SqlConverter.Convert(ast);
+            string[] json = ConformanceEnvironments.JsonVariables(_suite.Environments[environment]);
+            string sql = Cel2SqlConverter.Convert(ast, o => o.WithJsonVariables(json));
             if (sql.Contains(fragment, StringComparison.Ordinal))
             {
                 return true;

@@ -4,12 +4,12 @@
 # fails when a case fails and is not listed here, and when a case is listed here and passes.
 # So close a gap by fixing the library and removing its entry in the same change.
 #
-# Each entry: id, dialects (optional; without it the gap covers every dialect), reason, and
-# optionally issue. One case on one dialect is one unit: its text, parameter and rows checks
-# are covered together.
+# Each entry: id, dialects, reason, and optionally issue. One case on one dialect is one
+# unit: its text, parameter and rows checks are covered together.
 #
-# The reasons quote what the library produced when the entry was written, and the database
-# error where a rows check ran (PostgreSQL 16.12, MySQL 8.0.45, SQLite 3.49.1, DuckDB 1.5.3).
+# The reasons quote what the library produced when the entry was written, and what the
+# database did where a rows check ran: PostgreSQL 16.12, MySQL 8.0.45, SQLite 3.49.1 and
+# DuckDB 1.5.3 (the version DuckDB.NET.Data.Full 1.5.3 bundles).
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
@@ -18,38 +18,32 @@
 - id: arrays/array_index_negative
   dialects: [postgresql, duckdb, bigquery, spark]
   reason: >-
-    The suite expects conversion to fail for string_list[-1]. Convert and ConvertParameterized
-    succeed: (string_list)[0] on PostgreSQL, string_list[0] on DuckDB, string_list[OFFSET(-1)]
-    on BigQuery and string_list[-1] on Spark. A negative constant index is not rejected.
+    The suite expects conversion to fail for string_list[-1]. Convert and
+    ConvertParameterized succeed: (string_list)[0] on PostgreSQL, string_list[0] on DuckDB,
+    string_list[OFFSET(-1)] on BigQuery and string_list[-1] on Spark. A negative constant
+    index is not rejected.
 
 - id: arrays/array_index_overflow
   dialects: [postgresql, duckdb, bigquery, spark]
   reason: >-
     The suite expects conversion to fail for string_list[9223372036854775807]. Conversion
     succeeds, and on the 1-based dialects the index wraps when 1 is added:
-    (string_list)[-9223372036854775808] on PostgreSQL and string_list[-9223372036854775808] on
-    DuckDB. BigQuery gets string_list[OFFSET(9223372036854775807)] and Spark
+    (string_list)[-9223372036854775808] on PostgreSQL and string_list[-9223372036854775808]
+    on DuckDB. BigQuery gets string_list[OFFSET(9223372036854775807)] and Spark
     string_list[9223372036854775807].
-
-- id: arrays/list_index_literal
-  dialects: [postgresql]
-  reason: >-
-    Emits (ARRAY[1, 2, 3])[1] = 1; the suite expects ARRAY[1, 2, 3][1] = 1. The emitted text
-    runs on PostgreSQL 16.12 and is true. The suite's text does not: 'syntax error at or near
-    "["' (42601). The text differs, so the case is listed, but it is the suite's expectation
-    that needs correcting.
 
 - id: arrays/list_var_index
   dialects: [postgresql]
   reason: >-
-    Emits (string_list)[1] = 'a'; the suite expects string_list[1] = 'a'. Both are valid
-    PostgreSQL: the subscripted expression is always parenthesized, which a column reference
-    does not need.
+    Emits (string_list)[1] = 'a'; the suite expects string_list[1] = 'a'. Both run on
+    PostgreSQL 16.12 and select the expected rows: the subscripted expression is always
+    parenthesized, which a column reference does not need.
 
 - id: arrays/size_list
   dialects: [bigquery]
   reason: >-
-    Emits COALESCE(ARRAY_LENGTH(string_list), 0); the suite expects ARRAY_LENGTH(string_list).
+    Emits COALESCE(ARRAY_LENGTH(string_list), 0); the suite expects
+    ARRAY_LENGTH(string_list).
 
 - id: arrays/size_list_comparison
   dialects: [bigquery]
@@ -57,93 +51,182 @@
     Emits COALESCE(ARRAY_LENGTH(string_list), 0) > 0; the suite expects
     ARRAY_LENGTH(string_list) > 0.
 
-# --- Functions the environment cannot declare -------------------------------------------
+# --- Casts ------------------------------------------------------------------------------
 
 - id: casts/cast_bool
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
   reason: >-
-    Does not compile: "found no matching overload for 'bool' applied to '(int)'". The default
-    environment lists bool(int) -> bool under functions, and CelEnvironmentBuilder cannot
-    declare it: it has AddVariable and AddMemberFunction (receiver-style overloads) and no way
-    to declare a global function overload.
+    Does not compile: "found no matching overload for 'bool' applied to '(int)'". The
+    default environment lists bool(int) -> bool under functions, and CelEnvironmentBuilder
+    cannot declare it: it has AddVariable and AddMemberFunction (receiver-style overloads)
+    and no way to declare a global function overload.
 
 - id: casts/cast_int
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
   reason: >-
     Does not compile: "found no matching overload for 'int' applied to '(bool)'". Same cause
     as casts/cast_bool: int(bool) -> int is a global function overload, which
     CelEnvironmentBuilder cannot declare.
 
-- id: regex/function_style
+- id: casts/cast_string
+  dialects: [mysql, sqlite]
   reason: >-
-    Does not compile: "found no matching overload for 'matches' applied to '(string, string)'".
-    Cel.NET declares matches only as a member function, name.matches(re), and
-    CelEnvironmentBuilder cannot add the global overload matches(string, string) of the CEL
-    standard library.
+    Emits CAST(TRUE AS CHAR) = 'true' on MySQL and CAST(TRUE AS TEXT) = 'true' on SQLite;
+    the suite expects CASE WHEN TRUE THEN 'true' ELSE 'false' END = 'true'. On both engines
+    the cast of a boolean gives '1', so the emitted condition selects no row where the suite
+    expects all 22.
 
 # --- Comprehensions ---------------------------------------------------------------------
 
 - id: comprehensions/all
-  dialects: [mysql, sqlite, duckdb]
+  dialects: [mysql, sqlite]
   reason: >-
-    A different SQL shape for the iteration source. MySQL: FROM (SELECT value AS x FROM
-    JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t WHERE NOT
-    (x != 'bad'), where the suite expects FROM JSON_TABLE(...) AS x WHERE NOT (x.value != 'bad').
-    SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t, where the suite expects
-    FROM json_each(string_list) AS x with x.value. DuckDB: FROM UNNEST(string_list) AS _t(x),
-    where the suite expects FROM UNNEST(string_list) AS x.
+    A different SQL shape for the iteration source; the rows match. MySQL: FROM (SELECT
+    value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS
+    _t WHERE NOT (x != 'bad'), where the suite expects FROM JSON_TABLE(...) AS x WHERE NOT
+    (x.value != 'bad'). SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t,
+    where the suite expects FROM json_each(string_list) AS x with x.value.
 
 - id: comprehensions/exists
-  dialects: [mysql, sqlite, duckdb]
+  dialects: [mysql, sqlite]
   reason: >-
-    Same shape difference as comprehensions/all. MySQL emits (SELECT COUNT(*) FROM (SELECT
-    value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t
-    WHERE x = 'good') > 0, SQLite EXISTS (SELECT 1 FROM (SELECT value AS x FROM
-    json_each(string_list)) AS _t WHERE x = 'good'), and DuckDB EXISTS (SELECT 1 FROM
-    UNNEST(string_list) AS _t(x) WHERE x = 'good').
+    Same shape difference as comprehensions/all; the rows match. MySQL emits (SELECT
+    COUNT(*) FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT
+    PATH '$')) AS jt) AS _t WHERE x = 'good') > 0 and SQLite EXISTS (SELECT 1 FROM (SELECT
+    value AS x FROM json_each(string_list)) AS _t WHERE x = 'good').
 
 - id: comprehensions/exists_one
-  dialects: [mysql, sqlite, duckdb]
+  dialects: [mysql, sqlite]
   reason: >-
-    Same shape difference as comprehensions/all. DuckDB emits (SELECT COUNT(*) FROM
-    UNNEST(string_list) AS _t(x) WHERE x = 'unique') = 1; MySQL and SQLite wrap JSON_TABLE and
-    json_each in a derived table (SELECT value AS x FROM ...) AS _t.
+    Same shape difference as comprehensions/all; the rows match. MySQL and SQLite wrap
+    JSON_TABLE and json_each in a derived table, (SELECT value AS x FROM ...) AS _t WHERE x
+    = 'unique', where the suite expects ... AS x WHERE x.value = 'unique'.
 
 - id: comprehensions/filter
-  dialects: [sqlite, duckdb]
+  dialects: [sqlite]
   reason: >-
-    Same shape difference as comprehensions/all. SQLite emits (SELECT json_group_array(x) FROM
+    Same shape difference as comprehensions/all. Emits (SELECT json_group_array(x) FROM
     (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x != 'bad'), where the suite
-    expects json_group_array(x.value) FROM json_each(string_list) AS x. DuckDB emits
-    ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x != 'bad').
+    expects (SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value
+    != 'bad').
+
+- id: comprehensions/filter_size
+  dialects: [mysql, sqlite, bigquery]
+  reason: >-
+    MySQL and SQLite: the shape difference of comprehensions/all inside the size, for
+    example COALESCE(json_array_length((SELECT json_group_array(x) FROM (SELECT value AS x
+    FROM json_each(string_list)) AS _t WHERE x != 'bad')), 0) = 1 on SQLite; the rows match
+    on both. BigQuery: the COALESCE of arrays/size_list, COALESCE(ARRAY_LENGTH(ARRAY(SELECT
+    x FROM UNNEST(string_list) AS x WHERE x != 'bad')), 0) = 1, where the suite expects
+    ARRAY_LENGTH(ARRAY(...)) = 1.
 
 - id: comprehensions/map_transform
-  dialects: [sqlite, duckdb]
+  dialects: [sqlite]
   reason: >-
-    Same shape difference as comprehensions/all. SQLite emits (SELECT json_group_array(x ||
-    '_suffix') FROM (SELECT value AS x FROM json_each(string_list)) AS _t). DuckDB emits
-    ARRAY(SELECT x || '_suffix' FROM UNNEST(string_list) AS _t(x)).
+    Same shape difference as comprehensions/all. Emits (SELECT json_group_array(x ||
+    '_suffix') FROM (SELECT value AS x FROM json_each(string_list)) AS _t), where the suite
+    expects (SELECT json_group_array(x.value || '_suffix') FROM json_each(string_list) AS
+    x).
 
-# --- Operators and durations ------------------------------------------------------------
+- id: comprehensions/map_transform_membership
+  dialects: [sqlite]
+  reason: >-
+    Same shape difference as comprehensions/all; the rows match. Emits 'good_suffix' IN
+    (SELECT value FROM json_each((SELECT json_group_array(x || '_suffix') FROM (SELECT value
+    AS x FROM json_each(string_list)) AS _t))).
+
+# --- Operators, durations, strings ------------------------------------------------------
 
 - id: operators/modulo
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
   reason: >-
-    Emits 5 % 3 = 2 on every dialect; the suite expects MOD(5, 3) = 2. The % operator runs on
-    PostgreSQL, MySQL, SQLite and DuckDB. It was not run on BigQuery or Spark; BigQuery's
-    documentation lists MOD() and no % operator.
+    Emits 5 % 3 = 2 on every dialect; the suite expects MOD(5, 3) = 2. The emitted text
+    selects the expected rows on PostgreSQL, MySQL, SQLite and DuckDB. It was not run on
+    BigQuery or Spark.
 
 - id: durations/timestamp_minus_negative_duration
   dialects: [duckdb]
   reason: >-
     A negative duration is emitted as INTERVAL -30 MINUTE, which DuckDB 1.5.3 rejects with
-    'Parser Error: syntax error at or near "MINUTE"'. The suite expects INTERVAL (-30) MINUTE.
+    'Parser Error: syntax error at or near "MINUTE"'. The suite expects INTERVAL (-30)
+    MINUTE.
 
-# --- Engine version ---------------------------------------------------------------------
+- id: strings/size_string
+  dialects: [mysql]
+  reason: >-
+    Emits LENGTH('test'); the suite expects CHAR_LENGTH('test'). LENGTH counts bytes on
+    MySQL, not characters.
+
+- id: strings/size_string_comparison
+  dialects: [mysql]
+  reason: >-
+    Emits LENGTH(name) = 3; the suite expects CHAR_LENGTH(name) = 3. On MySQL 8.0.45 the
+    emitted condition selects [2, 5, 6, 10] where the suite expects [2, 5, 6, 10, 22]: row 22
+    is 'zoë', three characters and four bytes.
+
+# --- Regular expressions on DuckDB ------------------------------------------------------
+
+- id: regex/simple_match
+  dialects: [duckdb]
+  reason: >-
+    Emits name ~ 'a+'; the suite expects regexp_matches(name, 'a+'). On DuckDB 1.5.3 the ~
+    operator matches the whole string, so the emitted condition selects [11, 12] where the
+    suite expects [3, 9, 10, 11, 12, 15, 20, 21]. From DuckDB 2.0 ~ matches any part of the
+    string and only the text would differ.
+
+- id: regex/word_boundary
+  dialects: [duckdb]
+  reason: >-
+    Emits name ~ '\btest\b'; the suite expects regexp_matches(name, '\btest\b'). On DuckDB
+    1.5.3 the whole-string match of ~ selects [] where the suite expects [17].
+
+- id: regex/digit_class
+  dialects: [duckdb]
+  reason: >-
+    Emits name ~ '\d{3}-\d{4}'; the suite expects regexp_matches(name, '\d{3}-\d{4}'). The
+    rows match on DuckDB 1.5.3: the one name it selects matches the pattern from end to end.
+
+- id: regex/word_class
+  dialects: [duckdb]
+  reason: >-
+    Emits name ~ '\w+@\w+\.\w+'; the suite expects regexp_matches(name, '\w+@\w+\.\w+'). The
+    rows match on DuckDB 1.5.3 for this dataset.
+
+- id: regex/complex_pattern
+  dialects: [duckdb]
+  reason: >-
+    Emits name ~ '.*pattern.*'; the suite expects regexp_matches(name, '.*pattern.*'). The
+    rows match: the pattern covers the whole string anyway.
+
+- id: escaping/regex_digit_class
+  dialects: [duckdb]
+  reason: >-
+    Emits name ~ '^\d{3}$' in both APIs; the suite expects regexp_matches(name, '^\d{3}$').
+    The rows match: the pattern is anchored at both ends.
 
 - id: escaping/regex_backslash_quote
   dialects: [duckdb]
   reason: >-
-    The text matches the suite (name ~ '^x\\'' OR'), but the rows check selects [] where the
-    suite expects [4]. DuckDB.NET.Data.Full 1.5.3 runs DuckDB 1.5.3, where ~ is a full match
-    ('abc' ~ 'b' is false); on DuckDB 2.0.0 it is a partial match and the same query selects
-    [4]. CEL's matches() is a partial match, so on DuckDB before 2.0 the generated SQL is wrong
-    for any pattern that is not anchored at both ends. The suite does not say which engine
-    versions its rows hold on.
+    Emits name ~ '^x\\'' OR' in both APIs; the suite expects regexp_matches(name, '^x\\''
+    OR'). On DuckDB 1.5.3 the whole-string match of ~ selects [] where the suite expects
+    [4].
+
+# --- Timestamps -------------------------------------------------------------------------
+
+- id: timestamps/timestamp_getHours_withTimezone
+  dialects: [mysql, sqlite]
+  reason: >-
+    MySQL: emits EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo'), which is not MySQL
+    syntax; the suite expects EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00',
+    'Asia/Tokyo')). SQLite: the suite expects conversion to fail, because SQLite has no time
+    zone data; Convert and ConvertParameterized succeed with CAST(strftime('%H', created_at)
+    AS INTEGER), which drops the time zone and gives the UTC hour.
+
+- id: timestamps/timestamp_getHours_withTimezone_comparison
+  dialects: [mysql, sqlite]
+  reason: >-
+    Same defect as timestamps/timestamp_getHours_withTimezone. MySQL 8.0.45 rejects the
+    emitted EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 19 with "You have an
+    error in your SQL syntax ... near 'AT TIME ZONE 'Asia/Tokyo') = 19'". SQLite: conversion
+    succeeds with CAST(strftime('%H', created_at) AS INTEGER) = 19 where the suite expects
+    it to fail.
