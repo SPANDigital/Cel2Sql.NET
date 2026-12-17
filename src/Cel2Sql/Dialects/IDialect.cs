@@ -38,6 +38,12 @@ public interface IDialect
     /// <summary>Writes a string concatenation expression.</summary>
     void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
+    /// <summary>
+    /// Writes the remainder of an integer division, CEL's <c>%</c>. The writers put an operand
+    /// in parentheses where an infix <c>%</c> needs them.
+    /// </summary>
+    void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
+
     /// <summary>Writes a regex match expression.</summary>
     void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive);
 

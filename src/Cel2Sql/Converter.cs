@@ -841,6 +841,12 @@ internal sealed class Converter
             }
         }
 
+        if (fun == MODULO)
+        {
+            _dialect.WriteModulo(_str, () => VisitMaybeNested(expr, lhs), () => VisitMaybeNested(expr, rhs));
+            return;
+        }
+
         VisitMaybeNested(expr, lhs);
         _str.Append(' ').Append(sqlOp).Append(' ');
         VisitMaybeNested(expr, rhs);
@@ -1118,6 +1124,7 @@ internal sealed class Converter
             if (ShouldUseJSONPath(operand))
             {
                 // JSON array: operand->index
+                CheckConstantListIndex(index);
                 Visit(operand);
                 _str.Append("->");
                 Visit(index);
@@ -1133,6 +1140,8 @@ internal sealed class Converter
     /// </summary>
     private void VisitCallListIndex(CelExprNode operand, CelExprNode index)
     {
+        CheckConstantListIndex(index);
+
         // Check for JSON array field
         TableAndField? tf = GetTableAndFieldFromSelectChain(operand);
         if (tf != null)
@@ -1157,6 +1166,31 @@ internal sealed class Converter
         else
         {
             _dialect.WriteListIndex(_str, () => Visit(operand), () => Visit(index));
+        }
+    }
+
+    /// <summary>
+    /// Rejects a constant list index that no list can satisfy. CEL fails on a negative index,
+    /// and SQL would not: PostgreSQL and DuckDB would read element 0 or -1+1, JSON operators count
+    /// from the end. <see cref="long.MaxValue"/> is past the end of every list, and on the 1-based
+    /// dialects adding 1 to it overflows to <see cref="long.MinValue"/>.
+    /// </summary>
+    private static void CheckConstantListIndex(CelExprNode index)
+    {
+        if (index.Kind != CelExprKind.Constant || index.Constant().Kind != CelConstantKind.Int64Value)
+        {
+            return;
+        }
+        long idx = index.Constant().Int64Value;
+        if (idx < 0)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "negative list index " + idx.ToString(CultureInfo.InvariantCulture) + " is not supported");
+        }
+        if (idx == long.MaxValue)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "list index overflow: " + idx.ToString(CultureInfo.InvariantCulture) + " cannot be converted to a 1-based index");
         }
     }
 

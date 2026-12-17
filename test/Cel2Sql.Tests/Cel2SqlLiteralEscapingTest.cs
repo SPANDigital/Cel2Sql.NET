@@ -188,7 +188,7 @@ public class Cel2SqlLiteralEscapingTest
     {
         // PostgreSQL rewrites \d to a POSIX class; SQLite has no regex support.
         yield return new object[] { TestDialects.PostgreSql, "name ~ '[[:digit:]]{3}'" };
-        yield return new object[] { TestDialects.DuckDb, @"name ~ '\d{3}'" };
+        yield return new object[] { TestDialects.DuckDb, @"regexp_matches(name, '\d{3}')" };
         // Written with one backslash, MySQL reads '\d{3}' as the pattern d{3}.
         yield return new object[] { TestDialects.MySql, @"name REGEXP '\\d{3}'" };
         yield return new object[] { TestDialects.BigQuery, @"REGEXP_CONTAINS(name, '\\d{3}')" };
@@ -212,7 +212,7 @@ public class Cel2SqlLiteralEscapingTest
     public static IEnumerable<object[]> RegexPayloadCases()
     {
         yield return new object[] { TestDialects.PostgreSql, @"name ~ 'x\'' OR 1=1 -- '", "name ~ ", "" };
-        yield return new object[] { TestDialects.DuckDb, @"name ~ 'x\'' OR 1=1 -- '", "name ~ ", "" };
+        yield return new object[] { TestDialects.DuckDb, @"regexp_matches(name, 'x\'' OR 1=1 -- ')", "regexp_matches(name, ", ")" };
         yield return new object[] { TestDialects.MySql, @"name REGEXP 'x\\'' OR 1=1 -- '", "name REGEXP ", "" };
         yield return new object[] { TestDialects.BigQuery, @"REGEXP_CONTAINS(name, 'x\\\' OR 1=1 -- ')", "REGEXP_CONTAINS(name, ", ")" };
         yield return new object[] { TestDialects.Spark, @"name RLIKE 'x\\\' OR 1=1 -- '", "name RLIKE ", "" };

@@ -7,168 +7,112 @@
 # Each entry: id, dialects, reason, and optionally issue. One case on one dialect is one
 # unit: its text, parameter and rows checks are covered together.
 #
-# The reasons quote what the library produced when the entry was written, and what the
-# database did where a rows check ran: PostgreSQL 16.12, MySQL 8.0.45, SQLite 3.49.1 and
-# DuckDB 1.5.3 (the version DuckDB.NET.Data.Full 1.5.3 bundles).
+# Every entry left is a text-only difference: the SQL differs from the suite's text, but it
+# is valid and selects the suite's rows on every engine version SPEC.md lists ("Tested
+# engines"). The rows were checked by running the library's SQL against the suite fixtures on
+# PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and 8.4.13, SQLite 3.49.1 (Microsoft.Data.Sqlite)
+# and 3.51.0, and DuckDB 1.4.5, 1.5.3, 1.5.6 and 2.0.0. BigQuery and Spark cannot be run; their
+# entries were checked against the vendor's documentation.
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
 # --- Arrays -----------------------------------------------------------------------------
 
-- id: arrays/array_index_negative
-  dialects: [postgresql, duckdb, bigquery, spark]
-  reason: >-
-    The suite expects conversion to fail for string_list[-1]. Convert and
-    ConvertParameterized succeed: (string_list)[0] on PostgreSQL, string_list[0] on DuckDB,
-    string_list[OFFSET(-1)] on BigQuery and string_list[-1] on Spark. A negative constant
-    index is not rejected.
-
-- id: arrays/array_index_overflow
-  dialects: [postgresql, duckdb, bigquery, spark]
-  reason: >-
-    The suite expects conversion to fail for string_list[9223372036854775807]. Conversion
-    succeeds, and on the 1-based dialects the index wraps when 1 is added:
-    (string_list)[-9223372036854775808] on PostgreSQL and string_list[-9223372036854775808]
-    on DuckDB. BigQuery gets string_list[OFFSET(9223372036854775807)] and Spark
-    string_list[9223372036854775807].
-
 - id: arrays/list_var_index
   dialects: [postgresql]
   reason: >-
-    Emits (string_list)[1] = 'a'; the suite expects string_list[1] = 'a'. Both run on
-    PostgreSQL 16.12 and select the expected rows: the subscripted expression is always
-    parenthesized, which a column reference does not need.
+    Text-only. Emits (string_list)[1] = 'a'; the suite expects string_list[1] = 'a'. The
+    subscripted expression is always parenthesized, which a column reference does not need.
+    The rows match: both select [1] on PostgreSQL 16 and 17.
 
 - id: arrays/size_list
   dialects: [bigquery]
   reason: >-
-    Emits COALESCE(ARRAY_LENGTH(string_list), 0); the suite expects
-    ARRAY_LENGTH(string_list).
+    Text-only. Emits COALESCE(ARRAY_LENGTH(string_list), 0); the suite expects
+    ARRAY_LENGTH(string_list). They differ only for a NULL array, and BigQuery stores a NULL
+    array written to a table as an empty one (GoogleSQL data types, "NULLs and the array
+    type"), for which ARRAY_LENGTH is 0. Not executed: BigQuery cannot be run.
 
 - id: arrays/size_list_comparison
   dialects: [bigquery]
   reason: >-
-    Emits COALESCE(ARRAY_LENGTH(string_list), 0) > 0; the suite expects
-    ARRAY_LENGTH(string_list) > 0.
+    Text-only, as arrays/size_list. Emits COALESCE(ARRAY_LENGTH(string_list), 0) > 0; the
+    suite expects ARRAY_LENGTH(string_list) > 0. For a NULL array the suite's form is NULL and
+    the emitted one false, and neither selects the row.
 
 # --- Comprehensions ---------------------------------------------------------------------
 
 - id: comprehensions/all
   dialects: [mysql, sqlite]
   reason: >-
-    A different SQL shape for the iteration source; the rows match. MySQL: FROM (SELECT
-    value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS
-    _t WHERE NOT (x != 'bad'), where the suite expects FROM JSON_TABLE(...) AS x WHERE NOT
-    (x.value != 'bad'). SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t,
-    where the suite expects FROM json_each(string_list) AS x with x.value.
+    Text-only: a different SQL shape for the iteration source. MySQL: FROM (SELECT value AS
+    x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t WHERE
+    NOT (x != 'bad'), where the suite expects FROM JSON_TABLE(...) AS x WHERE NOT (x.value !=
+    'bad'). SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t, where the
+    suite expects FROM json_each(string_list) AS x with x.value. The rows match on MySQL 8.0
+    and 8.4 and on SQLite.
 
 - id: comprehensions/exists
   dialects: [mysql, sqlite]
   reason: >-
-    Same shape difference as comprehensions/all; the rows match. MySQL emits (SELECT
-    COUNT(*) FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT
-    PATH '$')) AS jt) AS _t WHERE x = 'good') > 0 and SQLite EXISTS (SELECT 1 FROM (SELECT
-    value AS x FROM json_each(string_list)) AS _t WHERE x = 'good').
+    Text-only: the shape difference of comprehensions/all. MySQL emits (SELECT COUNT(*) FROM
+    (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS
+    jt) AS _t WHERE x = 'good') > 0 and SQLite EXISTS (SELECT 1 FROM (SELECT value AS x FROM
+    json_each(string_list)) AS _t WHERE x = 'good'). The rows match ([15]) on MySQL 8.0 and
+    8.4 and on SQLite.
 
 - id: comprehensions/exists_one
   dialects: [mysql, sqlite]
   reason: >-
-    Same shape difference as comprehensions/all; the rows match. MySQL and SQLite wrap
-    JSON_TABLE and json_each in a derived table, (SELECT value AS x FROM ...) AS _t WHERE x
-    = 'unique', where the suite expects ... AS x WHERE x.value = 'unique'.
+    Text-only: the shape difference of comprehensions/all. MySQL and SQLite wrap JSON_TABLE
+    and json_each in a derived table, (SELECT value AS x FROM ...) AS _t WHERE x = 'unique',
+    where the suite expects ... AS x WHERE x.value = 'unique'. The rows match ([3]) on MySQL
+    8.0 and 8.4 and on SQLite.
 
 - id: comprehensions/filter
   dialects: [sqlite]
   reason: >-
-    Same shape difference as comprehensions/all. Emits (SELECT json_group_array(x) FROM
-    (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x != 'bad'), where the suite
-    expects (SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value
-    != 'bad').
+    Text-only: the shape difference of comprehensions/all. Emits (SELECT json_group_array(x)
+    FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x != 'bad'), where the
+    suite expects (SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE
+    x.value != 'bad'). The case has no rows check; on SQLite both give the same value on
+    every row of the people fixture, and comprehensions/filter_size runs it in a comparison.
 
 - id: comprehensions/filter_size
   dialects: [mysql, sqlite, bigquery]
   reason: >-
-    MySQL and SQLite: the shape difference of comprehensions/all inside the size, for
-    example COALESCE(json_array_length((SELECT json_group_array(x) FROM (SELECT value AS x
+    Text-only. MySQL and SQLite: the shape difference of comprehensions/all inside the size,
+    for example COALESCE(json_array_length((SELECT json_group_array(x) FROM (SELECT value AS x
     FROM json_each(string_list)) AS _t WHERE x != 'bad')), 0) = 1 on SQLite; the rows match
-    on both. BigQuery: the COALESCE of arrays/size_list, COALESCE(ARRAY_LENGTH(ARRAY(SELECT
-    x FROM UNNEST(string_list) AS x WHERE x != 'bad')), 0) = 1, where the suite expects
-    ARRAY_LENGTH(ARRAY(...)) = 1.
+    ([3, 15]) on MySQL 8.0 and 8.4 and on SQLite. BigQuery: the COALESCE of
+    arrays/size_list, COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE
+    x != 'bad')), 0) = 1, where the suite expects ARRAY_LENGTH(ARRAY(...)) = 1; ARRAY() of a
+    subquery is never NULL, so the COALESCE never applies.
 
 - id: comprehensions/map_transform
   dialects: [sqlite]
   reason: >-
-    Same shape difference as comprehensions/all. Emits (SELECT json_group_array(x ||
-    '_suffix') FROM (SELECT value AS x FROM json_each(string_list)) AS _t), where the suite
-    expects (SELECT json_group_array(x.value || '_suffix') FROM json_each(string_list) AS
-    x).
+    Text-only: the shape difference of comprehensions/all. Emits (SELECT json_group_array(x
+    || '_suffix') FROM (SELECT value AS x FROM json_each(string_list)) AS _t), where the suite
+    expects (SELECT json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x).
+    The case has no rows check; on SQLite both give the same value on every row of the people
+    fixture, and comprehensions/map_transform_membership runs it in a comparison.
 
 - id: comprehensions/map_transform_membership
   dialects: [sqlite]
   reason: >-
-    Same shape difference as comprehensions/all; the rows match. Emits 'good_suffix' IN
-    (SELECT value FROM json_each((SELECT json_group_array(x || '_suffix') FROM (SELECT value
-    AS x FROM json_each(string_list)) AS _t))).
+    Text-only: the shape difference of comprehensions/all. Emits 'good_suffix' IN (SELECT
+    value FROM json_each((SELECT json_group_array(x || '_suffix') FROM (SELECT value AS x FROM
+    json_each(string_list)) AS _t))). The rows match ([15]) on SQLite.
 
-# --- Operators and durations ------------------------------------------------------------
+# --- Operators --------------------------------------------------------------------------
 
 - id: operators/modulo
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  dialects: [postgresql, mysql, sqlite, duckdb, spark]
   reason: >-
-    Emits 5 % 3 = 2 on every dialect; the suite expects MOD(5, 3) = 2. The emitted text
-    selects the expected rows on PostgreSQL, MySQL, SQLite and DuckDB. It was not run on
-    BigQuery or Spark.
-
-- id: durations/timestamp_minus_negative_duration
-  dialects: [duckdb]
-  reason: >-
-    A negative duration is emitted as INTERVAL -30 MINUTE, which DuckDB 1.5.3 rejects with
-    'Parser Error: syntax error at or near "MINUTE"'. The suite expects INTERVAL (-30)
-    MINUTE.
-
-# --- Regular expressions on DuckDB ------------------------------------------------------
-
-- id: regex/simple_match
-  dialects: [duckdb]
-  reason: >-
-    Emits name ~ 'a+'; the suite expects regexp_matches(name, 'a+'). On DuckDB 1.5.3 the ~
-    operator matches the whole string, so the emitted condition selects [11, 12] where the
-    suite expects [3, 9, 10, 11, 12, 15, 20, 21]. From DuckDB 2.0 ~ matches any part of the
-    string and only the text would differ.
-
-- id: regex/word_boundary
-  dialects: [duckdb]
-  reason: >-
-    Emits name ~ '\btest\b'; the suite expects regexp_matches(name, '\btest\b'). On DuckDB
-    1.5.3 the whole-string match of ~ selects [] where the suite expects [17].
-
-- id: regex/digit_class
-  dialects: [duckdb]
-  reason: >-
-    Emits name ~ '\d{3}-\d{4}'; the suite expects regexp_matches(name, '\d{3}-\d{4}'). The
-    rows match on DuckDB 1.5.3: the one name it selects matches the pattern from end to end.
-
-- id: regex/word_class
-  dialects: [duckdb]
-  reason: >-
-    Emits name ~ '\w+@\w+\.\w+'; the suite expects regexp_matches(name, '\w+@\w+\.\w+'). The
-    rows match on DuckDB 1.5.3 for this dataset.
-
-- id: regex/complex_pattern
-  dialects: [duckdb]
-  reason: >-
-    Emits name ~ '.*pattern.*'; the suite expects regexp_matches(name, '.*pattern.*'). The
-    rows match: the pattern covers the whole string anyway.
-
-- id: escaping/regex_digit_class
-  dialects: [duckdb]
-  reason: >-
-    Emits name ~ '^\d{3}$' in both APIs; the suite expects regexp_matches(name, '^\d{3}$').
-    The rows match: the pattern is anchored at both ends.
-
-- id: escaping/regex_backslash_quote
-  dialects: [duckdb]
-  reason: >-
-    Emits name ~ '^x\\'' OR' in both APIs; the suite expects regexp_matches(name, '^x\\''
-    OR'). On DuckDB 1.5.3 the whole-string match of ~ selects [] where the suite expects
-    [4].
+    Text-only. Emits 5 % 3 = 2; the suite expects MOD(5, 3) = 2. % is the remainder operator
+    on each of these, with the sign of the dividend as CEL's (-5 % 3 is -2 on DuckDB 1.4.5
+    to 2.0.0). The rows match (all 26) on PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite
+    and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
+    expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
+    writes MOD(5, 3) and is not listed.

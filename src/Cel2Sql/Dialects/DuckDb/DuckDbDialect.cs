@@ -57,18 +57,23 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     // --- Operators ---
 
+    /// <summary>
+    /// <c>regexp_matches(target, pattern)</c>, which finds the pattern anywhere in the string, as
+    /// CEL's <c>matches()</c> does, on every DuckDB version. The <c>~</c> operator matches the
+    /// whole string before DuckDB 2.0 and any part of it from 2.0, and <c>~*</c> does not exist
+    /// before 2.0. A case-insensitive pattern passes the <c>'i'</c> option.
+    /// </summary>
     public override void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
     {
+        w.Append("regexp_matches(");
         writeTarget();
+        w.Append(", ");
+        WriteStringLiteral(w, pattern);
         if (caseInsensitive)
         {
-            w.Append(" ~* ");
+            w.Append(", 'i'");
         }
-        else
-        {
-            w.Append(" ~ ");
-        }
-        WriteStringLiteral(w, pattern);
+        w.Append(')');
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -241,6 +246,25 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     }
 
     // --- Timestamps ---
+
+    /// <summary>
+    /// <c>INTERVAL 30 MINUTE</c>. DuckDB's parser rejects a signed number there
+    /// (<c>INTERVAL -30 MINUTE</c> is a syntax error on every version), so a negative value is
+    /// written in parentheses: <c>INTERVAL (-30) MINUTE</c>.
+    /// </summary>
+    public override void WriteDuration(StringBuilder w, long value, string unit)
+    {
+        w.Append("INTERVAL ");
+        if (value < 0)
+        {
+            w.Append('(').Append(value.ToString(CultureInfo.InvariantCulture)).Append(')');
+        }
+        else
+        {
+            w.Append(value.ToString(CultureInfo.InvariantCulture));
+        }
+        w.Append(' ').Append(unit);
+    }
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {

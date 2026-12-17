@@ -162,6 +162,14 @@ public abstract class DialectBase : IDialect
         w.Append('\'').Append(escaped).Append('\'');
     }
 
+    /// <summary>Default remainder: the infix <c>%</c> operator. BigQuery, which has no <c>%</c>, overrides.</summary>
+    public virtual void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(" % ");
+        writeRhs();
+    }
+
     /// <summary>Default string concat using the SQL <c>||</c> operator. MySQL (CONCAT) and Spark (concat) override.</summary>
     public virtual void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {
