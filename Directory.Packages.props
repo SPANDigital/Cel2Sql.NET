@@ -18,6 +18,10 @@
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
     <PackageVersion Include="AwesomeAssertions" Version="9.4.0" />
+    <!-- Conformance suite runner (test/Cel2Sql.Tests/Conformance): reads the suite's YAML, and
+         reports expected failures and skips as skipped tests, which xUnit 2 cannot do alone. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
+    <PackageVersion Include="Xunit.SkippableFact" Version="1.5.85" />
   </ItemGroup>
 
   <ItemGroup>

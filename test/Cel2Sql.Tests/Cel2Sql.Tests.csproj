@@ -12,6 +12,13 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="AwesomeAssertions" />
+    <PackageReference Include="YamlDotNet" />
+    <PackageReference Include="Xunit.SkippableFact" />
+  </ItemGroup>
+
+  <!-- The shared conformance suite and gaps.yaml, copied next to the test assembly. -->
+  <ItemGroup>
+    <None Include="../../conformance/**/*" Link="conformance/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

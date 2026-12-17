@@ -1,0 +1,304 @@
+using System.Text.RegularExpressions;
+using Cel2Sql.Cel;
+
+namespace Cel2Sql.Conformance;
+
+/// <summary>
+/// Builds the CEL environments of environments.yaml through this library's own
+/// <see cref="CelEnvironment"/> builder, so that the suite exercises the API a user has.
+/// </summary>
+public static class ConformanceEnvironments
+{
+    /// <summary>
+    /// Whether <see cref="CelEnvironmentBuilder"/> can declare a global function overload such
+    /// as <c>bool(int) -> bool</c>. It cannot: it has <c>AddVariable</c> and
+    /// <c>AddMemberFunction</c> (receiver-style overloads) only. The functions an environment
+    /// lists are therefore validated but not declared, and a case that calls one fails to
+    /// compile; those cases are listed in gaps.yaml. When the builder gains the API, declare
+    /// the functions in <see cref="Build"/> and the gaps turn stale, which fails the run.
+    /// </summary>
+    public const bool CanDeclareGlobalFunctions = false;
+
+    private static readonly Regex FunctionSignature = new(
+        @"^\s*(?<name>[A-Za-z_][A-Za-z0-9_.]*)\s*\((?<args>.*)\)\s*->\s*(?<result>.+?)\s*$",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Builds one environment. <paramref name="stringsExtension"/> adds the declarations of
+    /// the CEL strings extension, for a case that requires <c>strings-ext</c> or <c>format</c>.
+    /// Throws <see cref="NotSupportedException"/> for a type this library cannot declare.
+    /// </summary>
+    public static CelEnvironment Build(SuiteEnvironment spec, bool stringsExtension)
+    {
+        CelEnvironmentBuilder builder = CelEnvironment.NewBuilder();
+        foreach ((string name, string typeName) in spec.Variables.OrderBy(v => v.Key, StringComparer.Ordinal))
+        {
+            builder.AddVariable(name, MapType(typeName));
+        }
+        foreach (string signature in spec.Functions)
+        {
+            // Validated even though it cannot be declared: an unknown type must not pass silently.
+            ParseFunction(signature);
+        }
+        if (stringsExtension)
+        {
+            DeclareStringsExtension(builder);
+        }
+        return builder.Build();
+    }
+
+    /// <summary>
+    /// Maps a neutral type name of the suite to a <see cref="CelVarType"/>.
+    /// <c>null</c> becomes <c>dyn</c>, as SPEC.md prescribes for a port that cannot declare a
+    /// variable of null type. Throws <see cref="NotSupportedException"/> for anything else
+    /// that <see cref="CelVarType"/> cannot express, and for a name the runner does not know.
+    /// </summary>
+    public static CelVarType MapType(string name)
+    {
+        string n = name.Trim();
+        switch (n)
+        {
+            case "string": return CelVarType.String;
+            case "int": return CelVarType.Int;
+            case "double": return CelVarType.Double;
+            case "bool": return CelVarType.Bool;
+            case "bytes": return CelVarType.Bytes;
+            case "timestamp": return CelVarType.Timestamp;
+            case "duration": return CelVarType.Duration;
+            case "dyn": return CelVarType.Dyn;
+            case "null": return CelVarType.Dyn;
+        }
+        if (n.StartsWith("sql.", StringComparison.Ordinal))
+        {
+            throw new NotSupportedException(
+                $"type \"{n}\": CelVarType has no SQL date and time types (capability sql-date-types)");
+        }
+        if (n.EndsWith('>'))
+        {
+            string inner = n.Substring(0, n.Length - 1);
+            if (inner.StartsWith("list<", StringComparison.Ordinal))
+            {
+                return CelVarType.List(MapType(inner.Substring("list<".Length)));
+            }
+            if (inner.StartsWith("map<", StringComparison.Ordinal))
+            {
+                string body = inner.Substring("map<".Length);
+                int comma = TopLevelComma(body);
+                if (comma < 0)
+                {
+                    throw new NotSupportedException($"unknown type \"{n}\"");
+                }
+                return CelVarType.Map(MapType(body.Substring(0, comma)), MapType(body.Substring(comma + 1)));
+            }
+            if (inner.StartsWith("object<", StringComparison.Ordinal))
+            {
+                throw new NotSupportedException(
+                    $"type \"{n}\": CelVarType has no object (table row) type (capability object-types)");
+            }
+        }
+        throw new NotSupportedException($"unknown type \"{n}\"");
+    }
+
+    /// <summary>Parses <c>name(argument types) -> result type</c>, mapping every type.</summary>
+    public static (string Name, CelVarType[] Args, CelVarType Result) ParseFunction(string signature)
+    {
+        Match m = FunctionSignature.Match(signature);
+        if (!m.Success)
+        {
+            throw new NotSupportedException($"function \"{signature}\" is not written as name(types) -> type");
+        }
+        string args = m.Groups["args"].Value.Trim();
+        var argTypes = new List<CelVarType>();
+        while (args.Length > 0)
+        {
+            int comma = TopLevelComma(args);
+            argTypes.Add(MapType(comma < 0 ? args : args.Substring(0, comma)));
+            args = comma < 0 ? "" : args.Substring(comma + 1).Trim();
+        }
+        return (m.Groups["name"].Value, argTypes.ToArray(), MapType(m.Groups["result"].Value));
+    }
+
+    /// <summary>The index of the first comma that is not inside angle brackets, or -1.</summary>
+    private static int TopLevelComma(string s)
+    {
+        int depth = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            switch (s[i])
+            {
+                case '<': depth++; break;
+                case '>': depth--; break;
+                case ',' when depth == 0: return i;
+            }
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Declares the member functions of the CEL strings extension. Cel.NET has no extension
+    /// libraries and the builder could not load one, so what cel-go's <c>ext.Strings()</c>
+    /// declares is written out here with <c>AddMemberFunction</c>, which is also how a user of
+    /// this library makes these functions compile. <c>strings.quote</c> is a global function
+    /// and cannot be declared (see <see cref="CanDeclareGlobalFunctions"/>).
+    /// </summary>
+    private static void DeclareStringsExtension(CelEnvironmentBuilder b)
+    {
+        CelVarType s = CelVarType.String, i = CelVarType.Int;
+        CelVarType strings = CelVarType.List(CelVarType.String);
+        b.AddMemberFunction("charAt", "string_char_at_int", s, s, i);
+        b.AddMemberFunction("indexOf", "string_index_of_string", i, s, s);
+        b.AddMemberFunction("indexOf", "string_index_of_string_int", i, s, s, i);
+        b.AddMemberFunction("lastIndexOf", "string_last_index_of_string", i, s, s);
+        b.AddMemberFunction("lastIndexOf", "string_last_index_of_string_int", i, s, s, i);
+        b.AddMemberFunction("lowerAscii", "string_lower_ascii", s, s);
+        b.AddMemberFunction("upperAscii", "string_upper_ascii", s, s);
+        b.AddMemberFunction("replace", "string_replace_string_string", s, s, s, s);
+        b.AddMemberFunction("replace", "string_replace_string_string_int", s, s, s, s, i);
+        b.AddMemberFunction("split", "string_split_string", strings, s, s);
+        b.AddMemberFunction("split", "string_split_string_int", strings, s, s, i);
+        b.AddMemberFunction("substring", "string_substring_int", s, s, i);
+        b.AddMemberFunction("substring", "string_substring_int_int", s, s, i, i);
+        b.AddMemberFunction("trim", "string_trim", s, s);
+        b.AddMemberFunction("reverse", "string_reverse", s, s);
+        b.AddMemberFunction("join", "list_join", s, strings);
+        b.AddMemberFunction("join", "list_join_string", s, strings, s);
+        b.AddMemberFunction("format", "string_format_list", s, s, CelVarType.List(CelVarType.Dyn));
+    }
+}
+
+/// <summary>
+/// The capabilities of SPEC.md that this library has. A case that requires one it lacks is
+/// skipped with the capability named; that is neither a failure nor a gap. Every entry, claimed
+/// or not, has a probe that <c>ConformanceTest.CapabilityClaimIsTruthful</c> runs, so a claim
+/// cannot outlive the feature and a missing claim cannot outlive its absence.
+/// </summary>
+public static class ConformanceCapabilities
+{
+    public sealed record Probe(string Capability, bool Claimed, string Evidence, Func<SuiteProbe, bool> Works);
+
+    public static readonly IReadOnlyList<Probe> All = new[]
+    {
+        new Probe("regex", true,
+            "matches() converts to the dialect's regex operator.",
+            p => p.Converts("default", false, "name.matches(\"a+\")", "name ~ 'a+'")),
+        new Probe("format", true,
+            "format() converts to FORMAT(); the member overload is declared with AddMemberFunction.",
+            p => p.Converts("default", true, "\"%s!\".format([name]) == \"a!\"", "FORMAT(")),
+        new Probe("strings-ext", true,
+            "The member functions of the strings extension compile once they are declared with " +
+            "AddMemberFunction, overload sets included. Cel.NET has no extension library to load, " +
+            "so the runner writes the declarations out, as a user of this library must.",
+            p => p.Converts("default", true,
+                "name.lowerAscii() == \"a\" && name.split(\",\").join(\"-\") == \"a\" && name.split(\",\", 2).join() == \"a\"",
+                "LOWER(")),
+        new Probe("native-arrays", true,
+            "List variables convert to native array SQL on PostgreSQL, DuckDB, BigQuery and Spark.",
+            p => p.Converts("default", false, "\"a\" in string_list && string_list[0] == \"a\"", "ANY(string_list)")),
+        new Probe("json", true,
+            "WithJsonVariables and WithSchemas turn field access into JSON operators.",
+            p => p.ConvertsJson()),
+        new Probe("object-types", false,
+            "CelVarType has no object type: its factories are String, Int, Uint, Bool, Double, " +
+            "Bytes, Timestamp, Duration, Dyn, List and Map.",
+            p => p.Builds("product")),
+        new Probe("sql-date-types", false,
+            "No SQL DATE, TIME, DATETIME or INTERVAL types, and no date(), time(), datetime() " +
+            "or interval() functions.",
+            p => p.Builds("sql-datetime")),
+        new Probe("type-check", true,
+            "Cel.NET type-checks: comparing a string with an int is rejected at compile time.",
+            p => p.Rejects("default", "name == 1")),
+    };
+
+    public static readonly IReadOnlySet<string> Claimed =
+        new HashSet<string>(All.Where(p => p.Claimed).Select(p => p.Capability), StringComparer.Ordinal);
+}
+
+/// <summary>What a capability probe can ask of the library.</summary>
+public sealed class SuiteProbe
+{
+    private readonly ConformanceSuite _suite;
+
+    public SuiteProbe(ConformanceSuite suite) => _suite = suite;
+
+    /// <summary>The last reason a probe returned false, for the test output.</summary>
+    public string? LastFailure { get; private set; }
+
+    public bool Builds(string environment)
+    {
+        try
+        {
+            ConformanceEnvironments.Build(_suite.Environments[environment], false);
+            return true;
+        }
+        catch (Exception e)
+        {
+            LastFailure = e.Message;
+            return false;
+        }
+    }
+
+    /// <summary>The expression compiles and its PostgreSQL output contains <paramref name="fragment"/>.</summary>
+    public bool Converts(string environment, bool stringsExtension, string cel, string fragment)
+    {
+        try
+        {
+            CelAst ast = ConformanceEnvironments.Build(_suite.Environments[environment], stringsExtension).Compile(cel);
+            string sql = Cel2SqlConverter.Convert(ast);
+            if (sql.Contains(fragment, StringComparison.Ordinal))
+            {
+                return true;
+            }
+            LastFailure = $"{cel} converted to {sql}, which does not contain {fragment}";
+            return false;
+        }
+        catch (Exception e)
+        {
+            LastFailure = Describe(e);
+            return false;
+        }
+    }
+
+    public bool ConvertsJson()
+    {
+        try
+        {
+            CelAst ast = CelEnvironment.NewBuilder()
+                .AddVariable("page", CelVarType.Map(CelVarType.String, CelVarType.Dyn))
+                .Build()
+                .Compile("page.title == \"home\"");
+            string sql = Cel2SqlConverter.Convert(ast, o => o.WithJsonVariables("page"));
+            if (sql == "page->>'title' = 'home'")
+            {
+                return true;
+            }
+            LastFailure = "page.title converted to " + sql;
+            return false;
+        }
+        catch (Exception e)
+        {
+            LastFailure = Describe(e);
+            return false;
+        }
+    }
+
+    /// <summary>The expression is refused by the type checker.</summary>
+    public bool Rejects(string environment, string cel)
+    {
+        CelEnvironment env = ConformanceEnvironments.Build(_suite.Environments[environment], false);
+        try
+        {
+            env.Compile(cel);
+            LastFailure = cel + " compiled";
+            return false;
+        }
+        catch (Exception e)
+        {
+            LastFailure = Describe(e);
+            return true;
+        }
+    }
+
+    private static string Describe(Exception e) =>
+        e is Errors.ConversionException ce ? ce.InternalDetails : e.GetType().Name + ": " + e.Message;
+}

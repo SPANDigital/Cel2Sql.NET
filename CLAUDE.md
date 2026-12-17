@@ -121,13 +121,23 @@ Unit tests (`test/Cel2Sql.Tests/`) use xUnit `[Theory]` + `[MemberData]` providi
 
 Integration tests (`test/Cel2Sql.IntegrationTests/`) execute generated SQL against real engines: PostgreSQL and MySQL via Testcontainers (Docker required), SQLite and DuckDB embedded (in-process). `IntegrationCelEnv`, `IntegrationCatalog`, and `IntegrationTestCase` set up the shared fixtures.
 
+### Conformance suite
+
+`conformance/` is a pinned, verbatim copy of https://github.com/SPANDigital/cel2sql-conformance (`cases/`, `environments.yaml`, `fixtures/`) at the ref in `conformance/VERSION`. Its `SPEC.md` (in that repository) is normative. Never edit the copy: run `scripts/sync-conformance.sh [ref]` (`CONFORMANCE_REPO` overrides the source). `conformance/gaps.yaml` belongs to this repository and the script never touches it.
+
+- The runner is `test/Cel2Sql.Tests/Conformance/` (`ConformanceSuite.cs` model and YAML loader, `ConformanceEnvironments.cs` environment building and the capability list, `ConformanceRunner.cs` checks and the gaps rule, `ConformanceTest.cs` the xUnit tests). `Cel2Sql.IntegrationTests` links the first three files and adds `Conformance/ConformanceRowsTest.cs`, which runs the rows checks on the four engines. Both projects copy `conformance/` next to the test assembly.
+- One case on one dialect is one unit and one test. A failure not in `gaps.yaml` fails; a unit in `gaps.yaml` that passes fails as a stale gap; a listed unit that fails is a skipped test marked "expected failure". Skips use `Xunit.SkippableFact` because xUnit 2 cannot skip a running test.
+- When a fix closes a gap, remove its entry from `gaps.yaml` in the same change. When a change makes a case fail, fix it; add a gap only for a known difference, with the observed SQL or database error as the reason.
+- `opensearch` is not implemented and is skipped, not listed. Capabilities are declared in `ConformanceCapabilities`; each has a probe that must agree with the claim.
+- `CelEnvironmentBuilder` cannot declare global function overloads, so `bool(int)`, `int(bool)` and `matches(string, string)` do not compile; those cases are gaps.
+
 ## CI/CD
 
 ### CI (`.github/workflows/ci.yml`)
 
 Runs on push to `main` and PRs targeting `main`:
-- **build** &mdash; sets up .NET 8.0.x + 10.0.x, `dotnet restore` / `build -c Release` / unit tests; uploads `*.trx` results (14-day retention).
-- **integration-test** &mdash; runs after build, executes the integration test project (Testcontainers PG/MySQL + embedded SQLite/DuckDB); uploads results.
+- **build** &mdash; sets up .NET 8.0.x + 10.0.x, `dotnet restore` / `build -c Release` / unit tests; uploads `*.trx` results (14-day retention). The unit tests include the conformance suite's text, parameter and error checks.
+- **integration-test** &mdash; runs after build, executes the integration test project (Testcontainers PG/MySQL + embedded SQLite/DuckDB); uploads results. This includes the conformance suite's rows checks. Both jobs append the suite's per-dialect counts to the job summary.
 
 ### Release (`.github/workflows/release.yml`)
 
