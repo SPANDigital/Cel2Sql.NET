@@ -295,6 +295,30 @@ Conversion failures throw `ConversionException` (in `Cel2Sql.Errors`), which sep
 `UserMessage` (safe to surface to end users) from `InternalDetails` (for logs only) &mdash;
 the CWE-209 pattern.
 
+## Conformance Suite
+
+Cel2Sql.NET is checked against the [cel2sql conformance suite](https://github.com/SPANDigital/cel2sql-conformance),
+the test cases it shares with the Go original and the Java and Python ports. Each case is a CEL
+expression, the SQL it must become on each dialect, and the rows that SQL must select on a real
+database.
+
+- `conformance/` holds a pinned copy of the suite (`cases/`, `environments.yaml`, `fixtures/`) at
+  the ref in `conformance/VERSION`. `scripts/sync-conformance.sh [ref]` replaces it.
+- `conformance/gaps.yaml` lists the cases this library is known to fail, each with the reason.
+  A failure that is not listed fails the build, and so does a listed case that passes: close a
+  gap by fixing the library and removing its entry in the same change.
+- The text, parameter and error checks run with the unit tests; the rows checks run with the
+  integration tests on PostgreSQL, MySQL, SQLite and DuckDB.
+
+```bash
+dotnet test test/Cel2Sql.Tests/Cel2Sql.Tests.csproj --filter "FullyQualifiedName~Conformance"
+dotnet test test/Cel2Sql.IntegrationTests/Cel2Sql.IntegrationTests.csproj --filter "FullyQualifiedName~Conformance"
+```
+
+A case the library is known to fail, and a case that is not asserted (the `opensearch` dialect,
+which this library does not implement, or a capability it lacks), is reported as a skipped test
+with the reason. Add `--logger "console;verbosity=detailed"` to see the per-dialect summary.
+
 ## Origin
 
 Cel2Sql.NET is a C# port of [cel2sql4j](https://github.com/SPANDigital/cel2sql4j) (the Java port),
