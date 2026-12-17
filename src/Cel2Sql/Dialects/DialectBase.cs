@@ -58,6 +58,54 @@ public abstract class DialectBase : IDialect
     // override the relevant method; everything else inherits the default.
 
     /// <summary>
+    /// Default <c>int(bool)</c>: a plain cast to the dialect's integer type. PostgreSQL, which
+    /// casts boolean to integer but not to bigint, overrides this.
+    /// </summary>
+    public virtual void WriteBoolToIntCast(StringBuilder w, string celTypeName, SqlWriter writeExpr)
+    {
+        w.Append("CAST(");
+        writeExpr();
+        w.Append(" AS ");
+        WriteTypeName(w, celTypeName);
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// Default <c>string(bool)</c>: a plain cast to the dialect's string type, which gives
+    /// <c>true</c>/<c>false</c> on the dialects with a boolean type. MySQL and SQLite, where
+    /// a boolean is the integer 1 or 0, override this.
+    /// </summary>
+    public virtual void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("CAST(");
+        writeExpr();
+        w.Append(" AS ");
+        WriteTypeName(w, "string");
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// The <c>CASE</c> form of <c>string(bool)</c> for dialects without a boolean type.
+    /// </summary>
+    protected static void WriteBoolNameCase(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("CASE WHEN ");
+        writeExpr();
+        w.Append(" THEN 'true' ELSE 'false' END");
+    }
+
+    /// <summary>
+    /// Default string length: <c>LENGTH(expr)</c>, which counts characters on every dialect
+    /// except MySQL, which overrides this.
+    /// </summary>
+    public virtual void WriteStringLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("LENGTH(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
     /// Default string literal: single-quoted with <c>''</c> escaping. Correct for the
     /// dialects where a backslash inside a quoted string is an ordinary character
     /// (PostgreSQL with <c>standard_conforming_strings</c>, SQLite, DuckDB). MySQL, Spark

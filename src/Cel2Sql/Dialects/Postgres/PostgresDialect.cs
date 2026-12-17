@@ -68,6 +68,17 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append("::numeric");
     }
 
+    /// <summary>
+    /// PostgreSQL casts boolean to integer but has no cast from boolean to bigint
+    /// ("cannot cast type boolean to bigint"), so <c>int(bool)</c> targets INTEGER.
+    /// </summary>
+    public override void WriteBoolToIntCast(StringBuilder w, string celTypeName, SqlWriter writeExpr)
+    {
+        w.Append("CAST(");
+        writeExpr();
+        w.Append(" AS INTEGER)");
+    }
+
     public override void WriteTypeName(StringBuilder w, string celTypeName)
     {
         switch (celTypeName)

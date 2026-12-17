@@ -1400,9 +1400,9 @@ internal sealed class Converter
             // Dynamic pattern: use RIGHT() comparison
             _str.Append("RIGHT(");
             Visit(target);
-            _str.Append(", LENGTH(");
-            Visit(suffix);
-            _str.Append(")) = ");
+            _str.Append(", ");
+            _dialect.WriteStringLength(_str, () => Visit(suffix));
+            _str.Append(") = ");
             Visit(suffix);
         }
     }
@@ -1493,10 +1493,17 @@ internal sealed class Converter
             return;
         }
 
-        // String length
-        _str.Append("LENGTH(");
-        Visit(target);
-        _str.Append(')');
+        // Byte length: LENGTH() of a binary value is a byte count on every dialect.
+        if (targetType != null && targetType.Kind == CelTypeKind.Bytes)
+        {
+            _str.Append("LENGTH(");
+            Visit(target);
+            _str.Append(')');
+            return;
+        }
+
+        // String length, in characters
+        _dialect.WriteStringLength(_str, () => Visit(target));
     }
 
     /// <summary>Converts str.lowerAscii() to LOWER(str).</summary>
@@ -1616,15 +1623,15 @@ internal sealed class Converter
             Visit(needle);
             _str.Append(") IN REVERSE(");
             Visit(target);
-            _str.Append(")) > 0 THEN LENGTH(");
-            Visit(target);
-            _str.Append(") - POSITION(REVERSE(");
+            _str.Append(")) > 0 THEN ");
+            _dialect.WriteStringLength(_str, () => Visit(target));
+            _str.Append(" - POSITION(REVERSE(");
             Visit(needle);
             _str.Append(") IN REVERSE(");
             Visit(target);
-            _str.Append(")) - LENGTH(");
-            Visit(needle);
-            _str.Append(") + 1 ELSE -1 END");
+            _str.Append(")) - ");
+            _dialect.WriteStringLength(_str, () => Visit(needle));
+            _str.Append(" + 1 ELSE -1 END");
         }
         else
         {
@@ -1644,9 +1651,9 @@ internal sealed class Converter
             Visit(target);
             _str.Append(", 1, ");
             Visit(offset);
-            _str.Append("))) - LENGTH(");
-            Visit(needle);
-            _str.Append(") + 1 ELSE -1 END");
+            _str.Append("))) - ");
+            _dialect.WriteStringLength(_str, () => Visit(needle));
+            _str.Append(" + 1 ELSE -1 END");
         }
     }
 
@@ -1919,7 +1926,9 @@ internal sealed class Converter
 
     /// <summary>
     /// Converts int(x), string(x), double(x), etc. to CAST(x AS TYPE).
-    /// Special handling for int(timestamp) -> EXTRACT(EPOCH FROM x).
+    /// Special handling, chosen by the checked type of the argument:
+    /// int(timestamp) -> EXTRACT(EPOCH FROM x); int(bool) and string(bool) -> the dialect's
+    /// boolean conversions, because a plain cast is rejected or gives '1'/'0' on some dialects.
     /// </summary>
     private void CallCasting(CelExprNode expr)
     {
@@ -1927,15 +1936,27 @@ internal sealed class Converter
         string fun = call.Function;
         CelExprNode arg = call.Args[0];
 
-        // Special case: int(timestamp) -> extract epoch
+        CelTypeRef? argType = GetType(arg);
+        bool argIsBool = argType != null && argType.Kind == CelTypeKind.Bool;
+
         if (TYPE_CONVERT_INT == fun || TYPE_CONVERT_UINT == fun)
         {
-            CelTypeRef? argType = GetType(arg);
+            // Special case: int(timestamp) -> extract epoch
             if (IsTimestampType(argType))
             {
                 _dialect.WriteEpochExtract(_str, () => Visit(arg));
                 return;
             }
+            if (argIsBool)
+            {
+                _dialect.WriteBoolToIntCast(_str, fun, () => Visit(arg));
+                return;
+            }
+        }
+        if (TYPE_CONVERT_STRING == fun && argIsBool)
+        {
+            _dialect.WriteBoolToStringCast(_str, () => Visit(arg));
+            return;
         }
 
         _str.Append("CAST(");

@@ -1,0 +1,183 @@
+using AwesomeAssertions;
+using Cel2Sql.Cel;
+using Cel2Sql.Errors;
+using Xunit;
+
+namespace Cel2Sql.Tests;
+
+/// <summary>
+/// Conversions whose SQL depends on the checked type of the argument or on what the dialect
+/// can express: <c>int(bool)</c>, <c>string(bool)</c>, the length of a string against the
+/// size of a bytes value, and timestamp accessors that take a time zone. Also covers
+/// <see cref="CelEnvironmentBuilder.AddFunction"/>, which <c>int(bool)</c> needs to compile.
+/// </summary>
+public class Cel2SqlBoolCastTimeZoneTest
+{
+    private static readonly CelEnvironment Env = CelEnvironment.NewBuilder()
+        .AddVariable("name", CelVarType.String)
+        .AddVariable("email", CelVarType.String)
+        .AddVariable("age", CelVarType.Int)
+        .AddVariable("adult", CelVarType.Bool)
+        .AddVariable("height", CelVarType.Double)
+        .AddVariable("data", CelVarType.Bytes)
+        .AddVariable("created_at", CelVarType.Timestamp)
+        .AddFunction("int", "bool_to_int", CelVarType.Int, CelVarType.Bool)
+        .AddFunction("bool", "int_to_bool", CelVarType.Bool, CelVarType.Int)
+        .Build();
+
+    private static string Sql(string cel, string dialect) =>
+        Cel2SqlConverter.Convert(Env.Compile(cel), o => o.WithDialect(TestDialects.Get(dialect)));
+
+    // --- AddFunction -------------------------------------------------------------------
+
+    [Fact]
+    public void GlobalOverloadsDoNotCompileUntilDeclared()
+    {
+        CelEnvironment plain = CelEnvironment.NewBuilder().AddVariable("adult", CelVarType.Bool).Build();
+        Assert.Throws<ConversionException>(() => plain.Compile("int(adult) == 1"));
+        Env.Compile("int(adult) == 1").Should().NotBeNull();
+        Env.Compile("bool(age)").Should().NotBeNull();
+    }
+
+    [Fact]
+    public void DeclaredOverloadIsAddedBesideTheStandardOnes()
+    {
+        Sql("int(\"42\") == 42", TestDialects.PostgreSql).Should().Be("CAST('42' AS BIGINT) = 42");
+        Sql("int(height)", TestDialects.PostgreSql).Should().Be("CAST(height AS BIGINT)");
+        Sql("bool(\"true\")", TestDialects.PostgreSql).Should().Be("CAST('true' AS BOOLEAN)");
+    }
+
+    [Fact]
+    public void DeclaredOverloadIsTypeChecked()
+    {
+        // int(bool) -> int: the result is an int, so comparing it with a string is rejected.
+        Assert.Throws<ConversionException>(() => Env.Compile("int(adult) == \"1\""));
+    }
+
+    // --- int(bool) ---------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "CAST(adult AS INTEGER) = 1")]
+    [InlineData(TestDialects.MySql, "CAST(adult AS SIGNED) = 1")]
+    [InlineData(TestDialects.Sqlite, "CAST(adult AS INTEGER) = 1")]
+    [InlineData(TestDialects.DuckDb, "CAST(adult AS BIGINT) = 1")]
+    [InlineData(TestDialects.BigQuery, "CAST(adult AS INT64) = 1")]
+    [InlineData(TestDialects.Spark, "CAST(adult AS BIGINT) = 1")]
+    public void IntOfBoolVariable(string dialect, string expected) =>
+        Sql("int(adult) == 1", dialect).Should().Be(expected);
+
+    [Fact]
+    public void IntOfBoolExpressionOnPostgres()
+    {
+        // PostgreSQL has no cast from boolean to bigint; the checked type selects INTEGER.
+        Sql("int(true) == 1", TestDialects.PostgreSql).Should().Be("CAST(TRUE AS INTEGER) = 1");
+        Sql("int(age > 18) == 1", TestDialects.PostgreSql).Should().Be("CAST(age > 18 AS INTEGER) = 1");
+        Sql("int(name.startsWith(\"a\"))", TestDialects.PostgreSql)
+            .Should().StartWith("CAST(name LIKE").And.EndWith(" AS INTEGER)");
+    }
+
+    [Fact]
+    public void IntOfOtherTypesOnPostgresIsUnchanged()
+    {
+        Sql("int(\"42\")", TestDialects.PostgreSql).Should().Be("CAST('42' AS BIGINT)");
+        Sql("int(height)", TestDialects.PostgreSql).Should().Be("CAST(height AS BIGINT)");
+        Sql("int(created_at)", TestDialects.PostgreSql).Should().Be("EXTRACT(EPOCH FROM created_at)::bigint");
+    }
+
+    // --- string(bool) ------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "CAST(adult AS TEXT) = 'true'")]
+    [InlineData(TestDialects.MySql, "CASE WHEN adult THEN 'true' ELSE 'false' END = 'true'")]
+    [InlineData(TestDialects.Sqlite, "CASE WHEN adult THEN 'true' ELSE 'false' END = 'true'")]
+    [InlineData(TestDialects.DuckDb, "CAST(adult AS VARCHAR) = 'true'")]
+    [InlineData(TestDialects.BigQuery, "CAST(adult AS STRING) = 'true'")]
+    [InlineData(TestDialects.Spark, "CAST(adult AS STRING) = 'true'")]
+    public void StringOfBoolVariable(string dialect, string expected) =>
+        Sql("string(adult) == \"true\"", dialect).Should().Be(expected);
+
+    [Theory]
+    [InlineData(TestDialects.MySql)]
+    [InlineData(TestDialects.Sqlite)]
+    public void StringOfBoolExpressionUsesCase(string dialect)
+    {
+        Sql("string(true)", dialect).Should().Be("CASE WHEN TRUE THEN 'true' ELSE 'false' END");
+        Sql("string(age > 18)", dialect).Should().Be("CASE WHEN age > 18 THEN 'true' ELSE 'false' END");
+    }
+
+    [Fact]
+    public void StringOfOtherTypesIsStillACast()
+    {
+        Sql("string(age)", TestDialects.MySql).Should().Be("CAST(age AS CHAR)");
+        Sql("string(age)", TestDialects.Sqlite).Should().Be("CAST(age AS TEXT)");
+        Sql("string(height)", TestDialects.MySql).Should().Be("CAST(height AS CHAR)");
+    }
+
+    // --- size(string) and size(bytes) on MySQL -----------------------------------------
+
+    [Fact]
+    public void MySqlCountsCharactersForStringsAndBytesForBytes()
+    {
+        Sql("size(name) == 3", TestDialects.MySql).Should().Be("CHAR_LENGTH(name) = 3");
+        Sql("size(name + email)", TestDialects.MySql).Should().Be("CHAR_LENGTH(CONCAT(name, email))");
+        Sql("size(data) == 3", TestDialects.MySql).Should().Be("LENGTH(data) = 3");
+        Sql("data.size()", TestDialects.MySql).Should().Be("LENGTH(data)");
+    }
+
+    [Fact]
+    public void MySqlUsesCharLengthWhereverAStringLengthIsWritten()
+    {
+        Sql("name.endsWith(email)", TestDialects.MySql).Should().Be("RIGHT(name, CHAR_LENGTH(email)) = email");
+        Sql("name.endsWith(email)", TestDialects.PostgreSql).Should().Be("RIGHT(name, LENGTH(email)) = email");
+    }
+
+    // --- timestamp accessors with a time zone ------------------------------------------
+
+    public static IEnumerable<object[]> Accessors() =>
+        new[]
+        {
+            "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getDayOfYear",
+            "getDayOfWeek", "getHours", "getMinutes", "getSeconds", "getMilliseconds",
+        }.Select(a => new object[] { a });
+
+    [Theory]
+    [MemberData(nameof(Accessors))]
+    public void MySqlConvertsTheZoneWithConvertTz(string accessor)
+    {
+        string sql = Sql($"created_at.{accessor}(\"Asia/Tokyo\")", TestDialects.MySql);
+        sql.Should().Contain("CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')");
+        sql.Should().NotContain("AT TIME ZONE");
+        Sql($"created_at.{accessor}()", TestDialects.MySql).Should().NotContain("CONVERT_TZ");
+    }
+
+    [Fact]
+    public void MySqlGetHoursWithZone() =>
+        Sql("created_at.getHours(\"Asia/Tokyo\") == 19", TestDialects.MySql)
+            .Should().Be("EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) = 19");
+
+    [Theory]
+    [MemberData(nameof(Accessors))]
+    public void SqliteRefusesAZone(string accessor)
+    {
+        var ast = Env.Compile($"created_at.{accessor}(\"Asia/Tokyo\")");
+        var e = Assert.Throws<ConversionException>(
+            () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite))));
+        e.UserMessage.Should().Contain("Unsupported");
+        Assert.Throws<ConversionException>(
+            () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite))));
+        // Without a zone the accessor still converts (SQLite has no getMilliseconds at all).
+        if (accessor != "getMilliseconds")
+        {
+            Sql($"created_at.{accessor}()", TestDialects.Sqlite).Should().Contain("strftime(");
+        }
+    }
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql)]
+    [InlineData(TestDialects.DuckDb)]
+    [InlineData(TestDialects.BigQuery)]
+    [InlineData(TestDialects.Spark)]
+    public void OtherDialectsKeepAtTimeZone(string dialect) =>
+        Sql("created_at.getHours(\"Asia/Tokyo\")", dialect)
+            .Should().Be("EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')");
+}

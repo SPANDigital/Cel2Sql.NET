@@ -57,7 +57,7 @@ Single-pass AST visitor. Walks `CelExprNode` nodes via `Visit()` dispatch on `no
 
 This is the layer that isolates the converter from the underlying CEL implementation (Cel.NET) so the converter can mirror the Java `dev.cel` accessor surface:
 
-- `CelEnvironment` / `CelEnvironmentBuilder` &mdash; wraps Cel.NET's `Env`. `NewBuilder().AddVariable(name, CelVarType).Build().Compile(src)` parses + type-checks and returns a `CelAst`. `AddMemberFunction` declares receiver-style functions.
+- `CelEnvironment` / `CelEnvironmentBuilder` &mdash; wraps Cel.NET's `Env`. `NewBuilder().AddVariable(name, CelVarType).Build().Compile(src)` parses + type-checks and returns a `CelAst`. `AddMemberFunction` declares receiver-style functions. `AddFunction` declares a global function overload (`Decls.NewOverload`), for calls CEL does not declare but the converter translates, such as `int(bool)` and `bool(int)`; an overload added to a standard function name sits beside the standard ones.
 - `CelVarType` &mdash; factory methods (`String/Int/Uint/Bool/Double/Bytes/Timestamp/Duration/Dyn/List/Map`) over the Cel.NET proto `Type`; insulates callers from proto types.
 - `CelAst` &mdash; equivalent to dev.cel's `CelAbstractSyntaxTree`. Built from a Cel.NET `Ast` via `CelAst.FromCelNet(ast)`, which reads the per-node type map from the proto `CheckedExpr` (`AstToCheckedExpr().TypeMap`). `GetType(exprId)` mirrors `ast.getType(id).orElse(null)`.
 - `CelExprNode` &mdash; wraps the proto `Expr` and presents the same accessor surface as dev.cel's `CelExpr` (`Id`, `Kind`, call/select/list/comprehension/struct accessors).
@@ -84,11 +84,17 @@ Key dialect differences to be aware of:
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
 | Regex | `~` / `~*` | `REGEXP` | unsupported | `~` / `~*` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
 | JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
+| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
+| `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` |
+| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` |
 | String literal escaping | `'` -> `''` | `\` -> `\\`, `'` -> `''` | `'` -> `''` | `'` -> `''` | `\` -> `\\`, `'` -> `\'`, newline -> `\n` | `\` -> `\\`, `'` -> `\'` |
 | Duration | `INTERVAL '1 HOUR'` | `INTERVAL 1 HOUR` | `'+1 hours'` modifier | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` |
 | Index advisor | yes | yes | yes | yes | yes | n/a (storage-specific) |
 
 Every value written into SQL text (literals, LIKE patterns, regex patterns, format strings, JSON field names) must go through the dialect's `WriteStringLiteral` / `EscapeStringLiteral`. Never wrap a value in quotes by hand: a backslash is an escape character inside a quoted string on MySQL, BigQuery and Spark, so quote doubling alone lets `x\' OR 1=1 -- ` close the literal.
+
+Casts are chosen by the checked type of the argument (`Converter.CallCasting`): `int(timestamp)` is an epoch extraction, and `int(bool)` / `string(bool)` go through `IDialect.WriteBoolToIntCast` / `WriteBoolToStringCast`, because PostgreSQL has no boolean-to-bigint cast and MySQL and SQLite cast TRUE to `'1'`. String lengths go through `IDialect.WriteStringLength` (MySQL `LENGTH()` counts bytes); `size(bytes)` stays `LENGTH()`. A timestamp accessor with a time zone must never drop the zone: SQLite throws.
 
 Spark notes: array length uses `COALESCE(size(arr), 0)` so `size(null)` is 0; `getDayOfWeek` emits `(dayofweek(...) - 1)` to convert Spark's 1=Sunday convention to CEL's 0=Sunday convention; string concat uses `concat()`. Index analysis is intentionally a no-op on Spark &mdash; `AnalyzeQuery` returns an empty recommendations list because indexing on Spark is storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not portable.
 
@@ -129,7 +135,7 @@ Integration tests (`test/Cel2Sql.IntegrationTests/`) execute generated SQL again
 - One case on one dialect is one unit and one test. A failure not in `gaps.yaml` fails; a unit in `gaps.yaml` that passes fails as a stale gap; a listed unit that fails is a skipped test marked "expected failure". Skips use `Xunit.SkippableFact` because xUnit 2 cannot skip a running test.
 - When a fix closes a gap, remove its entry from `gaps.yaml` in the same change. When a change makes a case fail, fix it; add a gap only for a known difference, with the observed SQL or database error as the reason.
 - `opensearch` is not implemented and is skipped, not listed. Capabilities are declared in `ConformanceCapabilities`; each has a probe that must agree with the claim.
-- `CelEnvironmentBuilder` cannot declare global function overloads. `bool(int)` and `int(bool)` therefore do not compile and `casts/cast_bool` and `casts/cast_int` are gaps; the function form `matches(string, string)` is the unclaimed capability `matches-function`, so `regex/function_style` is skipped.
+- The functions an environment lists (`bool(int)`, `int(bool)`) are declared with `CelEnvironmentBuilder.AddFunction`. The function form `matches(string, string)` is the unclaimed capability `matches-function`: Cel.NET does not declare it and the converter accepts only the member form, so `regex/function_style` is skipped.
 - Every `map<K,V>` variable of an environment is passed to `WithJsonVariables`, as SPEC.md requires; all other options are the defaults.
 
 ## CI/CD

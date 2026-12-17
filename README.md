@@ -246,6 +246,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Timestamp extraction | `getFullYear`, `getMonth`, `getDate`, `getDayOfMonth`, `getDayOfYear`, `getDayOfWeek`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds` |
 | Comprehensions | `all`, `exists`, `exists_one`, `map`, `filter` |
 
+> **Functions the CEL standard library does not declare** &mdash; `int(bool)` and `bool(int)` are
+> translated to casts, but CEL itself has no such overloads, so declare them on the environment:
+> `builder.AddFunction("int", "bool_to_int", CelVarType.Int, CelVarType.Bool)`. Member functions
+> such as `format` are declared with `AddMemberFunction`.
+
 > **Note on `format()`** &mdash; supported on PostgreSQL (via `FORMAT()`), BigQuery (via `FORMAT()`),
 > SQLite and DuckDB (via `printf()`). MySQL throws because it has no printf-style FORMAT.
 > Only `%s`, `%d`, `%f` specifiers are accepted; format strings are bounded to 1000 characters.
@@ -260,6 +265,10 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
 | Regex | `~` / `~*` | `REGEXP` | unsupported | `~` / `~*` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
 | JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
+| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
+| `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` |
+| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` |
 | Index advisor | yes | yes | yes | yes | yes | no (storage-specific) |
 
 ## CEL Expression Examples

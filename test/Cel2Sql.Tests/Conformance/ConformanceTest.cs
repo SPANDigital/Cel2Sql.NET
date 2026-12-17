@@ -113,21 +113,19 @@ public class ConformanceTest
     }
 
     /// <summary>
-    /// The functions an environment lists (bool(int), int(bool)) are global overloads, which
-    /// CelEnvironmentBuilder cannot declare. This holds the finding in place: when the cast
-    /// cases start to compile, the builder has changed and the runner should declare them.
+    /// The functions an environment lists (bool(int), int(bool)) are declared as global
+    /// overloads, so the expressions that call them compile, and the standard overloads of
+    /// the same function names still do.
     /// </summary>
     [Fact]
-    public void EnvironmentFunctionsCannotBeDeclared()
+    public void EnvironmentFunctionsAreDeclared()
     {
-        Assert.False(ConformanceEnvironments.CanDeclareGlobalFunctions);
         SuiteEnvironment spec = Runner.Suite.Environments["default"];
         Assert.NotEmpty(spec.Functions);
         CelEnvironment env = ConformanceEnvironments.Build(spec, stringsExtension: false);
-        foreach (string cel in new[] { "bool(0) == false", "int(true) == 1" })
+        foreach (string cel in new[] { "bool(0) == false", "int(true) == 1", "int(\"42\") == 42", "bool(\"true\")" })
         {
-            var e = Assert.Throws<Cel2Sql.Errors.ConversionException>(() => env.Compile(cel));
-            _output.WriteLine(cel + " -> " + e.InternalDetails);
+            Assert.NotNull(env.Compile(cel));
         }
     }
 
