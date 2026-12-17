@@ -27,6 +27,25 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     // --- Literals ---
 
+    /// <summary>Writes a Spark SQL string literal with backslash escaping.</summary>
+    public override void WriteStringLiteral(StringBuilder w, string value)
+    {
+        w.Append('\'').Append(EscapeStringLiteral(value)).Append('\'');
+    }
+
+    /// <summary>
+    /// Escapes a value for use inside a single-quoted Spark SQL string literal.
+    /// Spark SQL treats a backslash inside a quoted string as an escape character unless
+    /// <c>spark.sql.parser.escapedStringLiterals</c> is set, which it is not by default.
+    /// The quote is written with a backslash and not by doubling it, because before
+    /// Spark 4.1 two adjacent quotes end one literal and begin another. Backslashes are
+    /// doubled first, so a value ending in a backslash cannot swallow the closing quote.
+    /// </summary>
+    internal static string EscapeStringLiteral(string value)
+    {
+        return value.Replace("\\", "\\\\").Replace("'", "\\'");
+    }
+
     public override void WriteBytesLiteral(StringBuilder w, byte[] value)
     {
         w.Append("X'");
@@ -61,10 +80,8 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         // Spark regex uses Java pattern syntax; (?i) inline flag is honoured by the
         // engine, so caseInsensitive is folded into the pattern by SparkRegex.
         writeTarget();
-        w.Append(" RLIKE '");
-        string escaped = pattern.Replace("'", "''");
-        w.Append(escaped);
-        w.Append('\'');
+        w.Append(" RLIKE ");
+        WriteStringLiteral(w, pattern);
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -410,7 +427,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     private static string EscapeJsonFieldName(string fieldName)
     {
-        return fieldName.Replace("'", "''");
+        return EscapeStringLiteral(fieldName);
     }
 
     private static string SparkTypeName(string typeName)

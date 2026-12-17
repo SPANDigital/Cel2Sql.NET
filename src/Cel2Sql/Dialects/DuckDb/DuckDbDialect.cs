@@ -45,8 +45,7 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         {
             w.Append(" ~ ");
         }
-        string escaped = pattern.Replace("'", "''");
-        w.Append('\'').Append(escaped).Append('\'');
+        WriteStringLiteral(w, pattern);
     }
 
     public override void WriteLikeEscape(StringBuilder w)

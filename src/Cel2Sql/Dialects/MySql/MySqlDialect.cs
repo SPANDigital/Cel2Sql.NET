@@ -20,6 +20,25 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     // --- Literals ---
 
+    /// <summary>Writes a MySQL string literal, escaping backslashes and quotes.</summary>
+    public override void WriteStringLiteral(StringBuilder w, string value)
+    {
+        w.Append('\'').Append(EscapeStringLiteral(value)).Append('\'');
+    }
+
+    /// <summary>
+    /// Escapes a value for use inside a single-quoted MySQL string literal.
+    /// MySQL treats a backslash inside a quoted string as an escape character unless the
+    /// <c>NO_BACKSLASH_ESCAPES</c> SQL mode is enabled, which it is not by default. A value
+    /// ending in a backslash would otherwise swallow the quote that follows it and let the
+    /// rest of the value run on as SQL, so backslashes are doubled before the quote itself
+    /// is escaped.
+    /// </summary>
+    internal static string EscapeStringLiteral(string value)
+    {
+        return value.Replace("\\", "\\\\").Replace("'", "''");
+    }
+
     public override void WriteBytesLiteral(StringBuilder w, byte[] value)
     {
         w.Append("X'");
@@ -47,8 +66,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     {
         writeTarget();
         w.Append(" REGEXP ");
-        string escaped = pattern.Replace("'", "''");
-        w.Append('\'').Append(escaped).Append('\'');
+        WriteStringLiteral(w, pattern);
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -417,7 +435,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     private static string EscapeJsonFieldName(string fieldName)
     {
-        return fieldName.Replace("'", "''");
+        return EscapeStringLiteral(fieldName);
     }
 
     private static string SanitizeIndexName(string column)

@@ -18,7 +18,7 @@ A .NET library that converts [CEL (Common Expression Language)](https://cel.dev/
 ## Features
 
 - **6 SQL dialects** &mdash; PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Apache Spark
-- **Parameterized queries** &mdash; safe placeholder-based output to prevent SQL injection
+- **Parameterized queries** &mdash; literal values become bound parameters instead of SQL text
 - **Index analysis** &mdash; dialect-specific index recommendations for your query patterns
 - **JSON/JSONB support** &mdash; field access, existence checks, array operations
 - **Array comprehensions** &mdash; `all`, `exists`, `exists_one`, `map`, `filter`
@@ -28,14 +28,18 @@ A .NET library that converts [CEL (Common Expression Language)](https://cel.dev/
 
 ## Installation
 
+Cel2Sql.NET has not been released to NuGet yet. Until the first tagged release, build it
+from source and add a project reference:
+
 ```bash
-dotnet add package Cel2Sql
+git clone https://github.com/SPANDigital/Cel2Sql.NET.git
+dotnet add <your-project>.csproj reference Cel2Sql.NET/src/Cel2Sql/Cel2Sql.csproj
 ```
 
-Or add a `PackageReference` to your project file:
+Or add a `ProjectReference` to your project file:
 
 ```xml
-<PackageReference Include="Cel2Sql" Version="1.0.0" />
+<ProjectReference Include="path/to/Cel2Sql.NET/src/Cel2Sql/Cel2Sql.csproj" />
 ```
 
 **Requirements:** .NET 8.0 or later.
@@ -90,7 +94,7 @@ string spark  = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new SparkDialec
 
 ### Parameterized Queries
 
-Literal values are replaced with placeholders and returned separately, keeping your queries safe from injection:
+Literal values are replaced with placeholders and returned separately, so they reach the database as bound parameters and never as SQL text:
 
 ```csharp
 using Cel2Sql;
@@ -112,6 +116,15 @@ IReadOnlyList<object?> parameters = result.Parameters;
 ```
 
 Booleans and nulls are always inlined (never parameterized) so the database can plan the query optimally.
+
+A few string constants are written into the SQL text in both modes, because they shape the
+query itself: `matches()` regex patterns, constant `startsWith()` / `endsWith()` patterns,
+`format()` format strings, `duration()` values and JSON field names. They are escaped as
+string literals for the target dialect, including the backslash on MySQL, BigQuery and
+Spark, where it is an escape character inside a quoted string. That escaping assumes each
+database's default settings: `NO_BACKSLASH_ESCAPES` off on MySQL,
+`standard_conforming_strings` on in PostgreSQL, and
+`spark.sql.parser.escapedStringLiterals` off on Spark.
 
 ## Advanced Usage
 

@@ -45,8 +45,7 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         {
             w.Append(" ~ ");
         }
-        string escaped = pattern.Replace("'", "''");
-        w.Append('\'').Append(escaped).Append('\'');
+        WriteStringLiteral(w, pattern);
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -231,6 +230,56 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     }
 
     // --- Timestamps ---
+
+    /// <summary>
+    /// Writes a PostgreSQL interval literal (<c>INTERVAL '1 HOUR'</c>). PostgreSQL requires
+    /// the quantity and unit to be quoted; the unquoted <c>INTERVAL 1 HOUR</c> that MySQL
+    /// and others accept is a syntax error here.
+    /// </summary>
+    public override void WriteDuration(StringBuilder w, long value, string unit)
+    {
+        w.Append("INTERVAL '").Append(value).Append(' ').Append(unit).Append('\'');
+    }
+
+    /// <summary>
+    /// Writes a PostgreSQL interval from a quantity and a unit. PostgreSQL has no
+    /// <c>INTERVAL expr UNIT</c> form: a whole-number quantity is written as
+    /// <c>INTERVAL 'n UNIT'</c>; any other expression is multiplied by a one-unit
+    /// interval, <c>(expr) * INTERVAL '1 UNIT'</c>.
+    /// </summary>
+    public override void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
+    {
+        int start = w.Length;
+        writeValue();
+        string quantity = w.ToString(start, w.Length - start);
+        w.Length = start;
+        if (IsIntegerLiteral(quantity))
+        {
+            w.Append("INTERVAL '").Append(quantity).Append(' ').Append(unit).Append('\'');
+        }
+        else
+        {
+            w.Append('(').Append(quantity).Append(") * INTERVAL '1 ").Append(unit).Append('\'');
+        }
+    }
+
+    /// <summary>Reports whether <paramref name="s"/> is an optionally signed run of ASCII digits.</summary>
+    private static bool IsIntegerLiteral(string s)
+    {
+        int i = s.StartsWith('-') ? 1 : 0;
+        if (i == s.Length)
+        {
+            return false;
+        }
+        for (; i < s.Length; i++)
+        {
+            if (s[i] < '0' || s[i] > '9')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {

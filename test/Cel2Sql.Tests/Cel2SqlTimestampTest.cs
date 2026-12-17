@@ -12,20 +12,20 @@ public class Cel2SqlTimestampTest
 {
     public static IEnumerable<object[]> TimestampCases()
     {
-        // duration_second: PG/MySQL/DuckDB/BQ use INTERVAL, SQLite uses string
-        yield return Case("duration_second", "duration(\"10s\")", TestDialects.PostgreSql, "INTERVAL 10 SECOND");
+        // duration_second: MySQL/DuckDB/BQ use INTERVAL n UNIT, PG quotes it (INTERVAL 'n UNIT'), SQLite uses a datetime() modifier
+        yield return Case("duration_second", "duration(\"10s\")", TestDialects.PostgreSql, "INTERVAL '10 SECOND'");
         yield return Case("duration_second", "duration(\"10s\")", TestDialects.MySql, "INTERVAL 10 SECOND");
         yield return Case("duration_second", "duration(\"10s\")", TestDialects.Sqlite, "'+10 seconds'");
         yield return Case("duration_second", "duration(\"10s\")", TestDialects.DuckDb, "INTERVAL 10 SECOND");
         yield return Case("duration_second", "duration(\"10s\")", TestDialects.BigQuery, "INTERVAL 10 SECOND");
 
-        yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.PostgreSql, "INTERVAL 61 MINUTE");
+        yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.PostgreSql, "INTERVAL '61 MINUTE'");
         yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.MySql, "INTERVAL 61 MINUTE");
         yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.Sqlite, "'+61 minutes'");
         yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.DuckDb, "INTERVAL 61 MINUTE");
         yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.BigQuery, "INTERVAL 61 MINUTE");
 
-        yield return Case("duration_hour", "duration(\"60m\")", TestDialects.PostgreSql, "INTERVAL 1 HOUR");
+        yield return Case("duration_hour", "duration(\"60m\")", TestDialects.PostgreSql, "INTERVAL '1 HOUR'");
         yield return Case("duration_hour", "duration(\"60m\")", TestDialects.MySql, "INTERVAL 1 HOUR");
         yield return Case("duration_hour", "duration(\"60m\")", TestDialects.Sqlite, "'+1 hours'");
         yield return Case("duration_hour", "duration(\"60m\")", TestDialects.DuckDb, "INTERVAL 1 HOUR");
