@@ -61,7 +61,7 @@ public class Cel2SqlTimestampAccessorTest
 
         F("getSeconds", P, "FLOOR(EXTRACT(SECOND FROM {0}))"), F("getSeconds", M, "EXTRACT(SECOND FROM {0})"),
         F("getSeconds", D, "EXTRACT(SECOND FROM {0})"), F("getSeconds", B, "EXTRACT(SECOND FROM {0})"),
-        F("getSeconds", S, "EXTRACT(SECOND FROM {0})"), F("getSeconds", L, "CAST(strftime('%S', {0}) AS INTEGER)"),
+        F("getSeconds", S, "second({0})"), F("getSeconds", L, "CAST(strftime('%S', {0}) AS INTEGER)"),
 
         F("getMilliseconds", P, "FLOOR(EXTRACT(MILLISECONDS FROM {0})) % 1000"),
         F("getMilliseconds", M, "EXTRACT(MICROSECOND FROM {0}) DIV 1000"),
@@ -109,6 +109,24 @@ public class Cel2SqlTimestampAccessorTest
         result.Parameters.Should().Equal("Asia/Tokyo", 0L);
     }
 
+    /// <summary>
+    /// Spark's EXTRACT(SECOND ...) keeps the fraction of a second; second() is the whole
+    /// second that CEL's getSeconds() returns. The zone stays a bound parameter, bound before
+    /// the compared value.
+    /// </summary>
+    [Fact]
+    public void SparkGetSecondsIsSecond()
+    {
+        Sql("created_at.getSeconds() == 45", S).Should().Be("second(created_at) = 45");
+        Sql("created_at.getSeconds(\"Asia/Tokyo\") == 7", S)
+            .Should().Be("second(created_at AT TIME ZONE 'Asia/Tokyo') = 7");
+        ConvertResult result = Cel2SqlConverter.ConvertParameterized(
+            Env.Compile("created_at.getSeconds(\"Asia/Tokyo\") == 7"),
+            o => o.WithDialect(TestDialects.Get(S)));
+        result.Sql.Should().Be("second(created_at AT TIME ZONE ?) = ?");
+        result.Parameters.Should().Equal("Asia/Tokyo", 7L);
+    }
+
     [Fact]
     public void SparkRefusesGetMilliseconds()
     {
@@ -135,6 +153,8 @@ public class Cel2SqlTimestampAccessorTest
     [InlineData(D, "created_at.getMilliseconds() * 2 == 4", "(EXTRACT(MILLISECONDS FROM created_at) % 1000) * 2 = 4")]
     [InlineData(L, "created_at.getMonth() * 2 == 4", "(CAST(strftime('%m', created_at) AS INTEGER) - 1) * 2 = 4")]
     [InlineData(B, "created_at.getDayOfWeek() * 2 == 4", "(EXTRACT(DAYOFWEEK FROM created_at) - 1) * 2 = 4")]
+    [InlineData(S, "created_at.getSeconds() * 2 == 4", "second(created_at) * 2 = 4")]
+    [InlineData(S, "age - created_at.getSeconds(\"Asia/Tokyo\") == 4", "age - second(created_at AT TIME ZONE 'Asia/Tokyo') = 4")]
     public void ParenthesesInsideArithmetic(string dialect, string cel, string expected) =>
         Sql(cel, dialect).Should().Be(expected);
 }

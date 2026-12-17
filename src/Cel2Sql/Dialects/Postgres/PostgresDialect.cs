@@ -27,6 +27,16 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append('\'');
     }
 
+    /// <summary>
+    /// <c>'\x...'::bytea</c>. An untyped <c>'\x...'</c> is text unless something, such as a
+    /// comparison with a bytea, gives it a type, and <c>LENGTH</c> of it counts characters.
+    /// </summary>
+    public override void WriteTypedBytesLiteral(StringBuilder w, byte[] value)
+    {
+        WriteBytesLiteral(w, value);
+        w.Append("::bytea");
+    }
+
     public override void WriteParamPlaceholder(StringBuilder w, int paramIndex)
     {
         w.Append('$').Append(paramIndex);

@@ -110,23 +110,6 @@
     (SELECT value FROM json_each((SELECT json_group_array(x || '_suffix') FROM (SELECT value
     AS x FROM json_each(string_list)) AS _t))).
 
-# --- Strings and bytes ------------------------------------------------------------------
-
-- id: strings/size_bytes_comparison
-  dialects: [duckdb]
-  reason: >-
-    Emits LENGTH(data) = 4; the suite expects octet_length(data) = 4. DuckDB 1.5.3 rejects
-    the emitted text with 'Binder Error: No function matches the given name and argument
-    types 'length(BLOB)''. LENGTH is right for bytes on the other dialects.
-
-- id: strings/size_bytes_literal
-  dialects: [postgresql, duckdb]
-  reason: >-
-    Emits LENGTH('\xc3ab') = 2 on both; the suite expects LENGTH('\xc3ab'::bytea) = 2 on
-    PostgreSQL and octet_length('\xC3\xAB'::BLOB) = 2 on DuckDB. The untyped literal is
-    text on both, so LENGTH counts its 6 characters, and the emitted condition selects []
-    on PostgreSQL 16.12 and on DuckDB 1.5.3 where the suite expects every row, [1..26].
-
 # --- Operators and durations ------------------------------------------------------------
 
 - id: operators/modulo
@@ -189,32 +172,3 @@
     Emits name ~ '^x\\'' OR' in both APIs; the suite expects regexp_matches(name, '^x\\''
     OR'). On DuckDB 1.5.3 the whole-string match of ~ selects [] where the suite expects
     [4].
-
-# --- Timestamps on Spark ----------------------------------------------------------------
-
-- id: timestamps/timestamp_getSeconds
-  dialects: [spark]
-  reason: >-
-    Emits EXTRACT(SECOND FROM created_at); the suite expects second(created_at), because
-    Spark's documentation (as the suite's note quotes it) gives EXTRACT(SECOND ...) with the
-    fraction of a second, and CEL returns the whole second. Not run on Spark.
-
-- id: timestamps/timestamp_getSeconds_comparison
-  dialects: [spark]
-  reason: >-
-    Emits EXTRACT(SECOND FROM created_at) = 45; the suite expects second(created_at) = 45.
-    See timestamps/timestamp_getSeconds. Not run on Spark.
-
-- id: timestamps/timestamp_getSeconds_fraction
-  dialects: [spark]
-  reason: >-
-    Emits EXTRACT(SECOND FROM created_at) = 7; the suite expects second(created_at) = 7.
-    See timestamps/timestamp_getSeconds. Not run on Spark.
-
-- id: timestamps/timestamp_getSeconds_withTimezone_comparison
-  dialects: [spark]
-  reason: >-
-    Emits EXTRACT(SECOND FROM created_at AT TIME ZONE 'Asia/Tokyo') = 7, and EXTRACT(SECOND
-    FROM created_at AT TIME ZONE ?) = ? with parameters; the suite expects second(created_at
-    AT TIME ZONE 'Asia/Tokyo') = 7 and second(created_at AT TIME ZONE ?) = ?. See
-    timestamps/timestamp_getSeconds. Not run on Spark.

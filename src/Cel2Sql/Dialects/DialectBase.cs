@@ -119,6 +119,27 @@ public abstract class DialectBase : IDialect
     }
 
     /// <summary>
+    /// Default byte length: <c>LENGTH(expr)</c>, which counts bytes for a binary value on
+    /// PostgreSQL, MySQL, SQLite, BigQuery and Spark. DuckDB overrides this.
+    /// </summary>
+    public virtual void WriteBytesLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("LENGTH(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// Default typed bytes literal: the same as <see cref="WriteBytesLiteral"/>, for the
+    /// dialects whose bytes literal is binary by itself (MySQL, SQLite and Spark
+    /// <c>X'...'</c>, BigQuery <c>b"..."</c>). PostgreSQL and DuckDB override this.
+    /// </summary>
+    public virtual void WriteTypedBytesLiteral(StringBuilder w, byte[] value)
+    {
+        WriteBytesLiteral(w, value);
+    }
+
+    /// <summary>
     /// Default string length: <c>LENGTH(expr)</c>, which counts characters on every dialect
     /// except MySQL, which overrides this.
     /// </summary>

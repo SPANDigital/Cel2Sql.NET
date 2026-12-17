@@ -579,28 +579,44 @@ internal sealed class Converter
             }
             case CelConstantKind.BytesValue:
             {
-                byte[] bytes = c.BytesValue;
-                if (_parameterize)
-                {
-                    WriteParam(bytes);
-                }
-                else
-                {
-                    if (bytes.Length > MAX_BYTE_ARRAY_LENGTH)
-                    {
-                        throw ConversionException.Of(
-                                ErrorMessages.ConversionFailed,
-                                "byte literal length " + bytes.Length
-                                        + " exceeds maximum of " + MAX_BYTE_ARRAY_LENGTH);
-                    }
-                    _dialect.WriteBytesLiteral(_str, bytes);
-                }
+                WriteBytesConstant(c.BytesValue, typed: false);
                 break;
             }
             default:
                 throw ConversionException.Of(
                     ErrorMessages.UnsupportedType,
                     "unsupported constant kind: " + c.Kind);
+        }
+    }
+
+    /// <summary>
+    /// Writes a bytes constant: a bound parameter in parameterized mode, which the driver
+    /// sends as a binary value, and otherwise a literal. <paramref name="typed"/> asks for a
+    /// literal that is binary by itself (<see cref="IDialect.WriteTypedBytesLiteral"/>), for
+    /// a place where nothing else gives it a type; elsewhere, as in a comparison with a
+    /// bytes column, the plain literal takes its type from the other operand.
+    /// </summary>
+    private void WriteBytesConstant(byte[] bytes, bool typed)
+    {
+        if (_parameterize)
+        {
+            WriteParam(bytes);
+            return;
+        }
+        if (bytes.Length > MAX_BYTE_ARRAY_LENGTH)
+        {
+            throw ConversionException.Of(
+                    ErrorMessages.ConversionFailed,
+                    "byte literal length " + bytes.Length
+                            + " exceeds maximum of " + MAX_BYTE_ARRAY_LENGTH);
+        }
+        if (typed)
+        {
+            _dialect.WriteTypedBytesLiteral(_str, bytes);
+        }
+        else
+        {
+            _dialect.WriteBytesLiteral(_str, bytes);
         }
     }
 
@@ -1493,12 +1509,19 @@ internal sealed class Converter
             return;
         }
 
-        // Byte length: LENGTH() of a binary value is a byte count on every dialect.
+        // Byte length, chosen by the checked type. A bytes literal here has nothing else to
+        // give it a type, so it is written as a binary value by itself.
         if (targetType != null && targetType.Kind == CelTypeKind.Bytes)
         {
-            _str.Append("LENGTH(");
-            Visit(target);
-            _str.Append(')');
+            if (target.Kind == CelExprKind.Constant && target.Constant().Kind == CelConstantKind.BytesValue)
+            {
+                byte[] bytes = target.Constant().BytesValue;
+                _dialect.WriteBytesLength(_str, () => WriteBytesConstant(bytes, typed: true));
+            }
+            else
+            {
+                _dialect.WriteBytesLength(_str, () => Visit(target));
+            }
             return;
         }
 
