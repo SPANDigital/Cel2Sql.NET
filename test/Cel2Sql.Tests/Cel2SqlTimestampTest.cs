@@ -32,7 +32,7 @@ public class Cel2SqlTimestampTest
         yield return Case("duration_hour", "duration(\"60m\")", TestDialects.BigQuery, "INTERVAL 1 HOUR");
 
         // getSeconds: EXTRACT vs strftime
-        yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.PostgreSql, "EXTRACT(SECOND FROM created_at)");
+        yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.PostgreSql, "FLOOR(EXTRACT(SECOND FROM created_at))");
         yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.MySql, "EXTRACT(SECOND FROM created_at)");
         yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.Sqlite, "CAST(strftime('%S', created_at) AS INTEGER)");
         yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.DuckDb, "EXTRACT(SECOND FROM created_at)");
@@ -56,31 +56,31 @@ public class Cel2SqlTimestampTest
         yield return Case("timestamp_getFullYear", "created_at.getFullYear()", TestDialects.DuckDb, "EXTRACT(YEAR FROM created_at)");
         yield return Case("timestamp_getFullYear", "created_at.getFullYear()", TestDialects.BigQuery, "EXTRACT(YEAR FROM created_at)");
 
-        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.PostgreSql, "EXTRACT(MONTH FROM created_at)");
-        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.MySql, "EXTRACT(MONTH FROM created_at)");
-        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.Sqlite, "CAST(strftime('%m', created_at) AS INTEGER)");
-        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.DuckDb, "EXTRACT(MONTH FROM created_at)");
-        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.BigQuery, "EXTRACT(MONTH FROM created_at)");
+        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.PostgreSql, "EXTRACT(MONTH FROM created_at) - 1");
+        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.MySql, "EXTRACT(MONTH FROM created_at) - 1");
+        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.Sqlite, "CAST(strftime('%m', created_at) AS INTEGER) - 1");
+        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.DuckDb, "EXTRACT(MONTH FROM created_at) - 1");
+        yield return Case("timestamp_getMonth", "created_at.getMonth()", TestDialects.BigQuery, "EXTRACT(MONTH FROM created_at) - 1");
 
-        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.PostgreSql, "EXTRACT(DAY FROM created_at)");
-        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.MySql, "EXTRACT(DAY FROM created_at)");
-        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.Sqlite, "CAST(strftime('%d', created_at) AS INTEGER)");
-        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.DuckDb, "EXTRACT(DAY FROM created_at)");
-        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.BigQuery, "EXTRACT(DAY FROM created_at)");
+        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.PostgreSql, "EXTRACT(DAY FROM created_at) - 1");
+        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.MySql, "EXTRACT(DAY FROM created_at) - 1");
+        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.Sqlite, "CAST(strftime('%d', created_at) AS INTEGER) - 1");
+        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.DuckDb, "EXTRACT(DAY FROM created_at) - 1");
+        yield return Case("timestamp_getDayOfMonth", "created_at.getDayOfMonth()", TestDialects.BigQuery, "EXTRACT(DAY FROM created_at) - 1");
 
-        // getDayOfWeek: special handling per dialect
-        yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.PostgreSql, "(EXTRACT(DOW FROM created_at) + 6) % 7");
-        yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.MySql, "(DAYOFWEEK(created_at) + 5) % 7");
+        // getDayOfWeek: 0 for Sunday; the dialects whose field is 1 for Sunday subtract 1
+        yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.PostgreSql, "EXTRACT(DOW FROM created_at)");
+        yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.MySql, "DAYOFWEEK(created_at) - 1");
         yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.Sqlite, "CAST(strftime('%w', created_at) AS INTEGER)");
-        yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.DuckDb, "(EXTRACT(DOW FROM created_at) + 6) % 7");
+        yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.DuckDb, "EXTRACT(DOW FROM created_at)");
         yield return Case("timestamp_getDayOfWeek", "created_at.getDayOfWeek()", TestDialects.BigQuery, "(EXTRACT(DAYOFWEEK FROM created_at) - 1)");
 
-        // getDayOfYear: EXTRACT(DOY) vs strftime
-        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.PostgreSql, "EXTRACT(DOY FROM created_at)");
-        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.MySql, "EXTRACT(DOY FROM created_at)");
-        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.Sqlite, "CAST(strftime('%j', created_at) AS INTEGER)");
-        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.DuckDb, "EXTRACT(DOY FROM created_at)");
-        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.BigQuery, "EXTRACT(DOY FROM created_at)");
+        // getDayOfYear: zero-based; the field name differs per dialect
+        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.PostgreSql, "EXTRACT(DOY FROM created_at) - 1");
+        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.MySql, "DAYOFYEAR(created_at) - 1");
+        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.Sqlite, "CAST(strftime('%j', created_at) AS INTEGER) - 1");
+        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.DuckDb, "EXTRACT(DOY FROM created_at) - 1");
+        yield return Case("timestamp_getDayOfYear", "created_at.getDayOfYear()", TestDialects.BigQuery, "EXTRACT(DAYOFYEAR FROM created_at) - 1");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>

@@ -85,8 +85,12 @@ Key dialect differences to be aware of:
 | Regex | `~` / `~*` | `REGEXP` | unsupported | `~` / `~*` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
 | JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
-| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CASE WHEN x THEN 'true' ELSE 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
+| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
 | `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` |
+| `getDayOfWeek` (0 = Sunday) | `EXTRACT(DOW ...)` | `DAYOFWEEK(x) - 1` | `strftime('%w')` | `EXTRACT(DOW ...)` | `(EXTRACT(DAYOFWEEK ...) - 1)` | `(dayofweek(x) - 1)` |
+| `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` |
+| `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` |
+| `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) |
 | Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` |
 | String literal escaping | `'` -> `''` | `\` -> `\\`, `'` -> `''` | `'` -> `''` | `'` -> `''` | `\` -> `\\`, `'` -> `\'`, newline -> `\n` | `\` -> `\\`, `'` -> `\'` |
 | Duration | `INTERVAL '1 HOUR'` | `INTERVAL 1 HOUR` | `'+1 hours'` modifier | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` |
@@ -94,9 +98,11 @@ Key dialect differences to be aware of:
 
 Every value written into SQL text (literals, LIKE patterns, regex patterns, format strings, JSON field names) must go through the dialect's `WriteStringLiteral` / `EscapeStringLiteral`. Never wrap a value in quotes by hand: a backslash is an escape character inside a quoted string on MySQL, BigQuery and Spark, so quote doubling alone lets `x\' OR 1=1 -- ` close the literal.
 
-Casts are chosen by the checked type of the argument (`Converter.CallCasting`): `int(timestamp)` is an epoch extraction, and `int(bool)` / `string(bool)` go through `IDialect.WriteBoolToIntCast` / `WriteBoolToStringCast`, because PostgreSQL has no boolean-to-bigint cast and MySQL and SQLite cast TRUE to `'1'`. String lengths go through `IDialect.WriteStringLength` (MySQL `LENGTH()` counts bytes); `size(bytes)` stays `LENGTH()`. A timestamp accessor with a time zone must never drop the zone: SQLite throws.
+Casts are chosen by the checked type of the argument (`Converter.CallCasting`): `int(timestamp)` is an epoch extraction, and `int(bool)` / `string(bool)` go through `IDialect.WriteBoolToIntCast` / `WriteBoolToStringCast`, because PostgreSQL has no boolean-to-bigint cast and MySQL and SQLite cast TRUE to `'1'`. String lengths go through `IDialect.WriteStringLength` (MySQL `LENGTH()` counts bytes); `size(bytes)` stays `LENGTH()`. A timestamp accessor with a time zone must never drop the zone: SQLite throws. `string(bool)` must give NULL for NULL (CEL's `string(null)` fails, so the row is not selected): MySQL and SQLite use `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END`, and only a boolean literal, which cannot be NULL, gets the short `... ELSE 'false' END`.
 
-Spark notes: array length uses `COALESCE(size(arr), 0)` so `size(null)` is 0; `getDayOfWeek` emits `(dayofweek(...) - 1)` to convert Spark's 1=Sunday convention to CEL's 0=Sunday convention; string concat uses `concat()`. Index analysis is intentionally a no-op on Spark &mdash; `AnalyzeQuery` returns an empty recommendations list because indexing on Spark is storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not portable.
+Timestamp accessors follow the CEL language definition: `getMonth` 0-11, `getDate` 1-31, `getDayOfMonth` 0-30, `getDayOfWeek` 0 = Sunday, `getDayOfYear` from 0, `getSeconds` a whole number, `getMilliseconds` 0-999. `Converter.CallExtractFromTimestamp` appends ` - 1` for the three zero-based ones; `IDialect.WriteExtract` receives the parts `YEAR`, `MONTH`, `DAY`, `DOY`, `DOW`, `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND` with the meanings documented on the interface, and throws where a dialect cannot give one (Spark `MILLISECOND`). A form with a top-level operator (`... - 1`, `... % 1000`; see `IDialect.ExtractHasTopLevelOperator`) is parenthesised only where it is an operand of arithmetic.
+
+Spark notes: array length uses `COALESCE(size(arr), 0)` so `size(null)` is 0; `getDayOfWeek` emits `(dayofweek(...) - 1)` to convert Spark's 1=Sunday convention to CEL's 0=Sunday convention; `getMilliseconds` throws, because Spark's `EXTRACT` has no millisecond field; string concat uses `concat()`. Index analysis is intentionally a no-op on Spark &mdash; `AnalyzeQuery` returns an empty recommendations list because indexing on Spark is storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not portable.
 
 ### Error Handling
 

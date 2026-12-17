@@ -67,7 +67,8 @@ public static class IntegrationCatalog
         // --- Timestamps ---
         IntegrationTestCase.Where("timestamp_getFullYear", "created_at.getFullYear() == 2024", "timestamp", 1, 2, 3, 5, 6),
         IntegrationTestCase.Where("timestamp_getHours", "created_at.getHours() == 10", "timestamp", 1),
-        IntegrationTestCase.Where("timestamp_getDayOfMonth", "created_at.getDayOfMonth() == 25", "timestamp", 4),
+        // getDayOfMonth is zero-based in CEL: the 25th is 24.
+        IntegrationTestCase.Where("timestamp_getDayOfMonth", "created_at.getDayOfMonth() == 24", "timestamp", 4),
         IntegrationTestCase.Where("timestamp_minus_duration", "(created_at - duration(\"1h\")).getHours() == 9", "timestamp", 1),
         IntegrationTestCase.Where("timestamp_plus_duration", "(created_at + duration(\"30m\")).getHours() == 0", "timestamp", 2, 6),
         IntegrationTestCase.Where("timestamp_minus_negative_duration", "(created_at - duration(\"-30m\")).getHours() == 0", "timestamp_negative_duration", 2, 6),

@@ -221,24 +221,22 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        if (part == "MILLISECOND")
         {
-            w.Append('(');
+            // MILLISECONDS counts the seconds too (7123); CEL's getMilliseconds() is the 123
+            // within the second.
+            w.Append("EXTRACT(MILLISECONDS FROM ");
+            WriteAtTimeZone(w, writeExpr, writeTz);
+            w.Append(") % 1000");
+            return;
         }
+        // DOW is 0 for Sunday, as in CEL. SECOND is a whole number on DuckDB.
         w.Append("EXTRACT(").Append(part).Append(" FROM ");
-        writeExpr();
-        if (writeTz != null)
-        {
-            w.Append(" AT TIME ZONE ");
-            writeTz();
-        }
+        WriteAtTimeZone(w, writeExpr, writeTz);
         w.Append(')');
-        if (isDow)
-        {
-            w.Append(" + 6) % 7");
-        }
     }
+
+    public override bool ExtractHasTopLevelOperator(string part) => part == "MILLISECOND";
 
     // --- String Functions ---
 

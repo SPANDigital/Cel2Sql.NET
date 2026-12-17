@@ -268,27 +268,23 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
-        // Spark dayofweek() returns 1=Sunday..7=Saturday; CEL convention is 0=Sunday..6=Saturday.
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        if (part == "MILLISECOND")
         {
+            // Spark's EXTRACT has no millisecond field (its fields end at SECOND), so there
+            // is no form known to be right. Refuse rather than write SQL that cannot run.
+            throw ConversionException.Of("Unsupported operation",
+                "getMilliseconds() is not supported in Spark: EXTRACT has no millisecond field");
+        }
+        if (part == "DOW")
+        {
+            // Spark dayofweek() returns 1=Sunday..7=Saturday; CEL convention is 0=Sunday..6=Saturday.
             w.Append("(dayofweek(");
-            writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
+            WriteAtTimeZone(w, writeExpr, writeTz);
             w.Append(") - 1)");
             return;
         }
         w.Append("EXTRACT(").Append(part).Append(" FROM ");
-        writeExpr();
-        if (writeTz != null)
-        {
-            w.Append(" AT TIME ZONE ");
-            writeTz();
-        }
+        WriteAtTimeZone(w, writeExpr, writeTz);
         w.Append(')');
     }
 

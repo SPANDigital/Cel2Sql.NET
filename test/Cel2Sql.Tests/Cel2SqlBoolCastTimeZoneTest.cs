@@ -88,21 +88,40 @@ public class Cel2SqlBoolCastTimeZoneTest
 
     [Theory]
     [InlineData(TestDialects.PostgreSql, "CAST(adult AS TEXT) = 'true'")]
-    [InlineData(TestDialects.MySql, "CASE WHEN adult THEN 'true' ELSE 'false' END = 'true'")]
-    [InlineData(TestDialects.Sqlite, "CASE WHEN adult THEN 'true' ELSE 'false' END = 'true'")]
+    [InlineData(TestDialects.MySql, "CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END = 'true'")]
+    [InlineData(TestDialects.Sqlite, "CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END = 'true'")]
     [InlineData(TestDialects.DuckDb, "CAST(adult AS VARCHAR) = 'true'")]
     [InlineData(TestDialects.BigQuery, "CAST(adult AS STRING) = 'true'")]
     [InlineData(TestDialects.Spark, "CAST(adult AS STRING) = 'true'")]
     public void StringOfBoolVariable(string dialect, string expected) =>
         Sql("string(adult) == \"true\"", dialect).Should().Be(expected);
 
+    /// <summary>
+    /// On the dialects without a boolean type, a boolean literal cannot be NULL and gets the
+    /// short CASE with ELSE. Anything else can be NULL and gets a branch for false and no
+    /// ELSE, so NULL stays NULL instead of becoming the string "false".
+    /// </summary>
     [Theory]
     [InlineData(TestDialects.MySql)]
     [InlineData(TestDialects.Sqlite)]
-    public void StringOfBoolExpressionUsesCase(string dialect)
+    public void StringOfBoolKeepsNullExceptForALiteral(string dialect)
     {
         Sql("string(true)", dialect).Should().Be("CASE WHEN TRUE THEN 'true' ELSE 'false' END");
-        Sql("string(age > 18)", dialect).Should().Be("CASE WHEN age > 18 THEN 'true' ELSE 'false' END");
+        Sql("string(false)", dialect).Should().Be("CASE WHEN FALSE THEN 'true' ELSE 'false' END");
+        Sql("string(adult)", dialect).Should().Be("CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END");
+        Sql("string(age > 18)", dialect)
+            .Should().Be("CASE WHEN age > 18 THEN 'true' WHEN NOT age > 18 THEN 'false' END");
+        Sql("string(adult || age > 18)", dialect).Should().Be(
+            "CASE WHEN (adult OR age > 18) THEN 'true' WHEN NOT (adult OR age > 18) THEN 'false' END");
+    }
+
+    [Fact]
+    public void StringOfBoolBindsItsParametersForBothBranches()
+    {
+        var result = Cel2SqlConverter.ConvertParameterized(
+            Env.Compile("string(age > 18) == \"true\""), o => o.WithDialect(TestDialects.Get(TestDialects.MySql)));
+        result.Sql.Should().Be("CASE WHEN age > ? THEN 'true' WHEN NOT age > ? THEN 'false' END = ?");
+        result.Parameters.Should().Equal(18L, 18L, "true");
     }
 
     [Fact]
@@ -165,11 +184,8 @@ public class Cel2SqlBoolCastTimeZoneTest
         e.UserMessage.Should().Contain("Unsupported");
         Assert.Throws<ConversionException>(
             () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite))));
-        // Without a zone the accessor still converts (SQLite has no getMilliseconds at all).
-        if (accessor != "getMilliseconds")
-        {
-            Sql($"created_at.{accessor}()", TestDialects.Sqlite).Should().Contain("strftime(");
-        }
+        // Without a zone the accessor still converts.
+        Sql($"created_at.{accessor}()", TestDialects.Sqlite).Should().Contain("strftime(");
     }
 
     [Theory]

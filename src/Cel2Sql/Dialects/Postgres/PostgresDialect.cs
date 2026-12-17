@@ -294,24 +294,31 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        switch (part)
         {
-            w.Append('(');
-        }
-        w.Append("EXTRACT(").Append(part).Append(" FROM ");
-        writeExpr();
-        if (writeTz != null)
-        {
-            w.Append(" AT TIME ZONE ");
-            writeTz();
-        }
-        w.Append(')');
-        if (isDow)
-        {
-            w.Append(" + 6) % 7");
+            case "SECOND":
+                // SECOND includes the fraction of a second (7.123); CEL's getSeconds() is 7.
+                w.Append("FLOOR(EXTRACT(SECOND FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append("))");
+                break;
+            case "MILLISECOND":
+                // MILLISECONDS is the seconds field in milliseconds, fraction included
+                // (7123.456); CEL's getMilliseconds() is the 123 within the second.
+                w.Append("FLOOR(EXTRACT(MILLISECONDS FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(")) % 1000");
+                break;
+            default:
+                // DOW is 0 for Sunday, as in CEL.
+                w.Append("EXTRACT(").Append(part).Append(" FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(')');
+                break;
         }
     }
+
+    public override bool ExtractHasTopLevelOperator(string part) => part == "MILLISECOND";
 
     // --- String Functions ---
 

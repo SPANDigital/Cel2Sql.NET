@@ -221,8 +221,8 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// SQLite has no boolean type: TRUE is the integer 1 and <c>CAST(TRUE AS TEXT)</c> is
     /// <c>'1'</c>. CEL's <c>string(true)</c> is <c>"true"</c>, so the name is chosen with CASE.
     /// </summary>
-    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr) =>
-        WriteBoolNameCase(w, writeExpr);
+    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr, bool canBeNull) =>
+        WriteBoolNameCase(w, writeExpr, canBeNull);
 
     /// <summary>
     /// Extracts a timestamp field with <c>strftime</c>. SQLite has no time zone data, so an
@@ -236,6 +236,15 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             throw ConversionException.Of("Unsupported operation",
                 "timestamp accessors with a time zone argument are not supported in SQLite");
         }
+        if (part == "MILLISECOND")
+        {
+            // strftime('%f') is the seconds with their fraction, "SS.SSS"; the milliseconds
+            // within the second are the three digits after the point.
+            w.Append("CAST(substr(strftime('%f', ");
+            writeExpr();
+            w.Append("), 4) AS INTEGER)");
+            return;
+        }
         string format = part switch
         {
             "YEAR" => "%Y",
@@ -246,7 +255,6 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             "SECOND" => "%S",
             "DOY" => "%j",
             "DOW" => "%w",
-            "MILLISECONDS" => "%f",
             _ => throw ConversionException.Of("Unsupported operation",
                 "unsupported extract part: " + part),
         };

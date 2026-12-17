@@ -240,28 +240,25 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        switch (part)
         {
-            w.Append("(EXTRACT(DAYOFWEEK FROM ");
-            writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
-            w.Append(") - 1)");
-        }
-        else
-        {
-            w.Append("EXTRACT(").Append(part).Append(" FROM ");
-            writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
-            w.Append(')');
+            case "DOW":
+                // DAYOFWEEK is 1 for Sunday; CEL's getDayOfWeek() is 0 for Sunday.
+                w.Append("(EXTRACT(DAYOFWEEK FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(") - 1)");
+                break;
+            case "DOY":
+                // BigQuery names the field DAYOFYEAR; it has no DOY.
+                w.Append("EXTRACT(DAYOFYEAR FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(')');
+                break;
+            default:
+                w.Append("EXTRACT(").Append(part).Append(" FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(')');
+                break;
         }
     }
 
