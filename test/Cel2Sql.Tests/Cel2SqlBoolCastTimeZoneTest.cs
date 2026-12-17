@@ -143,6 +143,72 @@ public class Cel2SqlBoolCastTimeZoneTest
         Sql("data.size()", TestDialects.MySql).Should().Be("LENGTH(data)");
     }
 
+    // --- size(bytes) on every dialect --------------------------------------------------
+
+    /// <summary>
+    /// size() of bytes counts bytes. DuckDB has no LENGTH for a BLOB, so it is octet_length
+    /// there, chosen by the checked type and not by the shape of the operand.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "LENGTH(data) = 4", "LENGTH(data)")]
+    [InlineData(TestDialects.MySql, "LENGTH(data) = 4", "LENGTH(data)")]
+    [InlineData(TestDialects.Sqlite, "LENGTH(data) = 4", "LENGTH(data)")]
+    [InlineData(TestDialects.DuckDb, "octet_length(data) = 4", "octet_length(data)")]
+    [InlineData(TestDialects.BigQuery, "LENGTH(data) = 4", "LENGTH(data)")]
+    [InlineData(TestDialects.Spark, "LENGTH(data) = 4", "LENGTH(data)")]
+    public void SizeOfABytesColumnCountsBytes(string dialect, string comparison, string member)
+    {
+        Sql("size(data) == 4", dialect).Should().Be(comparison);
+        Sql("data.size()", dialect).Should().Be(member);
+        Sql("size(bytes(name)) == 4", dialect).Should().StartWith(comparison.Substring(0, comparison.IndexOf('(') + 1));
+    }
+
+    /// <summary>
+    /// A bytes literal inside size() has nothing else to give it a type, so it is written as
+    /// a binary value by itself: on PostgreSQL and DuckDB an untyped '\x...' is text, and
+    /// its length would count the characters of the escape. On DuckDB every byte is escaped,
+    /// because a string cast to BLOB reads \xHH as one byte and any other character as itself.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "LENGTH('\\xc3ab'::bytea) = 2")]
+    [InlineData(TestDialects.MySql, "LENGTH(X'c3ab') = 2")]
+    [InlineData(TestDialects.Sqlite, "LENGTH(X'c3ab') = 2")]
+    [InlineData(TestDialects.DuckDb, "octet_length('\\xC3\\xAB'::BLOB) = 2")]
+    [InlineData(TestDialects.BigQuery, "LENGTH(b\"\\303\\253\") = 2")]
+    [InlineData(TestDialects.Spark, "LENGTH(X'C3AB') = 2")]
+    public void ABytesLiteralInsideSizeIsTyped(string dialect, string expected) =>
+        Sql("size(b\"\\xc3\\xab\") == 2", dialect).Should().Be(expected);
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "LENGTH('\\x27615c00'::bytea) = 4")]
+    [InlineData(TestDialects.DuckDb, "octet_length('\\x27\\x61\\x5C\\x00'::BLOB) = 4")]
+    public void ATypedBytesLiteralEscapesEveryByte(string dialect, string expected) =>
+        // A quote, a letter, a backslash and a zero byte.
+        Sql("size(b\"'a\\\\\\x00\") == 4", dialect).Should().Be(expected);
+
+    [Fact]
+    public void ABytesLiteralComparedWithABytesValueStaysUntyped()
+    {
+        // The other operand gives the literal its type (casts/cast_bytes_comparison).
+        Sql("bytes(\"test\") == b\"test\"", TestDialects.PostgreSql)
+            .Should().Be("CAST('test' AS BYTEA) = '\\x74657374'");
+        Sql("data == b\"test\"", TestDialects.PostgreSql).Should().Be("data = '\\x74657374'");
+    }
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "LENGTH($1) = $2")]
+    [InlineData(TestDialects.DuckDb, "octet_length($1) = $2")]
+    [InlineData(TestDialects.MySql, "LENGTH(?) = ?")]
+    public void AParameterizedBytesLiteralInsideSizeIsBound(string dialect, string expected)
+    {
+        ConvertResult result = Cel2SqlConverter.ConvertParameterized(
+            Env.Compile("size(b\"\\xc3\\xab\") == 2"), o => o.WithDialect(TestDialects.Get(dialect)));
+        result.Sql.Should().Be(expected);
+        result.Parameters.Should().HaveCount(2);
+        result.Parameters[0].Should().BeEquivalentTo(new byte[] { 0xC3, 0xAB });
+        result.Parameters[1].Should().Be(2L);
+    }
+
     [Fact]
     public void MySqlUsesCharLengthWhereverAStringLengthIsWritten()
     {

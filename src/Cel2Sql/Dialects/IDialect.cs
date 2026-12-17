@@ -22,6 +22,14 @@ public interface IDialect
     /// <summary>Writes a byte array literal in the dialect's syntax.</summary>
     void WriteBytesLiteral(StringBuilder w, byte[] value);
 
+    /// <summary>
+    /// Writes a byte array literal that is a binary value by itself, for a place where
+    /// nothing else gives the literal its type, such as the operand of <c>size()</c>.
+    /// <see cref="WriteBytesLiteral"/> may write a literal that is binary only when compared
+    /// with a binary value: on PostgreSQL and DuckDB an untyped <c>'\x...'</c> is text.
+    /// </summary>
+    void WriteTypedBytesLiteral(StringBuilder w, byte[] value);
+
     /// <summary>Writes a parameter placeholder. PostgreSQL: $1; MySQL: ?; BigQuery: @p1.</summary>
     void WriteParamPlaceholder(StringBuilder w, int paramIndex);
 
@@ -71,6 +79,11 @@ public interface IDialect
     /// Not used for <c>bytes</c> values, whose size is a byte count.
     /// </summary>
     void WriteStringLength(StringBuilder w, SqlWriter writeExpr);
+
+    /// <summary>
+    /// Writes the length of a bytes expression in bytes, for CEL <c>size(bytes)</c>.
+    /// </summary>
+    void WriteBytesLength(StringBuilder w, SqlWriter writeExpr);
 
     /// <summary>Writes a cast to timestamp type.</summary>
     void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr);

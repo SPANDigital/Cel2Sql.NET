@@ -27,6 +27,29 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append('\'');
     }
 
+    /// <summary>
+    /// <c>'\xHH\xHH...'::BLOB</c>, every byte escaped. A string cast to BLOB reads
+    /// <c>\xHH</c> as one byte and any other character as itself, so the hex digits must not
+    /// be run together as in <see cref="WriteBytesLiteral"/>.
+    /// </summary>
+    public override void WriteTypedBytesLiteral(StringBuilder w, byte[] value)
+    {
+        w.Append('\'');
+        foreach (byte b in value)
+        {
+            w.Append("\\x").Append(b.ToString("X2", CultureInfo.InvariantCulture));
+        }
+        w.Append("'::BLOB");
+    }
+
+    /// <summary>DuckDB has no <c>LENGTH</c> for a BLOB; <c>octet_length</c> counts its bytes.</summary>
+    public override void WriteBytesLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("octet_length(");
+        writeExpr();
+        w.Append(')');
+    }
+
     public override void WriteParamPlaceholder(StringBuilder w, int paramIndex)
     {
         w.Append('$').Append(paramIndex);

@@ -283,6 +283,15 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
             w.Append(") - 1)");
             return;
         }
+        if (part == "SECOND")
+        {
+            // Spark's EXTRACT(SECOND ...) keeps the fraction of a second (a DECIMAL(8, 6));
+            // second() is the whole second, which is what CEL's getSeconds() returns.
+            w.Append("second(");
+            WriteAtTimeZone(w, writeExpr, writeTz);
+            w.Append(')');
+            return;
+        }
         w.Append("EXTRACT(").Append(part).Append(" FROM ");
         WriteAtTimeZone(w, writeExpr, writeTz);
         w.Append(')');
