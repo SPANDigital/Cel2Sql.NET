@@ -9,16 +9,6 @@ namespace Cel2Sql.Conformance;
 /// </summary>
 public static class ConformanceEnvironments
 {
-    /// <summary>
-    /// Whether <see cref="CelEnvironmentBuilder"/> can declare a global function overload such
-    /// as <c>bool(int) -> bool</c>. It cannot: it has <c>AddVariable</c> and
-    /// <c>AddMemberFunction</c> (receiver-style overloads) only. The functions an environment
-    /// lists are therefore validated but not declared, and a case that calls one fails to
-    /// compile; those cases are listed in gaps.yaml. When the builder gains the API, declare
-    /// the functions in <see cref="Build"/> and the gaps turn stale, which fails the run.
-    /// </summary>
-    public const bool CanDeclareGlobalFunctions = false;
-
     private static readonly Regex FunctionSignature = new(
         @"^\s*(?<name>[A-Za-z_][A-Za-z0-9_.]*)\s*\((?<args>.*)\)\s*->\s*(?<result>.+?)\s*$",
         RegexOptions.CultureInvariant);
@@ -37,8 +27,11 @@ public static class ConformanceEnvironments
         }
         foreach (string signature in spec.Functions)
         {
-            // Validated even though it cannot be declared: an unknown type must not pass silently.
-            ParseFunction(signature);
+            // SPEC.md: each listed function is declared as a global overload with that
+            // signature. The call is translated, never evaluated, so it needs no implementation.
+            (string name, CelVarType[] args, CelVarType result) = ParseFunction(signature);
+            string overloadId = "conformance_" + Regex.Replace(signature, "[^A-Za-z0-9]+", "_").Trim('_');
+            builder.AddFunction(name, overloadId, result, args);
         }
         if (stringsExtension)
         {
@@ -151,8 +144,8 @@ public static class ConformanceEnvironments
     /// Declares the member functions of the CEL strings extension. Cel.NET has no extension
     /// libraries and the builder could not load one, so what cel-go's <c>ext.Strings()</c>
     /// declares is written out here with <c>AddMemberFunction</c>, which is also how a user of
-    /// this library makes these functions compile. <c>strings.quote</c> is a global function
-    /// and cannot be declared (see <see cref="CanDeclareGlobalFunctions"/>).
+    /// this library makes these functions compile. <c>strings.quote</c>, a namespaced
+    /// global function that the converter does not translate, is left out.
     /// </summary>
     private static void DeclareStringsExtension(CelEnvironmentBuilder b)
     {
@@ -196,8 +189,8 @@ public static class ConformanceCapabilities
             p => p.Converts("default", false, "name.matches(\"a+\")", "name ~ 'a+'")),
         new Probe("matches-function", false,
             "Cel.NET declares matches only as a member function, name.matches(re). The function " +
-            "form matches(name, re) does not compile, and CelEnvironmentBuilder cannot declare a " +
-            "global overload to add it.",
+            "form matches(name, re) is not in its standard library. Declaring it with AddFunction " +
+            "would not help: the converter accepts only the member form (\"matches() requires a target\").",
             p => p.Converts("default", false, "matches(name, \"a+\")", "a+")),
         new Probe("format", true,
             "format() converts to FORMAT(); the member overload is declared with AddMemberFunction.",
@@ -205,7 +198,7 @@ public static class ConformanceCapabilities
         // Claimed on purpose, although no extension library is loaded: SPEC.md defines the
         // capability as compiling the extension's functions, and they compile once the runner
         // declares the member overloads (DeclareStringsExtension), which is what a user of this
-        // library does too. strings.quote, a global function, is the one that cannot be declared.
+        // library does too. strings.quote, which the converter does not translate, is left out.
         new Probe("strings-ext", true,
             "The member functions of the strings extension compile once they are declared with " +
             "AddMemberFunction, overload sets included. Cel.NET has no extension library to load, " +

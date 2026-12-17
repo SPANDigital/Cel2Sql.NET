@@ -50,6 +50,24 @@ public interface IDialect
     /// <summary>Writes extraction of epoch from a timestamp.</summary>
     void WriteEpochExtract(StringBuilder w, SqlWriter writeExpr);
 
+    /// <summary>
+    /// Writes the conversion of a boolean expression to an integer, for CEL <c>int(bool)</c>:
+    /// 1 for true and 0 for false. <paramref name="celTypeName"/> is <c>int</c> or <c>uint</c>.
+    /// </summary>
+    void WriteBoolToIntCast(StringBuilder w, string celTypeName, SqlWriter writeExpr);
+
+    /// <summary>
+    /// Writes the conversion of a boolean expression to a string, for CEL <c>string(bool)</c>:
+    /// the text <c>true</c> or <c>false</c>, never <c>1</c> or <c>0</c>.
+    /// </summary>
+    void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr);
+
+    /// <summary>
+    /// Writes the length of a string expression in characters, for CEL <c>size(string)</c>.
+    /// Not used for <c>bytes</c> values, whose size is a byte count.
+    /// </summary>
+    void WriteStringLength(StringBuilder w, SqlWriter writeExpr);
+
     /// <summary>Writes a cast to timestamp type.</summary>
     void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr);
 
@@ -104,7 +122,12 @@ public interface IDialect
     /// <summary>Writes an INTERVAL expression from a variable.</summary>
     void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit);
 
-    /// <summary>Writes a timestamp field extraction expression.</summary>
+    /// <summary>
+    /// Writes a timestamp field extraction expression. <paramref name="writeTz"/> is null
+    /// when the CEL accessor has no time zone argument; otherwise the field is taken in that
+    /// zone. A dialect that cannot convert between time zones must throw
+    /// <see cref="Cel2Sql.Errors.ConversionException"/> and never ignore the zone.
+    /// </summary>
     void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz);
 
     /// <summary>Writes timestamp arithmetic.</summary>

@@ -32,16 +32,20 @@ public class Cel2SqlStringTest
         yield return Case("contains", "name.contains(\"abc\")", TestDialects.DuckDb, "CONTAINS(name, 'abc')");
         yield return Case("contains", "name.contains(\"abc\")", TestDialects.BigQuery, "STRPOS(name, 'abc') > 0");
 
-        // size/LENGTH: same across all dialects
-        foreach (var c in AllDialects("size_string", "size(\"test\")", "LENGTH('test')")) yield return c;
-        foreach (var c in AllDialects("size_string_var", "name.size()", "LENGTH(name)")) yield return c;
-        foreach (var c in AllDialects("size_string_global", "size(name)", "LENGTH(name)")) yield return c;
+        // size of a string, in characters: LENGTH everywhere except MySQL, where LENGTH counts
+        // bytes and CHAR_LENGTH counts characters.
+        foreach (var c in LengthCases("size_string", "size(\"test\")", "'test'")) yield return c;
+        foreach (var c in LengthCases("size_string_var", "name.size()", "name")) yield return c;
+        foreach (var c in LengthCases("size_string_global", "size(name)", "name")) yield return c;
     }
 
-    private static IEnumerable<object[]> AllDialects(string name, string cel, string sql)
+    private static IEnumerable<object[]> LengthCases(string name, string cel, string operand)
     {
         foreach (var dialect in TestDialects.FiveSqlDialects)
-            yield return Case(name, cel, dialect, sql);
+        {
+            string function = dialect == TestDialects.MySql ? "CHAR_LENGTH" : "LENGTH";
+            yield return Case(name, cel, dialect, function + "(" + operand + ")");
+        }
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>

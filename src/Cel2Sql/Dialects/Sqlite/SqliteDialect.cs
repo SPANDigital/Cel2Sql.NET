@@ -217,8 +217,25 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append("||' ").Append(unit.ToLowerInvariant()).Append("s'");
     }
 
+    /// <summary>
+    /// SQLite has no boolean type: TRUE is the integer 1 and <c>CAST(TRUE AS TEXT)</c> is
+    /// <c>'1'</c>. CEL's <c>string(true)</c> is <c>"true"</c>, so the name is chosen with CASE.
+    /// </summary>
+    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr) =>
+        WriteBoolNameCase(w, writeExpr);
+
+    /// <summary>
+    /// Extracts a timestamp field with <c>strftime</c>. SQLite has no time zone data, so an
+    /// accessor with a time zone argument is refused: ignoring the zone would silently give
+    /// the UTC value.
+    /// </summary>
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
+        if (writeTz != null)
+        {
+            throw ConversionException.Of("Unsupported operation",
+                "timestamp accessors with a time zone argument are not supported in SQLite");
+        }
         string format = part switch
         {
             "YEAR" => "%Y",

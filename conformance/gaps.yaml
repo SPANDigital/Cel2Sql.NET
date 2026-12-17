@@ -51,31 +51,6 @@
     Emits COALESCE(ARRAY_LENGTH(string_list), 0) > 0; the suite expects
     ARRAY_LENGTH(string_list) > 0.
 
-# --- Casts ------------------------------------------------------------------------------
-
-- id: casts/cast_bool
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Does not compile: "found no matching overload for 'bool' applied to '(int)'". The
-    default environment lists bool(int) -> bool under functions, and CelEnvironmentBuilder
-    cannot declare it: it has AddVariable and AddMemberFunction (receiver-style overloads)
-    and no way to declare a global function overload.
-
-- id: casts/cast_int
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Does not compile: "found no matching overload for 'int' applied to '(bool)'". Same cause
-    as casts/cast_bool: int(bool) -> int is a global function overload, which
-    CelEnvironmentBuilder cannot declare.
-
-- id: casts/cast_string
-  dialects: [mysql, sqlite]
-  reason: >-
-    Emits CAST(TRUE AS CHAR) = 'true' on MySQL and CAST(TRUE AS TEXT) = 'true' on SQLite;
-    the suite expects CASE WHEN TRUE THEN 'true' ELSE 'false' END = 'true'. On both engines
-    the cast of a boolean gives '1', so the emitted condition selects no row where the suite
-    expects all 22.
-
 # --- Comprehensions ---------------------------------------------------------------------
 
 - id: comprehensions/all
@@ -135,7 +110,7 @@
     (SELECT value FROM json_each((SELECT json_group_array(x || '_suffix') FROM (SELECT value
     AS x FROM json_each(string_list)) AS _t))).
 
-# --- Operators, durations, strings ------------------------------------------------------
+# --- Operators and durations ------------------------------------------------------------
 
 - id: operators/modulo
   dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
@@ -150,19 +125,6 @@
     A negative duration is emitted as INTERVAL -30 MINUTE, which DuckDB 1.5.3 rejects with
     'Parser Error: syntax error at or near "MINUTE"'. The suite expects INTERVAL (-30)
     MINUTE.
-
-- id: strings/size_string
-  dialects: [mysql]
-  reason: >-
-    Emits LENGTH('test'); the suite expects CHAR_LENGTH('test'). LENGTH counts bytes on
-    MySQL, not characters.
-
-- id: strings/size_string_comparison
-  dialects: [mysql]
-  reason: >-
-    Emits LENGTH(name) = 3; the suite expects CHAR_LENGTH(name) = 3. On MySQL 8.0.45 the
-    emitted condition selects [2, 5, 6, 10] where the suite expects [2, 5, 6, 10, 22]: row 22
-    is 'zoë', three characters and four bytes.
 
 # --- Regular expressions on DuckDB ------------------------------------------------------
 
@@ -210,23 +172,3 @@
     Emits name ~ '^x\\'' OR' in both APIs; the suite expects regexp_matches(name, '^x\\''
     OR'). On DuckDB 1.5.3 the whole-string match of ~ selects [] where the suite expects
     [4].
-
-# --- Timestamps -------------------------------------------------------------------------
-
-- id: timestamps/timestamp_getHours_withTimezone
-  dialects: [mysql, sqlite]
-  reason: >-
-    MySQL: emits EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo'), which is not MySQL
-    syntax; the suite expects EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00',
-    'Asia/Tokyo')). SQLite: the suite expects conversion to fail, because SQLite has no time
-    zone data; Convert and ConvertParameterized succeed with CAST(strftime('%H', created_at)
-    AS INTEGER), which drops the time zone and gives the UTC hour.
-
-- id: timestamps/timestamp_getHours_withTimezone_comparison
-  dialects: [mysql, sqlite]
-  reason: >-
-    Same defect as timestamps/timestamp_getHours_withTimezone. MySQL 8.0.45 rejects the
-    emitted EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 19 with "You have an
-    error in your SQL syntax ... near 'AT TIME ZONE 'Asia/Tokyo') = 19'". SQLite: conversion
-    succeeds with CAST(strftime('%H', created_at) AS INTEGER) = 19 where the suite expects
-    it to fail.

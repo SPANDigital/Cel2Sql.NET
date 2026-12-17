@@ -242,29 +242,56 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     // --- Timestamps ---
 
+    /// <summary>
+    /// MySQL has no boolean type: TRUE is the integer 1 and <c>CAST(TRUE AS CHAR)</c> is
+    /// <c>'1'</c>. CEL's <c>string(true)</c> is <c>"true"</c>, so the name is chosen with CASE.
+    /// </summary>
+    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr) =>
+        WriteBoolNameCase(w, writeExpr);
+
+    /// <summary>
+    /// <c>LENGTH()</c> counts bytes on MySQL; <c>CHAR_LENGTH()</c> counts characters, which is
+    /// what CEL's <c>size(string)</c> means.
+    /// </summary>
+    public override void WriteStringLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("CHAR_LENGTH(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// MySQL has no <c>AT TIME ZONE</c>. With a time zone argument the value is converted
+    /// with <c>CONVERT_TZ</c> from UTC, which is what a DATETIME column is taken to hold.
+    /// A zone name needs the server's time zone tables; without them CONVERT_TZ returns NULL.
+    /// </summary>
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
+        void WriteValue()
+        {
+            if (writeTz == null)
+            {
+                writeExpr();
+                return;
+            }
+            w.Append("CONVERT_TZ(");
+            writeExpr();
+            w.Append(", '+00:00', ");
+            writeTz();
+            w.Append(')');
+        }
+
         bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
         if (isDow)
         {
             w.Append("(DAYOFWEEK(");
-            writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
+            WriteValue();
             w.Append(") + 5) % 7");
         }
         else
         {
             w.Append("EXTRACT(").Append(part).Append(" FROM ");
-            writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
+            WriteValue();
             w.Append(')');
         }
     }
