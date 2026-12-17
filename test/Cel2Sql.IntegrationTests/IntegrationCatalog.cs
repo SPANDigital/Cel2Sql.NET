@@ -52,12 +52,18 @@ public static class IntegrationCatalog
         // No name holds a digit. Written with a single backslash, MySQL reads '\d' as 'd'.
         IntegrationTestCase.Where("regex_digit_class", "name.matches(\"\\\\d\")", "regex"),
         IntegrationTestCase.Where("regex_backslash_quote", "name.matches(\"x\\\\' OR 1=1 -- \")", "regex"),
+        // matches() finds the pattern anywhere in the string. A whole-string match (DuckDB's ~
+        // before 2.0) selects nothing here.
+        IntegrationTestCase.Where("regex_partial_match", "name.matches(\"ar\")", "regex", 3, 6),
+        // (?i): ~* on PostgreSQL, the 'i' option of regexp_matches on DuckDB (no ~* before 2.0).
+        IntegrationTestCase.Where("regex_case_insensitive", "name.matches(\"(?i)^a\")", "regex_case_insensitive", 1, 6),
 
         // --- Arrays: IN-list (all dialects) ---
         IntegrationTestCase.Where("array_in_list", "name in [\"Alice\", \"Bob\", \"Carol\"]", "array_in", 1, 2, 3),
 
         // --- Arrays: native (skip MySQL/SQLite) ---
         IntegrationTestCase.Expr("array_index_literal", "[1, 2, 3][0] == 1", "array_native"),
+        IntegrationTestCase.Where("array_index_column", "int_list[1] == 2", "array_native", 1),
 
         // --- Comprehensions ---
         IntegrationTestCase.Where("comp_all", "string_list.all(x, x != \"bad\")", "comprehension", 2, 4, 6),
@@ -71,7 +77,7 @@ public static class IntegrationCatalog
         IntegrationTestCase.Where("timestamp_getDayOfMonth", "created_at.getDayOfMonth() == 24", "timestamp", 4),
         IntegrationTestCase.Where("timestamp_minus_duration", "(created_at - duration(\"1h\")).getHours() == 9", "timestamp", 1),
         IntegrationTestCase.Where("timestamp_plus_duration", "(created_at + duration(\"30m\")).getHours() == 0", "timestamp", 2, 6),
-        IntegrationTestCase.Where("timestamp_minus_negative_duration", "(created_at - duration(\"-30m\")).getHours() == 0", "timestamp_negative_duration", 2, 6),
+        IntegrationTestCase.Where("timestamp_minus_negative_duration", "(created_at - duration(\"-30m\")).getHours() == 0", "timestamp", 2, 6),
 
         // --- Casts (expression-only) ---
         IntegrationTestCase.Expr("cast_int_from_string", "int(\"42\") == 42", "cast"),
@@ -103,8 +109,8 @@ public static class IntegrationCatalog
         {
             "regex" => dialect.SupportsRegex,
             "array_native" => dialect.SupportsNativeArrays,
-            // Known gap: DuckDB rejects the unquoted negative quantity in INTERVAL -30 MINUTE.
-            "timestamp_negative_duration" => dialect.Name != DialectName.DuckDb,
+            // MySQL's REGEXP takes its case from the collation and has no flag for (?i).
+            "regex_case_insensitive" => dialect.Name is DialectName.PostgreSql or DialectName.DuckDb,
             _ => true,
         };
     }

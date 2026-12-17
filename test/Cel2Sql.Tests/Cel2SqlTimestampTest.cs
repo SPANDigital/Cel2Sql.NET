@@ -31,6 +31,17 @@ public class Cel2SqlTimestampTest
         yield return Case("duration_hour", "duration(\"60m\")", TestDialects.DuckDb, "INTERVAL 1 HOUR");
         yield return Case("duration_hour", "duration(\"60m\")", TestDialects.BigQuery, "INTERVAL 1 HOUR");
 
+        // duration_negative: DuckDB's parser rejects INTERVAL -30 MINUTE on every version, so the
+        // negative quantity is parenthesized there. The other dialects accept the sign as it is.
+        yield return Case("duration_negative", "duration(\"-30m\")", TestDialects.PostgreSql, "INTERVAL '-30 MINUTE'");
+        yield return Case("duration_negative", "duration(\"-30m\")", TestDialects.MySql, "INTERVAL -30 MINUTE");
+        yield return Case("duration_negative", "duration(\"-30m\")", TestDialects.DuckDb, "INTERVAL (-30) MINUTE");
+        yield return Case("duration_negative", "duration(\"-30m\")", TestDialects.BigQuery, "INTERVAL -30 MINUTE");
+        yield return Case("timestamp_minus_negative_duration", "created_at - duration(\"-90s\") < created_at", TestDialects.DuckDb,
+            "created_at - INTERVAL (-90) SECOND < created_at");
+        yield return Case("timestamp_plus_negative_duration", "created_at + duration(\"-2h\") < created_at", TestDialects.DuckDb,
+            "created_at + INTERVAL (-2) HOUR < created_at");
+
         // getSeconds: EXTRACT vs strftime
         yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.PostgreSql, "FLOOR(EXTRACT(SECOND FROM created_at))");
         yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.MySql, "EXTRACT(SECOND FROM created_at)");

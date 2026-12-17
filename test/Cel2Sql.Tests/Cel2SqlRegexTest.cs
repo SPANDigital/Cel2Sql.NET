@@ -13,23 +13,29 @@ public class Cel2SqlRegexTest
 {
     public static IEnumerable<object[]> RegexCases()
     {
-        // simple_match: regex operator syntax differs per dialect
+        // simple_match: regex operator syntax differs per dialect. DuckDB uses regexp_matches,
+        // which searches the string on every version; its ~ matches the whole string before 2.0.
         yield return Case("simple_match", "name.matches(\"a+\")", TestDialects.PostgreSql, "name ~ 'a+'");
         yield return Case("simple_match", "name.matches(\"a+\")", TestDialects.MySql, "name REGEXP 'a+'");
-        yield return Case("simple_match", "name.matches(\"a+\")", TestDialects.DuckDb, "name ~ 'a+'");
+        yield return Case("simple_match", "name.matches(\"a+\")", TestDialects.DuckDb, "regexp_matches(name, 'a+')");
         yield return Case("simple_match", "name.matches(\"a+\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, 'a+')");
+
+        // case_insensitive: (?i) becomes ~* on PostgreSQL and the 'i' option of regexp_matches on
+        // DuckDB, which has no ~* before 2.0.
+        yield return Case("case_insensitive", "name.matches(\"(?i)^ali\")", TestDialects.PostgreSql, "name ~* '^ali'");
+        yield return Case("case_insensitive", "name.matches(\"(?i)^ali\")", TestDialects.DuckDb, "regexp_matches(name, '^ali', 'i')");
 
         // word_boundary: PG converts \b to \y, others keep \b. MySQL and BigQuery treat a backslash
         // inside a string literal as an escape character, so it is doubled in the SQL text.
         yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.PostgreSql, "name ~ '\\ytest\\y'");
         yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.MySql, "name REGEXP '\\\\btest\\\\b'");
-        yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.DuckDb, "name ~ '\\btest\\b'");
+        yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.DuckDb, "regexp_matches(name, '\\btest\\b')");
         yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, '\\\\btest\\\\b')");
 
         // digit_class: PG converts \d to [[:digit:]], others keep \d
         yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.PostgreSql, "name ~ '[[:digit:]]{3}-[[:digit:]]{4}'");
         yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.MySql, "name REGEXP '\\\\d{3}-\\\\d{4}'");
-        yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.DuckDb, "name ~ '\\d{3}-\\d{4}'");
+        yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.DuckDb, "regexp_matches(name, '\\d{3}-\\d{4}')");
         yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, '\\\\d{3}-\\\\d{4}')");
     }
 

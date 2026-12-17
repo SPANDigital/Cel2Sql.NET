@@ -24,11 +24,27 @@ public class Cel2SqlOperatorTest
             ("subtraction", "10 - 5 == 5", "10 - 5 = 5"),
             ("multiplication", "3 * 4 == 12", "3 * 4 = 12"),
             ("division", "10 / 2 == 5", "10 / 2 = 5"),
-            ("modulo", "5 % 3 == 2", "5 % 3 = 2"),
         };
         foreach (var (name, cel, sql) in uniform)
             foreach (var dialect in TestDialects.FiveSqlDialects)
                 yield return new object[] { name, cel, dialect, sql };
+
+        // Modulo: BigQuery has no % operator, so it writes MOD(). The arguments of MOD() keep the
+        // parentheses an infix % would need.
+        var moduloByDialect = new (string Dialect, string Cel, string Sql)[]
+        {
+            (TestDialects.PostgreSql, "5 % 3 == 2", "5 % 3 = 2"),
+            (TestDialects.MySql, "5 % 3 == 2", "5 % 3 = 2"),
+            (TestDialects.Sqlite, "5 % 3 == 2", "5 % 3 = 2"),
+            (TestDialects.DuckDb, "5 % 3 == 2", "5 % 3 = 2"),
+            (TestDialects.Spark, "5 % 3 == 2", "5 % 3 = 2"),
+            (TestDialects.BigQuery, "5 % 3 == 2", "MOD(5, 3) = 2"),
+            (TestDialects.BigQuery, "(7 + 1) % 3 == 2", "MOD((7 + 1), 3) = 2"),
+            (TestDialects.BigQuery, "10 % 4 % 3 == 2", "MOD(MOD(10, 4), 3) = 2"),
+            (TestDialects.BigQuery, "1 + 7 % 3 == 2", "1 + MOD(7, 3) = 2"),
+        };
+        foreach (var (dialect, cel, sql) in moduloByDialect)
+            yield return new object[] { "modulo", cel, dialect, sql };
 
         // String concatenation: MySQL uses CONCAT(), others use ||.
         var concatByDialect = new (string Dialect, string Sql)[]

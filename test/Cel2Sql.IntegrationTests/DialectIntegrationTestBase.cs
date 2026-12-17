@@ -19,6 +19,26 @@ public abstract class DialectIntegrationTestBase
     private IDialect Dialect => _fixture.Dialect;
     private DbConnection Connection => _fixture.Connection;
 
+    /// <summary>
+    /// A constant list index that CEL cannot satisfy, negative or <see cref="long.MaxValue"/>, is
+    /// rejected before any SQL reaches the engine; on the dialects with native arrays the in-range index of the same list runs.
+    /// </summary>
+    [Xunit.Theory]
+    [Xunit.InlineData("string_list[-1] == \"good\"")]
+    [Xunit.InlineData("string_list[9223372036854775807] == \"good\"")]
+    public void ConstantIndexOutOfRange_IsRejected(string cel)
+    {
+        var ast = IntegrationCelEnv.Compile(cel);
+        var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(Dialect));
+        convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
+        var parameterized = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(Dialect));
+        parameterized.Should().Throw<Cel2Sql.Errors.ConversionException>();
+
+        if (!Dialect.SupportsNativeArrays) return;
+        string valid = Cel2SqlConverter.Convert(IntegrationCelEnv.Compile("string_list[0] == \"good\""), o => o.WithDialect(Dialect));
+        ExecuteWhereClause(valid).Should().BeEquivalentTo(new[] { 1, 2, 5 }, $"SQL '{valid}'");
+    }
+
     /// <summary>Runs one WHERE / expression-only case from the catalog.</summary>
     protected void RunSqlCase(string name, string cel, int[] expectedRowIds, bool expressionOnly, string category)
     {
