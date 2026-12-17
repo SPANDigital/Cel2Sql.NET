@@ -22,6 +22,9 @@ public static class IntegrationCatalog
         IntegrationTestCase.Where("basic_is_not_null", "null_var != null", "basic", 1, 3, 5),
         IntegrationTestCase.Where("basic_is_true", "adult == true", "basic", 1, 3, 4, 5),
         IntegrationTestCase.Where("basic_not", "!adult", "basic", 2, 6),
+        // A value ending in backslash + quote must stay one literal and match nothing. Where a
+        // backslash is an escape character (MySQL), an unescaped one turns this into OR 1=1.
+        IntegrationTestCase.Where("basic_literal_backslash_quote", "name == \"x\\\\' OR 1=1 -- \"", "basic"),
 
         // --- Expression-only ---
         IntegrationTestCase.Expr("expr_string_literal", "\"hello\"", "basic"),
@@ -41,9 +44,14 @@ public static class IntegrationCatalog
         IntegrationTestCase.Where("string_endsWith", "name.endsWith(\"e\")", "string", 1, 4, 5),
         IntegrationTestCase.Where("string_contains", "name.contains(\"ar\")", "string", 3, 6),
         IntegrationTestCase.Where("string_size", "size(name) == 3", "string", 2, 5),
+        IntegrationTestCase.Where("string_startsWith_backslash_quote", "name.startsWith(\"x\\\\' OR 1=1 -- \")", "string"),
+        IntegrationTestCase.Where("string_endsWith_wildcards_escaped", "name.endsWith(\"%_\")", "string"),
 
         // --- Regex (skip SQLite) ---
         IntegrationTestCase.Where("regex_matches", "name.matches(\"^Ali.*\")", "regex", 1),
+        // No name holds a digit. Written with a single backslash, MySQL reads '\d' as 'd'.
+        IntegrationTestCase.Where("regex_digit_class", "name.matches(\"\\\\d\")", "regex"),
+        IntegrationTestCase.Where("regex_backslash_quote", "name.matches(\"x\\\\' OR 1=1 -- \")", "regex"),
 
         // --- Arrays: IN-list (all dialects) ---
         IntegrationTestCase.Where("array_in_list", "name in [\"Alice\", \"Bob\", \"Carol\"]", "array_in", 1, 2, 3),
@@ -60,6 +68,9 @@ public static class IntegrationCatalog
         IntegrationTestCase.Where("timestamp_getFullYear", "created_at.getFullYear() == 2024", "timestamp", 1, 2, 3, 5, 6),
         IntegrationTestCase.Where("timestamp_getHours", "created_at.getHours() == 10", "timestamp", 1),
         IntegrationTestCase.Where("timestamp_getDayOfMonth", "created_at.getDayOfMonth() == 25", "timestamp", 4),
+        IntegrationTestCase.Where("timestamp_minus_duration", "(created_at - duration(\"1h\")).getHours() == 9", "timestamp", 1),
+        IntegrationTestCase.Where("timestamp_plus_duration", "(created_at + duration(\"30m\")).getHours() == 0", "timestamp", 2, 6),
+        IntegrationTestCase.Where("timestamp_minus_negative_duration", "(created_at - duration(\"-30m\")).getHours() == 0", "timestamp_negative_duration", 2, 6),
 
         // --- Casts (expression-only) ---
         IntegrationTestCase.Expr("cast_int_from_string", "int(\"42\") == 42", "cast"),
@@ -73,6 +84,11 @@ public static class IntegrationCatalog
         IntegrationTestCase.Where("param_int_gt", "age > 30", "parameterized", 4),
         IntegrationTestCase.Where("param_compound", "name == \"Alice\" && age > 20", "parameterized", 1),
         IntegrationTestCase.Where("param_bool_inlined", "active == true", "parameterized", 1, 3, 5),
+        IntegrationTestCase.Where("param_string_backslash_quote", "name == \"x\\\\' OR 1=1 -- \"", "parameterized"),
+        // Patterns are inlined even in parameterized mode, so they need the dialect's escaping.
+        IntegrationTestCase.Where("param_startsWith_backslash_quote", "name.startsWith(\"x\\\\' OR 1=1 -- \")", "parameterized"),
+        IntegrationTestCase.Where("param_regex_digit_class", "name.matches(\"\\\\d\")", "regex"),
+        IntegrationTestCase.Where("param_regex_backslash_quote", "name.matches(\"x\\\\' OR 1=1 -- \")", "regex"),
     };
 
     /// <summary>
@@ -86,6 +102,8 @@ public static class IntegrationCatalog
         {
             "regex" => dialect.SupportsRegex,
             "array_native" => dialect.SupportsNativeArrays,
+            // Known gap: DuckDB rejects the unquoted negative quantity in INTERVAL -30 MINUTE.
+            "timestamp_negative_duration" => dialect.Name != DialectName.DuckDb,
             _ => true,
         };
     }

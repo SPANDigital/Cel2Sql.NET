@@ -57,7 +57,12 @@ public abstract class DialectBase : IDialect
     // upstreams duplicate them per dialect). Dialects whose syntax differs
     // override the relevant method; everything else inherits the default.
 
-    /// <summary>Default string literal: single-quoted with <c>''</c> escaping. BigQuery overrides (backslash escaping).</summary>
+    /// <summary>
+    /// Default string literal: single-quoted with <c>''</c> escaping. Correct for the
+    /// dialects where a backslash inside a quoted string is an ordinary character
+    /// (PostgreSQL with <c>standard_conforming_strings</c>, SQLite, DuckDB). MySQL, Spark
+    /// and BigQuery treat the backslash as an escape character and override this.
+    /// </summary>
     public virtual void WriteStringLiteral(StringBuilder w, string value)
     {
         string escaped = value.Replace("'", "''");
@@ -72,13 +77,13 @@ public abstract class DialectBase : IDialect
         writeRhs();
     }
 
-    /// <summary>Default duration literal: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. SQLite overrides.</summary>
+    /// <summary>Default duration literal: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. PostgreSQL and SQLite override.</summary>
     public virtual void WriteDuration(StringBuilder w, long value, string unit)
     {
         w.Append("INTERVAL ").Append(value).Append(' ').Append(unit);
     }
 
-    /// <summary>Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. SQLite overrides.</summary>
+    /// <summary>Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. PostgreSQL and SQLite override.</summary>
     public virtual void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
     {
         w.Append("INTERVAL ");

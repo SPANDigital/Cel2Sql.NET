@@ -1364,7 +1364,8 @@ internal sealed class Converter
         {
             string pattern = EscapeLikePattern(prefix.Constant().StringValue);
             Visit(target);
-            _str.Append(" LIKE '").Append(pattern).Append("%'");
+            _str.Append(" LIKE ");
+            _dialect.WriteStringLiteral(_str, pattern + "%");
             _dialect.WriteLikeEscape(_str);
         }
         else
@@ -1390,7 +1391,8 @@ internal sealed class Converter
         {
             string pattern = EscapeLikePattern(suffix.Constant().StringValue);
             Visit(target);
-            _str.Append(" LIKE '%").Append(pattern).Append("'");
+            _str.Append(" LIKE ");
+            _dialect.WriteStringLiteral(_str, "%" + pattern);
             _dialect.WriteLikeEscape(_str);
         }
         else
@@ -2808,7 +2810,13 @@ internal sealed class Converter
     // Utility Helpers
     // ========================================================================
 
-    /// <summary>Escapes special characters in a LIKE pattern (%, _, \).</summary>
+    /// <summary>
+    /// Escapes the characters that are special inside a LIKE pattern: % (any sequence),
+    /// _ (any single character) and \ (the escape). Returns the pattern's value, not SQL
+    /// text: quoting it as a string literal is the dialect's job
+    /// (<see cref="IDialect.WriteStringLiteral"/>), because the rules for quotes and
+    /// backslashes inside a literal differ between databases.
+    /// </summary>
     private static string EscapeLikePattern(string value)
     {
         var sb = new StringBuilder(value.Length);
@@ -2820,7 +2828,6 @@ internal sealed class Converter
                 case '%': sb.Append("\\%"); break;
                 case '_': sb.Append("\\_"); break;
                 case '\\': sb.Append("\\\\"); break;
-                case '\'': sb.Append("''"); break;
                 default: sb.Append(c); break;
             }
         }

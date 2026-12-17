@@ -19,17 +19,18 @@ public class Cel2SqlRegexTest
         yield return Case("simple_match", "name.matches(\"a+\")", TestDialects.DuckDb, "name ~ 'a+'");
         yield return Case("simple_match", "name.matches(\"a+\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, 'a+')");
 
-        // word_boundary: PG converts \b to \y, others keep \b
+        // word_boundary: PG converts \b to \y, others keep \b. MySQL and BigQuery treat a backslash
+        // inside a string literal as an escape character, so it is doubled in the SQL text.
         yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.PostgreSql, "name ~ '\\ytest\\y'");
-        yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.MySql, "name REGEXP '\\btest\\b'");
+        yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.MySql, "name REGEXP '\\\\btest\\\\b'");
         yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.DuckDb, "name ~ '\\btest\\b'");
-        yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, '\\btest\\b')");
+        yield return Case("word_boundary", "name.matches(\"\\\\btest\\\\b\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, '\\\\btest\\\\b')");
 
         // digit_class: PG converts \d to [[:digit:]], others keep \d
         yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.PostgreSql, "name ~ '[[:digit:]]{3}-[[:digit:]]{4}'");
-        yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.MySql, "name REGEXP '\\d{3}-\\d{4}'");
+        yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.MySql, "name REGEXP '\\\\d{3}-\\\\d{4}'");
         yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.DuckDb, "name ~ '\\d{3}-\\d{4}'");
-        yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, '\\d{3}-\\d{4}')");
+        yield return Case("digit_class", "name.matches(\"\\\\d{3}-\\\\d{4}\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, '\\\\d{3}-\\\\d{4}')");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>

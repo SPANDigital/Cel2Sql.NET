@@ -84,7 +84,11 @@ Key dialect differences to be aware of:
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
 | Regex | `~` / `~*` | `REGEXP` | unsupported | `~` / `~*` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
 | JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
+| String literal escaping | `'` -> `''` | `\` -> `\\`, `'` -> `''` | `'` -> `''` | `'` -> `''` | `\` -> `\\`, `'` -> `\'`, newline -> `\n` | `\` -> `\\`, `'` -> `\'` |
+| Duration | `INTERVAL '1 HOUR'` | `INTERVAL 1 HOUR` | `'+1 hours'` modifier | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` |
 | Index advisor | yes | yes | yes | yes | yes | n/a (storage-specific) |
+
+Every value written into SQL text (literals, LIKE patterns, regex patterns, format strings, JSON field names) must go through the dialect's `WriteStringLiteral` / `EscapeStringLiteral`. Never wrap a value in quotes by hand: a backslash is an escape character inside a quoted string on MySQL, BigQuery and Spark, so quote doubling alone lets `x\' OR 1=1 -- ` close the literal.
 
 Spark notes: array length uses `COALESCE(size(arr), 0)` so `size(null)` is 0; `getDayOfWeek` emits `(dayofweek(...) - 1)` to convert Spark's 1=Sunday convention to CEL's 0=Sunday convention; string concat uses `concat()`. Index analysis is intentionally a no-op on Spark &mdash; `AnalyzeQuery` returns an empty recommendations list because indexing on Spark is storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not portable.
 

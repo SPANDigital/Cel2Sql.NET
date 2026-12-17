@@ -20,10 +20,25 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     // --- Literals ---
 
+    /// <summary>Writes a BigQuery string literal, escaping backslashes, quotes and newlines.</summary>
     public override void WriteStringLiteral(StringBuilder w, string value)
     {
-        string escaped = value.Replace("'", "\\'");
-        w.Append('\'').Append(escaped).Append('\'');
+        w.Append('\'').Append(EscapeStringLiteral(value)).Append('\'');
+    }
+
+    /// <summary>
+    /// Escapes a value for use inside a single-quoted BigQuery string literal.
+    /// BigQuery treats a backslash inside a quoted string as an escape character, and
+    /// rejects a quoted string that contains a raw newline. Backslashes are doubled before
+    /// the quote itself is escaped, so a value ending in a backslash cannot swallow the
+    /// closing quote and let the rest of the value run on as SQL.
+    /// </summary>
+    internal static string EscapeStringLiteral(string value)
+    {
+        return value.Replace("\\", "\\\\")
+            .Replace("'", "\\'")
+            .Replace("\n", "\\n")
+            .Replace("\r", "\\r");
     }
 
     public override void WriteBytesLiteral(StringBuilder w, byte[] value)
@@ -47,10 +62,9 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     {
         w.Append("REGEXP_CONTAINS(");
         writeTarget();
-        w.Append(", '");
-        string escaped = pattern.Replace("'", "\\'");
-        w.Append(escaped);
-        w.Append("')");
+        w.Append(", ");
+        WriteStringLiteral(w, pattern);
+        w.Append(')');
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -417,7 +431,7 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     private static string EscapeJsonFieldName(string fieldName)
     {
-        return fieldName.Replace("'", "\\'");
+        return EscapeStringLiteral(fieldName);
     }
 
     private static string SanitizeIndexName(string column)

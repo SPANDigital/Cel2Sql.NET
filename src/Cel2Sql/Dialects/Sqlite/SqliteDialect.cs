@@ -238,21 +238,47 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(") AS INTEGER)");
     }
 
+    /// <summary>
+    /// Writes SQLite timestamp arithmetic using <c>datetime()</c>. SQLite has no interval
+    /// type: a duration is a <c>datetime()</c> modifier such as <c>'+1 hours'</c>, and
+    /// subtracting one means writing the modifier with the opposite sign. Prefixing the
+    /// modifier with another sign does not work, because <c>'-+1 hours'</c> is not a valid
+    /// modifier and makes <c>datetime()</c> return NULL.
+    /// </summary>
     public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)
     {
         w.Append("datetime(");
         writeTs();
         w.Append(", ");
+        int start = w.Length;
+        writeDur();
         if ("-".Equals(op, StringComparison.Ordinal))
         {
-            w.Append("'-'||");
-            writeDur();
-        }
-        else
-        {
-            writeDur();
+            NegateModifier(w, start);
         }
         w.Append(')');
+    }
+
+    /// <summary>
+    /// Flips the sign of the <c>datetime()</c> modifier that begins at offset
+    /// <paramref name="start"/> in <paramref name="w"/>. Modifiers are written by
+    /// <see cref="WriteDuration"/> and <see cref="WriteInterval"/>, which both open with a
+    /// quote followed by an explicit sign.
+    /// </summary>
+    private static void NegateModifier(StringBuilder w, int start)
+    {
+        if (w.Length - start < 2 || w[start] != '\'')
+        {
+            return;
+        }
+        if (w[start + 1] == '+')
+        {
+            w[start + 1] = '-';
+        }
+        else if (w[start + 1] == '-')
+        {
+            w[start + 1] = '+';
+        }
     }
 
     // --- String Functions ---
