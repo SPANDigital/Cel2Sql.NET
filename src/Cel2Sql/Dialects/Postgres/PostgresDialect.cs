@@ -237,13 +237,35 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
-        w.Append("jsonb_extract_path_text(");
+        // Not jsonb_extract_path_text: it gives SQL NULL for a key whose value is JSON null,
+        // and such a key is present. jsonb_extract_path gives the JSON value null.
+        w.Append("jsonb_extract_path(");
         writeRoot();
         foreach (string segment in pathSegments)
         {
             w.Append(", '").Append(EscapeJsonFieldName(segment)).Append('\'');
         }
         w.Append(") IS NOT NULL");
+    }
+
+    /// <summary>
+    /// <c>json</c> has no <c>jsonb_extract_path</c>, so a path in a <c>json</c> value is a chain
+    /// of <c>-&gt;</c>: <c>x-&gt;'a'-&gt;'b' IS NOT NULL</c>, which is the JSON value null, not
+    /// SQL NULL, for a key whose value is JSON null.
+    /// </summary>
+    public override void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
+    {
+        if (isJsonb)
+        {
+            WriteJsonExtractPath(w, pathSegments, writeRoot);
+            return;
+        }
+        writeRoot();
+        foreach (string segment in pathSegments)
+        {
+            w.Append("->'").Append(EscapeJsonFieldName(segment)).Append('\'');
+        }
+        w.Append(" IS NOT NULL");
     }
 
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)

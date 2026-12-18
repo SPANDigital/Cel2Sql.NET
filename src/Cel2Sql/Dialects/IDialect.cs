@@ -158,6 +158,17 @@ public interface IDialect
     /// <summary>Writes JSON field access.</summary>
     void WriteJsonFieldAccess(StringBuilder w, SqlWriter writeBase, string fieldName, bool isFinal);
 
+    /// <summary>
+    /// Writes access to a value inside a JSON column or variable: <paramref name="path"/> holds
+    /// the keys from the JSON value that <paramref name="writeBase"/> writes down to the field,
+    /// at least one. <paramref name="isFinal"/> asks for the last step as text; every earlier
+    /// step yields JSON (<c>product.metadata-&gt;'specs'-&gt;&gt;'color'</c>). The default
+    /// (<see cref="DialectBase"/>) chains <see cref="WriteJsonFieldAccess"/> once per key. MySQL,
+    /// which allows <c>-&gt;</c> and <c>-&gt;&gt;</c> only directly after a column, writes one
+    /// path, <c>col-&gt;&gt;'$.specs.color'</c>.
+    /// </summary>
+    void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal);
+
     /// <summary>Writes a JSON key existence check.</summary>
     void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase);
 
@@ -169,6 +180,16 @@ public interface IDialect
 
     /// <summary>Writes a JSON path extraction function.</summary>
     void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot);
+
+    /// <summary>
+    /// Writes the presence test of a path of two or more keys in a JSON value,
+    /// <c>has(x.a.b)</c>, knowing whether the value is <c>jsonb</c>. The default ignores
+    /// <paramref name="isJsonb"/> and calls
+    /// <see cref="WriteJsonExtractPath(StringBuilder, IReadOnlyList{string}, SqlWriter)"/>.
+    /// PostgreSQL overrides it: <c>json</c> has no <c>jsonb_extract_path</c>, so there it is a
+    /// chain of <c>-&gt;</c>, <c>x-&gt;'a'-&gt;'b' IS NOT NULL</c>.
+    /// </summary>
+    void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot);
 
     /// <summary>Writes a JSON array membership test for the IN operator.</summary>
     void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
@@ -203,11 +224,19 @@ public interface IDialect
     /// <c>JSON_TABLE(text, ...) AS v</c> on MySQL, <c>json_each(x) AS v</c> on SQLite,
     /// <c>UNNEST(CAST(x AS VARCHAR[])) AS _t(v)</c> on DuckDB,
     /// <c>UNNEST(JSON_VALUE_ARRAY(x)) AS v</c> on BigQuery and
-    /// <c>EXPLODE(from_json(x, 'ARRAY&lt;STRING&gt;')) AS v</c> on Spark. Each element is text.
+    /// <c>EXPLODE(from_json(x, 'ARRAY&lt;STRING&gt;')) AS v</c> on Spark.
     /// <paramref name="writeJson"/> writes the array as a JSON value, <paramref name="writeText"/>
     /// as JSON text (MySQL <c>-&gt;&gt;</c>).
+    /// <para>
+    /// With <paramref name="asText"/> each element is text. Without it each element is a JSON
+    /// value, for an array of objects whose fields the comprehension reads
+    /// (<c>items.exists(i, has(i.sku))</c>): <c>jsonb_array_elements(x) AS v</c> on PostgreSQL,
+    /// a <c>JSON</c> column of <c>JSON_TABLE</c> on MySQL, <c>UNNEST(CAST(x AS JSON[]))</c> on
+    /// DuckDB and <c>JSON_QUERY_ARRAY</c> on BigQuery.
+    /// </para>
     /// </summary>
-    void WriteJsonArrayComprehensionSource(StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar);
+    void WriteJsonArrayComprehensionSource(
+        StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar);
 
     // --- Timestamps ---
 

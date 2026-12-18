@@ -158,11 +158,10 @@ public sealed class ConformanceRunner
             compileError = e.GetType().Name + ": " + e.Message;
         }
 
-        // The dialect, and the environment's map variables named as JSON columns. SPEC.md makes
-        // the latter part of building the environment; every other option is the default.
-        IDialect target = Implemented[dialect];
-        string[] json = ConformanceEnvironments.JsonVariables(_suite.Environments[c.Env]);
-        Action<ConvertOptions> options = o => o.WithDialect(target).WithJsonVariables(json);
+        // The dialect, and the environment's map variables named as JSON columns and its
+        // schemas. SPEC.md makes the latter two part of building the environment; every other
+        // option is the default.
+        Action<ConvertOptions> options = ConformanceEnvironments.Options(_suite.Environments[c.Env], Implemented[dialect]);
         if (wantError)
         {
             CheckError(u, c, options, ast, compileError);

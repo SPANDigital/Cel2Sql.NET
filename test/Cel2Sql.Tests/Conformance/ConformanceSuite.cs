@@ -64,6 +64,14 @@ public sealed class SuiteEnvironment
     public List<string> Requires { get; set; } = new();
     public Dictionary<string, string> Variables { get; set; } = new();
     public List<string> Functions { get; set; } = new();
+
+    /// <summary>
+    /// Table schemas, by table name: one entry per column (<c>name</c>, <c>type</c>, and the
+    /// flags <c>json</c>, <c>jsonb</c>, <c>repeated</c>, <c>element_type</c>). An
+    /// <c>object&lt;name&gt;</c> variable is a row of the table <c>name</c> (SPEC.md,
+    /// "Row-typed variables").
+    /// </summary>
+    public Dictionary<string, List<Dictionary<string, string>>> Schemas { get; set; } = new();
 }
 
 /// <summary>One entry of gaps.yaml: a case this library is known to fail.</summary>

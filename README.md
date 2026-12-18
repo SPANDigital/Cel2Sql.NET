@@ -180,6 +180,54 @@ string sql = Cel2SqlConverter.Convert(ast, o => o
     .WithSchemas(new Dictionary<string, Schema> { ["default"] = schema }));
 ```
 
+### Row-typed variables (object types)
+
+A variable can be typed as a row of a table: declare the table as an object type, one CEL type
+per column, with `AddObjectType`, and the variable with `CelVarType.Object`. A column is then
+typed by the declaration, and a name that is not a column is rejected when the expression is
+compiled. Pass the table's `Schema` under the variable's name to `WithSchemas`, so that the
+columns held as JSON become JSON access:
+
+```csharp
+CelEnvironment env = CelEnvironment.NewBuilder()
+    .AddObjectType("product",
+        ("name", CelVarType.String),
+        ("price", CelVarType.Double),
+        ("metadata", CelVarType.Dyn),                      // a jsonb column
+        ("tags", CelVarType.List(CelVarType.String)),      // a jsonb array
+        ("items", CelVarType.List(CelVarType.Dyn)))        // a jsonb array of objects
+    .AddVariable("product", CelVarType.Object("product"))
+    .Build();
+
+var schemas = new Dictionary<string, Schema>
+{
+    ["product"] = new Schema(new[]
+    {
+        new FieldSchema("name", "text"),
+        new FieldSchema("price", "double precision"),
+        new FieldSchema("metadata", "jsonb", isJson: true, isJsonb: true),
+        new FieldSchema("tags", "jsonb", repeated: true, dimensions: 1, isJson: true, isJsonb: true, elementType: "text"),
+        new FieldSchema("items", "jsonb", repeated: true, dimensions: 1, isJson: true, isJsonb: true, elementType: "jsonb"),
+    }),
+};
+
+CelAst ast = env.Compile(
+    "product.price > 1.5 && product.metadata.specs.color == \"red\" && product.items.exists(i, has(i.sku.code))");
+string sql = Cel2SqlConverter.Convert(ast, o => o.WithSchemas(schemas));
+// product.price > 1.5 AND product.metadata->'specs'->>'color' = 'red'
+//   AND EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE jsonb_extract_path(i, 'sku', 'code') IS NOT NULL)
+
+env.Compile("product.no_such_column == 1");   // throws ConversionException
+```
+
+`product.column` is the qualified column, so the SQL runs where the table (or an alias) is named
+`product`. Only the last step of a nested JSON access is extracted as text; MySQL writes the
+path as one (`product.metadata->>'$.specs.color'`), BigQuery uses `JSON_QUERY` for the inner
+steps. A comprehension over a JSON array gives its elements as text, or as JSON values when it
+reads fields of them (`i.sku.code`). An object type may have a field of another object type
+declared on the same builder; `Build()` throws for an object type that is not declared. The type
+is for type-checking only: an expression is translated, never evaluated.
+
 ### Configuration Options
 
 All options are set via fluent `With...` calls on `ConvertOptions`. Pass them inline as

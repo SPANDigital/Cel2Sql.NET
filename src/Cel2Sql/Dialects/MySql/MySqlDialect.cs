@@ -246,9 +246,29 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {
+        // A TEXT column is NULL for an element that is an object; a JSON column keeps it.
         w.Append("JSON_TABLE(");
         writeExpr();
-        w.Append(", '$[*]' COLUMNS(value TEXT PATH '$'))");
+        w.Append(asText ? ", '$[*]' COLUMNS(value TEXT PATH '$'))" : ", '$[*]' COLUMNS(value JSON PATH '$'))");
+    }
+
+    /// <summary>
+    /// MySQL allows <c>-&gt;</c> and <c>-&gt;&gt;</c> only directly after a column, so a nested
+    /// access is one path: <c>col-&gt;&gt;'$.a.b'</c>.
+    /// </summary>
+    public override void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        if (path.Count == 0)
+        {
+            throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
+        }
+        writeBase();
+        w.Append(isFinal ? "->>'$" : "->'$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append('\'');
     }
 
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
@@ -431,9 +451,9 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// <c>JSON_TABLE(doc-&gt;&gt;'$.k', ...) AS v</c>: JSON_TABLE takes the array as JSON text.
     /// </summary>
     public override void WriteJsonArrayComprehensionSource(
-        StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+        StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar)
     {
-        WriteUnnest(w, writeText);
+        WriteJsonArrayElements(w, isJsonb, asText, writeText);
         w.Append(" AS ").Append(iterVar);
     }
 

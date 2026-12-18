@@ -387,14 +387,15 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     /// <summary>
     /// <c>UNNEST(CAST(x AS VARCHAR[])) AS _t(v)</c>: the cast gives each element of the JSON
     /// array as text without its quotes on 1.4.5 to 2.0.0. <c>json_each(x) AS v</c> would name
-    /// the row, a struct, and <c>UNNEST</c> of JSON fails.
+    /// the row, a struct, and <c>UNNEST</c> of JSON fails. Elements that are JSON values
+    /// (objects whose fields the comprehension reads) are cast to <c>JSON[]</c> instead.
     /// </summary>
     public override void WriteJsonArrayComprehensionSource(
-        StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+        StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar)
     {
         w.Append("UNNEST(CAST(");
         writeJson();
-        w.Append(" AS VARCHAR[])) AS _t(").Append(iterVar).Append(')');
+        w.Append(asText ? " AS VARCHAR[])) AS _t(" : " AS JSON[])) AS _t(").Append(iterVar).Append(')');
     }
 
     public override void WriteArraySubqueryOpen(StringBuilder w)

@@ -242,14 +242,41 @@ public abstract class DialectBase : IDialect
 
     /// <summary>
     /// Default comprehension source over a JSON array: <see cref="IDialect.WriteJsonArrayElements"/>
-    /// with text elements, then <c>AS iterVar</c>. MySQL and DuckDB override.
+    /// with text or JSON elements, then <c>AS iterVar</c>. MySQL and DuckDB override.
     /// </summary>
     public virtual void WriteJsonArrayComprehensionSource(
-        StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+        StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar)
     {
-        WriteJsonArrayElements(w, isJsonb, true, writeJson);
+        WriteJsonArrayElements(w, isJsonb, asText, writeJson);
         w.Append(" AS ").Append(iterVar);
     }
+
+    /// <summary>
+    /// Default path access: <see cref="IDialect.WriteJsonFieldAccess"/> once per key, every step
+    /// but the last as JSON. MySQL overrides.
+    /// </summary>
+    public virtual void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        if (path.Count == 0)
+        {
+            throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
+        }
+        WriteJsonPathStep(w, writeBase, path, path.Count, isFinal);
+    }
+
+    private void WriteJsonPathStep(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, int length, bool isFinal)
+    {
+        if (length == 1)
+        {
+            WriteJsonFieldAccess(w, writeBase, path[0], isFinal);
+            return;
+        }
+        WriteJsonFieldAccess(w, () => WriteJsonPathStep(w, writeBase, path, length - 1, false), path[length - 1], isFinal);
+    }
+
+    /// <summary>Default: the presence test ignores whether the value is jsonb. PostgreSQL overrides.</summary>
+    public virtual void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot) =>
+        WriteJsonExtractPath(w, pathSegments, writeRoot);
 
     /// <summary>Default string concat using the SQL <c>||</c> operator. MySQL (CONCAT) and Spark (concat) override.</summary>
     public virtual void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
