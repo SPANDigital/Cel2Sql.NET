@@ -353,6 +353,28 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(") > 0");
     }
 
+    /// <summary>
+    /// Writes a start or a length of <c>SUBSTRING</c>, which PostgreSQL declares only for
+    /// <c>integer</c>: <c>SUBSTRING(text, bigint)</c> does not exist, and bigint does not
+    /// convert to integer implicitly. An integer literal is already an integer and is written as
+    /// it is; anything else (a bound parameter, which the driver sends as bigint, a BIGINT
+    /// column, an expression over either) is cast, <c>CAST(x AS INTEGER)</c>. A value beyond
+    /// the integer range fails with "integer out of range", where CEL would fail on an index
+    /// beyond the string.
+    /// </summary>
+    public override void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr)
+    {
+        int start = w.Length;
+        writeExpr();
+        string value = w.ToString(start, w.Length - start);
+        if (IsIntegerLiteral(value))
+        {
+            return;
+        }
+        w.Length = start;
+        w.Append("CAST(").Append(value).Append(" AS INTEGER)");
+    }
+
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
     {
         w.Append("STRING_TO_ARRAY(");

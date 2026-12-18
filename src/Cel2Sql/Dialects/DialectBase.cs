@@ -214,6 +214,12 @@ public abstract class DialectBase : IDialect
         w.Append(')');
     }
 
+    /// <summary>Default SUBSTRING start or length: the expression as it is. PostgreSQL overrides.</summary>
+    public virtual void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr)
+    {
+        writeExpr();
+    }
+
     /// <summary>Default comprehension element: the iteration variable itself. MySQL and SQLite override.</summary>
     public virtual void WriteComprehensionElement(StringBuilder w, string iterVar)
     {

@@ -50,6 +50,9 @@ public abstract class OperatorFormsTestBase
         b.AddMemberFunction("split", "string_split_string", CelVarType.List(s), s, s);
         b.AddMemberFunction("indexOf", "string_index_of_string_int", CelVarType.Int, s, s, CelVarType.Int);
         b.AddMemberFunction("lastIndexOf", "string_last_index_of_string", CelVarType.Int, s, s);
+        b.AddMemberFunction("lastIndexOf", "string_last_index_of_string_int", CelVarType.Int, s, s, CelVarType.Int);
+        b.AddMemberFunction("charAt", "string_char_at_int", s, s, CelVarType.Int);
+        b.AddMemberFunction("substring", "string_substring_int_int", s, s, CelVarType.Int, CelVarType.Int);
         return b.Build();
     }
 
@@ -175,11 +178,17 @@ public abstract class OperatorFormsTestBase
     protected void AssertIndexOfOffset() => AssertSelects("name.indexOf(\"o\", 2) == 3", 3);
 
     /// <summary>
-    /// As <see cref="AssertIndexOfOffset"/>, with inline SQL only. On PostgreSQL the bound
-    /// offset is a bigint, and SUBSTRING(text, bigint) does not exist: a defect of its own,
-    /// older than this check and not yet fixed.
+    /// A start or length of SUBSTRING that is a bound parameter (a bigint), a BIGINT column, or
+    /// an expression over them: PostgreSQL has SUBSTRING(text, integer) only, so these are cast
+    /// to INTEGER there.
     /// </summary>
-    protected void AssertIndexOfOffsetInline() => AssertSelectsIn(new[] { false }, "name.indexOf(\"o\", 2) == 3", 3);
+    protected void AssertSubstringIntArgs()
+    {
+        AssertSelects("name.lastIndexOf(\"o\", 2) == 1", 5);
+        AssertSelects("name.substring(1, size(name)) == \"ob\"", 5);
+        AssertSelects("name.charAt(age - 44) == \"o\"", 5);
+        AssertSelects("name.indexOf(\"o\", age - 43) == 3", 3);
+    }
 
     protected void AssertLastIndexOf() => AssertSelects("name.lastIndexOf(\"o\") == 1", 5);
 
@@ -220,9 +229,11 @@ public sealed class PostgresOperatorFormsTest : OperatorFormsTestBase, IClassFix
     [Fact] public void Split() => AssertSplitSelects();
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
-    [Fact] public void IndexOfOffset() => AssertIndexOfOffsetInline();
+    [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
     [Fact] public void LastIndexOf() => AssertLastIndexOf();
+    /// <summary>CAST(x AS INTEGER) for a start or length that is not an integer literal.</summary>
+    [Fact] public void SubstringIntArgs() => AssertSubstringIntArgs();
 }
 
 public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixture<MySqlFixture>

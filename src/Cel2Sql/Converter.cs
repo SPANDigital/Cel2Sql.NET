@@ -1787,7 +1787,7 @@ internal sealed class Converter
         }
         else
         {
-            Visit(index);
+            _dialect.WriteSubstringIntArg(_str, () => Visit(index));
             _str.Append(" + 1");
         }
         _str.Append(", 1)");
@@ -1822,7 +1822,7 @@ internal sealed class Converter
                 _str.Append("SUBSTRING(");
                 Visit(target);
                 _str.Append(", ");
-                Visit(offset);
+                _dialect.WriteSubstringIntArg(_str, () => Visit(offset));
                 _str.Append(" + 1)");
             }
             _str.Append("CASE WHEN ");
@@ -1870,7 +1870,7 @@ internal sealed class Converter
                         _str.Append("SUBSTRING(");
                         Visit(target);
                         _str.Append(", 1, ");
-                        Visit(offset);
+                        _dialect.WriteSubstringIntArg(_str, () => Visit(offset));
                         _str.Append(')');
                     }));
             _str.Append("CASE WHEN ");
@@ -1906,7 +1906,7 @@ internal sealed class Converter
         }
         else
         {
-            Visit(start);
+            _dialect.WriteSubstringIntArg(_str, () => Visit(start));
             _str.Append(" + 1");
         }
 
@@ -1922,9 +1922,9 @@ internal sealed class Converter
             }
             else
             {
-                Visit(end);
+                _dialect.WriteSubstringIntArg(_str, () => Visit(end));
                 _str.Append(" - ");
-                Visit(start);
+                _dialect.WriteSubstringIntArg(_str, () => Visit(start));
             }
         }
 

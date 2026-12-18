@@ -264,6 +264,15 @@ public interface IDialect
     /// </summary>
     void WriteReverse(StringBuilder w, SqlWriter writeExpr);
 
+    /// <summary>
+    /// Writes a CEL int that becomes a start or a length of <c>SUBSTRING</c> (the operands of
+    /// <c>charAt()</c>, <c>substring()</c> and the offsets of <c>indexOf()</c> and
+    /// <c>lastIndexOf()</c>). PostgreSQL's <c>SUBSTRING</c> takes <c>integer</c> and has no
+    /// <c>bigint</c> overload, so it casts anything but an integer literal: a bound
+    /// <c>long</c> parameter or a <c>BIGINT</c> column.
+    /// </summary>
+    void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr);
+
     /// <summary>Writes a string split expression.</summary>
     void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
 
