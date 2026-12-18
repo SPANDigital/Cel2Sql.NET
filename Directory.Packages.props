@@ -8,7 +8,7 @@
   <ItemGroup>
     <!-- CEL parser/checker (port of cel-java). Pinned: the adapter depends on its AST shape. -->
     <PackageVersion Include="Cel.NET" Version="1.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.300" />
   </ItemGroup>
 
@@ -18,6 +18,10 @@
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
     <PackageVersion Include="AwesomeAssertions" Version="9.4.0" />
+    <!-- Conformance suite runner (test/Cel2Sql.Tests/Conformance): reads the suite's YAML, and
+         reports expected failures and skips as skipped tests, which xUnit 2 cannot do alone. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
+    <PackageVersion Include="Xunit.SkippableFact" Version="1.5.85" />
   </ItemGroup>
 
   <ItemGroup>

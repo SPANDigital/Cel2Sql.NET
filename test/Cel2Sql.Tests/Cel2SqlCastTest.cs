@@ -4,8 +4,9 @@ using Xunit;
 namespace Cel2Sql.Tests;
 
 /// <summary>
-/// Type cast tests covering int(), string(), double() casts and int(timestamp)
-/// epoch extraction across all 5 SQL dialects. Mirrors Cel2SqlCastTest.java.
+/// Type cast tests covering int(), string() and double() casts across all 5 SQL dialects.
+/// Mirrors Cel2SqlCastTest.java. int(timestamp) epoch extraction is asserted by the
+/// conformance suite (casts/cast_int_epoch).
 /// </summary>
 public class Cel2SqlCastTest
 {
@@ -45,13 +46,6 @@ public class Cel2SqlCastTest
         yield return Case("cast_string_from_var", "string(age)", TestDialects.Sqlite, "CAST(age AS TEXT)");
         yield return Case("cast_string_from_var", "string(age)", TestDialects.DuckDb, "CAST(age AS VARCHAR)");
         yield return Case("cast_string_from_var", "string(age)", TestDialects.BigQuery, "CAST(age AS STRING)");
-
-        // cast_int_epoch: special epoch extraction per dialect
-        yield return Case("cast_int_epoch", "int(created_at)", TestDialects.PostgreSql, "EXTRACT(EPOCH FROM created_at)::bigint");
-        yield return Case("cast_int_epoch", "int(created_at)", TestDialects.MySql, "UNIX_TIMESTAMP(created_at)");
-        yield return Case("cast_int_epoch", "int(created_at)", TestDialects.Sqlite, "CAST(strftime('%s', created_at) AS INTEGER)");
-        yield return Case("cast_int_epoch", "int(created_at)", TestDialects.DuckDb, "EXTRACT(EPOCH FROM created_at)::BIGINT");
-        yield return Case("cast_int_epoch", "int(created_at)", TestDialects.BigQuery, "UNIX_SECONDS(created_at)");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>

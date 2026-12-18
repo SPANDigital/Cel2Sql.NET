@@ -43,6 +43,8 @@ public sealed class CelTypeRef
                 return new CelTypeRef(CelTypeKind.Null, null);
             case ProtoType.TypeKindOneofCase.Dyn:
                 return new CelTypeRef(CelTypeKind.Dyn, null);
+            case ProtoType.TypeKindOneofCase.MessageType:
+                return new CelTypeRef(CelTypeKind.Struct, null);
             default:
                 return new CelTypeRef(CelTypeKind.Unknown, null);
         }

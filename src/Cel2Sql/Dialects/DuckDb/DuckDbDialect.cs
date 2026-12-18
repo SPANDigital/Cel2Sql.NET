@@ -27,6 +27,29 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append('\'');
     }
 
+    /// <summary>
+    /// <c>'\xHH\xHH...'::BLOB</c>, every byte escaped. A string cast to BLOB reads
+    /// <c>\xHH</c> as one byte and any other character as itself, so the hex digits must not
+    /// be run together as in <see cref="WriteBytesLiteral"/>.
+    /// </summary>
+    public override void WriteTypedBytesLiteral(StringBuilder w, byte[] value)
+    {
+        w.Append('\'');
+        foreach (byte b in value)
+        {
+            w.Append("\\x").Append(b.ToString("X2", CultureInfo.InvariantCulture));
+        }
+        w.Append("'::BLOB");
+    }
+
+    /// <summary>DuckDB has no <c>LENGTH</c> for a BLOB; <c>octet_length</c> counts its bytes.</summary>
+    public override void WriteBytesLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("octet_length(");
+        writeExpr();
+        w.Append(')');
+    }
+
     public override void WriteParamPlaceholder(StringBuilder w, int paramIndex)
     {
         w.Append('$').Append(paramIndex);
@@ -34,19 +57,32 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     // --- Operators ---
 
+    /// <summary>
+    /// <c>regexp_matches(target, pattern)</c>, which finds the pattern anywhere in the string, as
+    /// CEL's <c>matches()</c> does, on every DuckDB version. The <c>~</c> operator matches the
+    /// whole string before DuckDB 2.0 and any part of it from 2.0, and <c>~*</c> does not exist
+    /// before 2.0. A case-insensitive pattern passes the <c>'i'</c> option.
+    /// </summary>
     public override void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
     {
+        w.Append("regexp_matches(");
         writeTarget();
+        w.Append(", ");
+        WriteStringLiteral(w, pattern);
         if (caseInsensitive)
         {
-            w.Append(" ~* ");
+            w.Append(", 'i'");
         }
-        else
-        {
-            w.Append(" ~ ");
-        }
-        string escaped = pattern.Replace("'", "''");
-        w.Append('\'').Append(escaped).Append('\'');
+        w.Append(')');
+    }
+
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        w.Append("regexp_matches(");
+        writeTarget();
+        w.Append(", ");
+        writePattern();
+        w.Append(')');
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -64,9 +100,11 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append("::DOUBLE");
+        w.Append('(');
+        writeValue();
+        w.Append(")::DOUBLE");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -200,46 +238,78 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append("')");
     }
 
+    /// <summary>
+    /// <c>EXISTS (SELECT 1 FROM json_each(arr) WHERE json_extract_string(value, '$') = elem)</c>.
+    /// The <c>value</c> column of <c>json_each</c> is JSON, and comparing it with a string
+    /// parses the string as JSON, which fails ("Malformed JSON"); <c>json_extract_string</c>
+    /// gives the element as text.
+    /// </summary>
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)
+    {
+        WriteJsonEachMembership(w, writeElem, writeArray);
+    }
+
+    /// <summary>As <see cref="WriteJsonArrayMembership"/>.</summary>
+    public override void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
+    {
+        WriteJsonEachMembership(w, writeElem, writeArray);
+    }
+
+    private static void WriteJsonEachMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
     {
         w.Append("EXISTS (SELECT 1 FROM json_each(");
         writeArray();
-        w.Append(") WHERE value = ");
+        w.Append(") WHERE json_extract_string(value, '$') = ");
         writeElem();
         w.Append(')');
     }
 
-    public override void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
-    {
-        w.Append("EXISTS (SELECT 1 FROM json_each(");
-        writeArray();
-        w.Append(") WHERE value = ");
-        writeElem();
-        w.Append(')');
-    }
+    /// <summary>
+    /// True: before DuckDB 2.0, <c>-&gt;</c> and <c>-&gt;&gt;</c> bind more loosely than whatever
+    /// stands to their left, and 2.0 misreads a chain of them followed by a comparison. See
+    /// <see cref="IDialect.JsonAccessNeedsParentheses"/>.
+    /// </summary>
+    public override bool JsonAccessNeedsParentheses => true;
 
     // --- Timestamps ---
 
+    /// <summary>
+    /// <c>INTERVAL 30 MINUTE</c>. DuckDB's parser rejects a signed number there
+    /// (<c>INTERVAL -30 MINUTE</c> is a syntax error on every version), so a negative value is
+    /// written in parentheses: <c>INTERVAL (-30) MINUTE</c>.
+    /// </summary>
+    public override void WriteDuration(StringBuilder w, long value, string unit)
+    {
+        w.Append("INTERVAL ");
+        if (value < 0)
+        {
+            w.Append('(').Append(value.ToString(CultureInfo.InvariantCulture)).Append(')');
+        }
+        else
+        {
+            w.Append(value.ToString(CultureInfo.InvariantCulture));
+        }
+        w.Append(' ').Append(unit);
+    }
+
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        if (part == "MILLISECOND")
         {
-            w.Append('(');
+            // MILLISECONDS counts the seconds too (7123); CEL's getMilliseconds() is the 123
+            // within the second.
+            w.Append("EXTRACT(MILLISECONDS FROM ");
+            WriteAtTimeZone(w, writeExpr, writeTz);
+            w.Append(") % 1000");
+            return;
         }
+        // DOW is 0 for Sunday, as in CEL. SECOND is a whole number on DuckDB.
         w.Append("EXTRACT(").Append(part).Append(" FROM ");
-        writeExpr();
-        if (writeTz != null)
-        {
-            w.Append(" AT TIME ZONE ");
-            writeTz();
-        }
+        WriteAtTimeZone(w, writeExpr, writeTz);
         w.Append(')');
-        if (isDow)
-        {
-            w.Append(" + 6) % 7");
-        }
     }
+
+    public override bool ExtractHasTopLevelOperator(string part) => part == "MILLISECOND";
 
     // --- String Functions ---
 
@@ -312,6 +382,20 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     {
         WriteUnnest(w, writeSource);
         w.Append(" AS _t(").Append(iterVar).Append(')');
+    }
+
+    /// <summary>
+    /// <c>UNNEST(CAST(x AS VARCHAR[])) AS _t(v)</c>: the cast gives each element of the JSON
+    /// array as text without its quotes on 1.4.5 to 2.0.0. <c>json_each(x) AS v</c> would name
+    /// the row, a struct, and <c>UNNEST</c> of JSON fails. Elements that are JSON values
+    /// (objects whose fields the comprehension reads) are cast to <c>JSON[]</c> instead.
+    /// </summary>
+    public override void WriteJsonArrayComprehensionSource(
+        StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+    {
+        w.Append("UNNEST(CAST(");
+        writeJson();
+        w.Append(asText ? " AS VARCHAR[])) AS _t(" : " AS JSON[])) AS _t(").Append(iterVar).Append(')');
     }
 
     public override void WriteArraySubqueryOpen(StringBuilder w)

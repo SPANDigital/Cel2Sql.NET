@@ -20,6 +20,25 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     // --- Literals ---
 
+    /// <summary>Writes a MySQL string literal, escaping backslashes and quotes.</summary>
+    public override void WriteStringLiteral(StringBuilder w, string value)
+    {
+        w.Append('\'').Append(EscapeStringLiteral(value)).Append('\'');
+    }
+
+    /// <summary>
+    /// Escapes a value for use inside a single-quoted MySQL string literal.
+    /// MySQL treats a backslash inside a quoted string as an escape character unless the
+    /// <c>NO_BACKSLASH_ESCAPES</c> SQL mode is enabled, which it is not by default. A value
+    /// ending in a backslash would otherwise swallow the quote that follows it and let the
+    /// rest of the value run on as SQL, so backslashes are doubled before the quote itself
+    /// is escaped.
+    /// </summary>
+    internal static string EscapeStringLiteral(string value)
+    {
+        return value.Replace("\\", "\\\\").Replace("'", "''");
+    }
+
     public override void WriteBytesLiteral(StringBuilder w, byte[] value)
     {
         w.Append("X'");
@@ -43,12 +62,32 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>x REGEXP 'p'</c>, or <c>REGEXP_LIKE(x, 'p', 'i')</c> for a pattern that began with
+    /// <c>(?i)</c>. <c>REGEXP</c> follows the column's collation, so without the <c>'i'</c>
+    /// match type a case-sensitive column would match case-sensitively.
+    /// </summary>
     public override void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
+    {
+        if (caseInsensitive)
+        {
+            w.Append("REGEXP_LIKE(");
+            writeTarget();
+            w.Append(", ");
+            WriteStringLiteral(w, pattern);
+            w.Append(", 'i')");
+            return;
+        }
+        writeTarget();
+        w.Append(" REGEXP ");
+        WriteStringLiteral(w, pattern);
+    }
+
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
     {
         writeTarget();
         w.Append(" REGEXP ");
-        string escaped = pattern.Replace("'", "''");
-        w.Append('\'').Append(escaped).Append('\'');
+        writePattern();
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -65,11 +104,36 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>JSON_MERGE_PRESERVE(a, b)</c>: MySQL lists are JSON arrays, and <c>||</c> is a
+    /// logical OR there, not concatenation.
+    /// </summary>
+    public override void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        w.Append("JSON_MERGE_PRESERVE(");
+        writeLhs();
+        w.Append(", ");
+        writeRhs();
+        w.Append(')');
+    }
+
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append(" + 0");
+        w.Append('(');
+        writeValue();
+        w.Append(") + 0");
+    }
+
+    /// <summary><c>CONCAT(p, '%')</c>: <c>||</c> is a logical OR on MySQL.</summary>
+    public override void WriteLikePatternConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        w.Append("CONCAT(");
+        writeLhs();
+        w.Append(", ");
+        writeRhs();
+        w.Append(')');
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -180,9 +244,29 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {
+        // A TEXT column is NULL for an element that is an object; a JSON column keeps it.
         w.Append("JSON_TABLE(");
         writeExpr();
-        w.Append(", '$[*]' COLUMNS(value TEXT PATH '$'))");
+        w.Append(asText ? ", '$[*]' COLUMNS(value TEXT PATH '$'))" : ", '$[*]' COLUMNS(value JSON PATH '$'))");
+    }
+
+    /// <summary>
+    /// MySQL allows <c>-&gt;</c> and <c>-&gt;&gt;</c> only directly after a column, so a nested
+    /// access is one path: <c>col-&gt;&gt;'$.a.b'</c>.
+    /// </summary>
+    public override void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        if (path.Count == 0)
+        {
+            throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
+        }
+        writeBase();
+        w.Append(isFinal ? "->>'$" : "->'$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append('\'');
     }
 
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
@@ -224,32 +308,75 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     // --- Timestamps ---
 
+    /// <summary>
+    /// MySQL has no boolean type: TRUE is the integer 1 and <c>CAST(TRUE AS CHAR)</c> is
+    /// <c>'1'</c>. CEL's <c>string(true)</c> is <c>"true"</c>, so the name is chosen with CASE.
+    /// </summary>
+    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr, bool canBeNull) =>
+        WriteBoolNameCase(w, writeExpr, canBeNull);
+
+    /// <summary>
+    /// <c>LENGTH()</c> counts bytes on MySQL; <c>CHAR_LENGTH()</c> counts characters, which is
+    /// what CEL's <c>size(string)</c> means.
+    /// </summary>
+    public override void WriteStringLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("CHAR_LENGTH(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// MySQL has no <c>AT TIME ZONE</c>. With a time zone argument the value is converted
+    /// with <c>CONVERT_TZ</c> from UTC, which is what a DATETIME column is taken to hold.
+    /// A zone name needs the server's time zone tables; without them CONVERT_TZ returns NULL.
+    /// </summary>
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        void WriteValue()
         {
-            w.Append("(DAYOFWEEK(");
-            writeExpr();
-            if (writeTz != null)
+            if (writeTz == null)
             {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
+                writeExpr();
+                return;
             }
-            w.Append(") + 5) % 7");
-        }
-        else
-        {
-            w.Append("EXTRACT(").Append(part).Append(" FROM ");
+            w.Append("CONVERT_TZ(");
             writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
+            w.Append(", '+00:00', ");
+            writeTz();
             w.Append(')');
         }
+
+        switch (part)
+        {
+            case "DOW":
+                // DAYOFWEEK is 1 for Sunday; CEL's getDayOfWeek() is 0 for Sunday.
+                w.Append("DAYOFWEEK(");
+                WriteValue();
+                w.Append(") - 1");
+                break;
+            case "DOY":
+                // MySQL's EXTRACT has no day-of-year unit.
+                w.Append("DAYOFYEAR(");
+                WriteValue();
+                w.Append(')');
+                break;
+            case "MILLISECOND":
+                // MySQL's EXTRACT has no millisecond unit; MICROSECOND is the fraction of
+                // the second in microseconds.
+                w.Append("EXTRACT(MICROSECOND FROM ");
+                WriteValue();
+                w.Append(") DIV 1000");
+                break;
+            default:
+                w.Append("EXTRACT(").Append(part).Append(" FROM ");
+                WriteValue();
+                w.Append(')');
+                break;
+        }
     }
+
+    public override bool ExtractHasTopLevelOperator(string part) => part is "DOW" or "MILLISECOND";
 
     // --- String Functions ---
 
@@ -262,16 +389,19 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(") > 0");
     }
 
+    /// <summary>
+    /// Unsupported: MySQL has no function that splits a string into an array, and building
+    /// JSON text by replacing the delimiter breaks when the delimiter occurs inside an escape
+    /// that <c>JSON_QUOTE</c> writes.
+    /// </summary>
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
     {
-        w.Append("JSON_ARRAY(");
-        writeStr();
-        w.Append(')');
+        throw ConversionException.Of("Unsupported operation", "string split is not supported in MySQL");
     }
 
     public override void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit)
     {
-        WriteSplit(w, writeStr, writeDelim);
+        throw ConversionException.Of("Unsupported operation", "string split is not supported in MySQL");
     }
 
     public override void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim)
@@ -301,14 +431,28 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
-    /// JSON_TABLE is table-valued, so the value column is renamed to iterVar
-    /// through a derived table (JSON_TABLE itself requires an alias).
+    /// <c>JSON_TABLE(...) AS x</c> names a row whose column <c>value</c> is the element, so
+    /// the element is <c>x.value</c>.
     /// </summary>
-    public override void WriteComprehensionSource(StringBuilder w, SqlWriter writeSource, string iterVar)
+    public override void WriteComprehensionElement(StringBuilder w, string iterVar)
     {
-        w.Append("(SELECT value AS ").Append(iterVar).Append(" FROM ");
-        WriteUnnest(w, writeSource);
-        w.Append(" AS jt) AS _t");
+        w.Append(iterVar).Append(".value");
+    }
+
+    /// <summary>
+    /// A subquery in the argument of JSON_TABLE does not see the row's columns, so a
+    /// comprehension over map() or filter() reads their result as a derived table.
+    /// </summary>
+    public override bool ComprehensionOverListComprehensionNeedsDerivedTable => true;
+
+    /// <summary>
+    /// <c>JSON_TABLE(doc-&gt;&gt;'$.k', ...) AS v</c>: JSON_TABLE takes the array as JSON text.
+    /// </summary>
+    public override void WriteJsonArrayComprehensionSource(
+        StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+    {
+        WriteJsonArrayElements(w, isJsonb, asText, writeText);
+        w.Append(" AS ").Append(iterVar);
     }
 
     /// <summary>
@@ -417,7 +561,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     private static string EscapeJsonFieldName(string fieldName)
     {
-        return fieldName.Replace("'", "''");
+        return EscapeStringLiteral(fieldName);
     }
 
     private static string SanitizeIndexName(string column)

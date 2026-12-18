@@ -20,10 +20,25 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     // --- Literals ---
 
+    /// <summary>Writes a BigQuery string literal, escaping backslashes, quotes and newlines.</summary>
     public override void WriteStringLiteral(StringBuilder w, string value)
     {
-        string escaped = value.Replace("'", "\\'");
-        w.Append('\'').Append(escaped).Append('\'');
+        w.Append('\'').Append(EscapeStringLiteral(value)).Append('\'');
+    }
+
+    /// <summary>
+    /// Escapes a value for use inside a single-quoted BigQuery string literal.
+    /// BigQuery treats a backslash inside a quoted string as an escape character, and
+    /// rejects a quoted string that contains a raw newline. Backslashes are doubled before
+    /// the quote itself is escaped, so a value ending in a backslash cannot swallow the
+    /// closing quote and let the rest of the value run on as SQL.
+    /// </summary>
+    internal static string EscapeStringLiteral(string value)
+    {
+        return value.Replace("\\", "\\\\")
+            .Replace("'", "\\'")
+            .Replace("\n", "\\n")
+            .Replace("\r", "\\r");
     }
 
     public override void WriteBytesLiteral(StringBuilder w, byte[] value)
@@ -43,14 +58,39 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     // --- Operators ---
 
+    /// <summary>
+    /// GoogleSQL has no <c>%</c> operator (its arithmetic operators are <c>+ - * /</c> and unary
+    /// <c>+ -</c>); the remainder is the function <c>MOD(X, Y)</c>.
+    /// </summary>
+    public override void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        w.Append("MOD(");
+        writeLhs();
+        w.Append(", ");
+        writeRhs();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>REGEXP_CONTAINS(x, 'p')</c>. REGEXP_CONTAINS uses RE2, which reads a leading
+    /// <c>(?i)</c> itself, so a case-insensitive pattern keeps the flag.
+    /// </summary>
     public override void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
     {
         w.Append("REGEXP_CONTAINS(");
         writeTarget();
-        w.Append(", '");
-        string escaped = pattern.Replace("'", "\\'");
-        w.Append(escaped);
-        w.Append("')");
+        w.Append(", ");
+        WriteStringLiteral(w, caseInsensitive ? "(?i)" + pattern : pattern);
+        w.Append(')');
+    }
+
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        w.Append("REGEXP_CONTAINS(");
+        writeTarget();
+        w.Append(", ");
+        writePattern();
+        w.Append(')');
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -68,9 +108,12 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    /// <summary>GoogleSQL has no <c>::</c> cast.</summary>
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append("::FLOAT64");
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS FLOAT64)");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -182,16 +225,18 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {
-        w.Append("UNNEST(JSON_QUERY_ARRAY(");
+        // JSON_VALUE_ARRAY gives the strings; JSON_QUERY_ARRAY gives JSON text with quotes.
+        w.Append(asText ? "UNNEST(JSON_VALUE_ARRAY(" : "UNNEST(JSON_QUERY_ARRAY(");
         writeExpr();
         w.Append("))");
     }
 
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
     {
-        w.Append("COALESCE(ARRAY_LENGTH(JSON_QUERY_ARRAY(");
+        // No COALESCE: a missing key is NULL, as CEL fails on it.
+        w.Append("ARRAY_LENGTH(JSON_QUERY_ARRAY(");
         writeExpr();
-        w.Append(")), 0)");
+        w.Append("))");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
@@ -226,28 +271,25 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        switch (part)
         {
-            w.Append("(EXTRACT(DAYOFWEEK FROM ");
-            writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
-            w.Append(") - 1)");
-        }
-        else
-        {
-            w.Append("EXTRACT(").Append(part).Append(" FROM ");
-            writeExpr();
-            if (writeTz != null)
-            {
-                w.Append(" AT TIME ZONE ");
-                writeTz();
-            }
-            w.Append(')');
+            case "DOW":
+                // DAYOFWEEK is 1 for Sunday; CEL's getDayOfWeek() is 0 for Sunday.
+                w.Append("(EXTRACT(DAYOFWEEK FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(") - 1)");
+                break;
+            case "DOY":
+                // BigQuery names the field DAYOFYEAR; it has no DOY.
+                w.Append("EXTRACT(DAYOFYEAR FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(')');
+                break;
+            default:
+                w.Append("EXTRACT(").Append(part).Append(" FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(')');
+                break;
         }
     }
 
@@ -268,6 +310,16 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     }
 
     // --- String Functions ---
+
+    /// <summary>GoogleSQL has no <c>POSITION(... IN ...)</c>.</summary>
+    public override void WriteStringPosition(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack)
+    {
+        w.Append("STRPOS(");
+        writeHaystack();
+        w.Append(", ");
+        writeNeedle();
+        w.Append(')');
+    }
 
     public override void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle)
     {
@@ -417,7 +469,7 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     private static string EscapeJsonFieldName(string fieldName)
     {
-        return fieldName.Replace("'", "\\'");
+        return EscapeStringLiteral(fieldName);
     }
 
     private static string SanitizeIndexName(string column)

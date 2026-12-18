@@ -1,8 +1,10 @@
 using System.Linq;
 using Cel;
 using Cel.Checker;
+using Cel.Common.Types.Pb;
 using Cel2Sql.Errors;
 using Google.Api.Expr.V1Alpha1;
+using ProtoType = Google.Api.Expr.V1Alpha1.Type;
 
 namespace Cel2Sql.Cel;
 
@@ -41,6 +43,7 @@ public sealed class CelEnvironment
 public sealed class CelEnvironmentBuilder
 {
     private readonly List<Decl> _decls = new();
+    private readonly Dictionary<string, IReadOnlyDictionary<string, ProtoType>> _objectTypes = new(StringComparer.Ordinal);
 
     /// <summary>Declares a variable with the given name and type.</summary>
     public CelEnvironmentBuilder AddVariable(string name, CelVarType type)
@@ -62,7 +65,169 @@ public sealed class CelEnvironmentBuilder
         return this;
     }
 
-    /// <summary>Builds the environment. The standard library and macros are included by default.</summary>
-    public CelEnvironment Build() =>
-        new(Env.NewEnv(new[] { EnvOptions.Declarations(_decls.ToArray()) }));
+    /// <summary>
+    /// Declares a global (free-standing) function overload: <c>name(args...)</c>. Use it for
+    /// a call the CEL standard library does not declare but the converter translates, such as
+    /// the casts <c>int(bool)</c> and <c>bool(int)</c>, or the function form
+    /// <c>matches(string, string)</c>. An overload added to a standard function name is
+    /// added beside the standard ones. The function needs no implementation: the expression
+    /// is only type-checked and converted to SQL, never evaluated.
+    /// </summary>
+    /// <param name="name">The function name, e.g. <c>int</c>.</param>
+    /// <param name="overloadId">A unique id for the overload, e.g. <c>bool_to_int</c>.</param>
+    /// <param name="resultType">The result type.</param>
+    /// <param name="argTypes">The argument types, in order.</param>
+    public CelEnvironmentBuilder AddFunction(
+        string name, string overloadId, CelVarType resultType, params CelVarType[] argTypes)
+    {
+        var protoArgs = argTypes.Select(a => a.Proto).ToList();
+        var overload = Decls.NewOverload(overloadId, protoArgs, resultType.Proto);
+        _decls.Add(Decls.NewFunction(name, new[] { overload }));
+        return this;
+    }
+
+    /// <summary>
+    /// Declares an object type: a row of the table <paramref name="name"/>, with one field per
+    /// column. A variable of this type is declared with
+    /// <c>AddVariable(variable, CelVarType.Object(name))</c>, and then
+    /// <c>variable.column</c> has the column's type, and a name that is not a column is
+    /// rejected when the expression is compiled. The converter writes <c>variable.column</c>
+    /// as the qualified column <c>variable.column</c>.
+    /// <para>
+    /// The CEL type says what a column holds, not how it is stored. A column held as JSON,
+    /// usually declared <see cref="CelVarType.Dyn"/> (or a <see cref="CelVarType.List"/> of
+    /// one), must also be described to the converter with
+    /// <see cref="ConvertOptions.WithSchemas"/>, under the variable's name, so that access into
+    /// it becomes the dialect's JSON operators: <c>product.metadata.brand</c> is
+    /// <c>product.metadata-&gt;&gt;'brand'</c> on PostgreSQL.
+    /// </para>
+    /// <para>
+    /// This mirrors a dev.cel <c>StructType</c> given to the compiler through a
+    /// <c>CelTypeProvider</c>, as in the Java port. The type exists only for type-checking: an
+    /// expression that builds a value of it is checked but never evaluated.
+    /// </para>
+    /// </summary>
+    /// <param name="name">The type name, as passed to <see cref="CelVarType.Object"/>.</param>
+    /// <param name="fields">Each field (column) name and its CEL type. A field may itself be
+    /// of an object type declared on this builder.</param>
+    /// <exception cref="ArgumentException">The name is blank or already declared, or a field
+    /// name is blank or repeated.</exception>
+    public CelEnvironmentBuilder AddObjectType(string name, IEnumerable<KeyValuePair<string, CelVarType>> fields)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(fields);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("An object type needs a name.", nameof(name));
+        }
+        if (_objectTypes.ContainsKey(name))
+        {
+            throw new ArgumentException($"Object type \"{name}\" is already declared.", nameof(name));
+        }
+        var declared = new Dictionary<string, ProtoType>(StringComparer.Ordinal);
+        foreach ((string field, CelVarType type) in fields)
+        {
+            if (string.IsNullOrWhiteSpace(field))
+            {
+                throw new ArgumentException($"Object type \"{name}\" has a field without a name.", nameof(fields));
+            }
+            ArgumentNullException.ThrowIfNull(type, nameof(fields));
+            if (!declared.TryAdd(field, type.Proto))
+            {
+                throw new ArgumentException($"Object type \"{name}\" declares field \"{field}\" twice.", nameof(fields));
+            }
+        }
+        _objectTypes.Add(name, declared);
+        return this;
+    }
+
+    /// <summary>
+    /// Declares an object type from (field, type) pairs; see
+    /// <see cref="AddObjectType(string, IEnumerable{KeyValuePair{string, CelVarType}})"/>.
+    /// </summary>
+    public CelEnvironmentBuilder AddObjectType(string name, params (string Field, CelVarType Type)[] fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        return AddObjectType(name, fields.Select(f => new KeyValuePair<string, CelVarType>(f.Field, f.Type)));
+    }
+
+    /// <summary>
+    /// Builds the environment. The standard library and macros are included by default.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">A variable, field or function uses an
+    /// object type that is not declared with <c>AddObjectType</c>.</exception>
+    public CelEnvironment Build()
+    {
+        if (_objectTypes.Count == 0)
+        {
+            RequireDeclared(null);
+            return new(Env.NewEnv(new[] { EnvOptions.Declarations(_decls.ToArray()) }));
+        }
+        var provider = new ObjectTypeProvider(ProtoTypeRegistry.NewRegistry(), _objectTypes);
+        RequireDeclared(provider);
+        return new(Env.NewEnv(new[]
+        {
+            EnvOptions.CustomTypeProvider(provider),
+            EnvOptions.Declarations(_decls.ToArray()),
+        }));
+    }
+
+    /// <summary>
+    /// Fails when a declaration names an object type the environment cannot resolve, which
+    /// the type checker would otherwise report only as an error on every expression using it.
+    /// </summary>
+    private void RequireDeclared(ObjectTypeProvider? provider)
+    {
+        // Without declared object types, a message type can only be a protobuf type the default
+        // registry knows (google.protobuf.Struct and the like); that registry is made only if
+        // one is named.
+        global::Cel.Common.Types.Ref.ITypeProvider? registry = provider;
+        void Check(ProtoType? t, string where)
+        {
+            if (t == null) return;
+            switch (t.TypeKindCase)
+            {
+                case ProtoType.TypeKindOneofCase.MessageType:
+                    registry ??= ProtoTypeRegistry.NewRegistry();
+                    if (registry.FindType(t.MessageType) == null)
+                    {
+                        throw new InvalidOperationException(
+                            $"{where} uses object type \"{t.MessageType}\", which is not declared with AddObjectType.");
+                    }
+                    break;
+                case ProtoType.TypeKindOneofCase.ListType:
+                    Check(t.ListType.ElemType, where);
+                    break;
+                case ProtoType.TypeKindOneofCase.MapType:
+                    Check(t.MapType.KeyType, where);
+                    Check(t.MapType.ValueType, where);
+                    break;
+            }
+        }
+        foreach (Decl d in _decls)
+        {
+            if (d.Ident != null)
+            {
+                Check(d.Ident.Type, $"Variable \"{d.Name}\"");
+            }
+            else if (d.Function != null)
+            {
+                foreach (var o in d.Function.Overloads)
+                {
+                    foreach (ProtoType p in o.Params)
+                    {
+                        Check(p, $"Function \"{d.Name}\"");
+                    }
+                    Check(o.ResultType, $"Function \"{d.Name}\"");
+                }
+            }
+        }
+        foreach ((string type, IReadOnlyDictionary<string, ProtoType> fields) in _objectTypes)
+        {
+            foreach ((string field, ProtoType t) in fields)
+            {
+                Check(t, $"Field \"{field}\" of object type \"{type}\"");
+            }
+        }
+    }
 }
