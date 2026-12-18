@@ -7,7 +7,7 @@
 
   <ItemGroup>
     <!-- CEL parser/checker (port of cel-java). Pinned: the adapter depends on its AST shape. -->
-    <PackageVersion Include="Cel.NET" Version="1.0.0" />
+    <PackageVersion Include="Cel.NET" Version="2.2.0" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.300" />
   </ItemGroup>
@@ -32,11 +32,6 @@
     <PackageVersion Include="MySqlConnector" Version="2.6.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.11" />
     <PackageVersion Include="DuckDB.NET.Data.Full" Version="1.5.5" />
-  </ItemGroup>
-
-  <!-- Pin the transitive System.Drawing.Common to a patched version (Cel.NET pulls 4.7.0 which has GHSA-rxg9-xrhp-64gj). -->
-  <ItemGroup>
-    <PackageVersion Include="System.Drawing.Common" Version="8.0.10" />
   </ItemGroup>
 
 </Project>
