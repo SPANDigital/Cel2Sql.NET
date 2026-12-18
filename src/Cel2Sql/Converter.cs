@@ -583,7 +583,7 @@ internal sealed class Converter
                 }
                 else
                 {
-                    _str.Append(c.DoubleValue.ToString(CultureInfo.InvariantCulture));
+                    _str.Append(FormatDoubleLiteral(c.DoubleValue));
                 }
                 break;
             }
@@ -643,6 +643,29 @@ internal sealed class Converter
     }
 
     /// <summary>Writes a parameter placeholder and records the value.</summary>
+    /// <summary>
+    /// Writes a double as an SQL literal (conformance SPEC.md, "Double literals"): the shortest
+    /// text that reads back as the same double, with a decimal point or an exponent, so that
+    /// every engine reads a fraction. A whole number keeps its point (<c>2.0</c>, <c>-1.0</c>,
+    /// <c>10000000000.0</c>): written as <c>2</c> it is an integer, and <c>7 / 4</c> is integer
+    /// division on PostgreSQL and SQLite and <c>100000 * 100000</c> overflows INT32 on
+    /// PostgreSQL and DuckDB. From 1e17 up and below 1e-4 .NET writes an exponent
+    /// (<c>1E+17</c>, <c>1E-05</c>), which needs no point.
+    /// </summary>
+    internal static string FormatDoubleLiteral(double value)
+    {
+        // "R" is the shortest round-trippable form on .NET Core 3.0 and later.
+        string s = value.ToString("R", CultureInfo.InvariantCulture);
+        foreach (char ch in s)
+        {
+            if (ch != '-' && !char.IsAsciiDigit(ch))
+            {
+                return s;
+            }
+        }
+        return s + ".0";
+    }
+
     private void WriteParam(object? value)
     {
         _paramCount++;
