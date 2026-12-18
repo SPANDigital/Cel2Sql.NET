@@ -58,6 +58,13 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         WriteStringLiteral(w, pattern);
     }
 
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        writeTarget();
+        w.Append(" ~ ");
+        writePattern();
+    }
+
     public override void WriteLikeEscape(StringBuilder w)
     {
         w.Append(" ESCAPE E'\\\\'");

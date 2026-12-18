@@ -62,11 +62,32 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>x REGEXP 'p'</c>, or <c>REGEXP_LIKE(x, 'p', 'i')</c> for a pattern that began with
+    /// <c>(?i)</c>. <c>REGEXP</c> follows the column's collation, so without the <c>'i'</c>
+    /// match type a case-sensitive column would match case-sensitively.
+    /// </summary>
     public override void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
     {
+        if (caseInsensitive)
+        {
+            w.Append("REGEXP_LIKE(");
+            writeTarget();
+            w.Append(", ");
+            WriteStringLiteral(w, pattern);
+            w.Append(", 'i')");
+            return;
+        }
         writeTarget();
         w.Append(" REGEXP ");
         WriteStringLiteral(w, pattern);
+    }
+
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        writeTarget();
+        w.Append(" REGEXP ");
+        writePattern();
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -80,6 +101,19 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         writeElem();
         w.Append("), ");
         writeArray();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>JSON_MERGE_PRESERVE(a, b)</c>: MySQL lists are JSON arrays, and <c>||</c> is a
+    /// logical OR there, not concatenation.
+    /// </summary>
+    public override void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        w.Append("JSON_MERGE_PRESERVE(");
+        writeLhs();
+        w.Append(", ");
+        writeRhs();
         w.Append(')');
     }
 
@@ -323,16 +357,19 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(") > 0");
     }
 
+    /// <summary>
+    /// Unsupported: MySQL has no function that splits a string into an array, and building
+    /// JSON text by replacing the delimiter breaks when the delimiter occurs inside an escape
+    /// that <c>JSON_QUOTE</c> writes.
+    /// </summary>
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
     {
-        w.Append("JSON_ARRAY(");
-        writeStr();
-        w.Append(')');
+        throw ConversionException.Of("Unsupported operation", "string split is not supported in MySQL");
     }
 
     public override void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit)
     {
-        WriteSplit(w, writeStr, writeDelim);
+        throw ConversionException.Of("Unsupported operation", "string split is not supported in MySQL");
     }
 
     public override void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim)

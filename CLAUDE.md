@@ -82,9 +82,11 @@ Key dialect differences to be aware of:
 | String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` |
 | Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) |
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
-| Regex | `~` / `~*` | `REGEXP` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
+| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept |
+| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | `a \|\| b` (joins the JSON text, not the lists: not usable) | `a \|\| b` | `a \|\| b` | `a \|\| b` |
+| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` |
 | Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` |
-| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
+| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it | `JSON_VALUE` | `get_json_object` |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` |
 | Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` |
@@ -99,7 +101,9 @@ Key dialect differences to be aware of:
 | Duration | `INTERVAL '1 HOUR'` | `INTERVAL 1 HOUR` | `'+1 hours'` modifier | `INTERVAL 1 HOUR`, negative `INTERVAL (-1) HOUR` | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` |
 | Index advisor | yes | yes | yes | yes | yes | n/a (storage-specific) |
 
-DuckDB writes `matches()` as `regexp_matches`, never `~`: before DuckDB 2.0 `~` matches the whole string (CEL's `matches()` searches) and `~*` does not exist. A constant list index that is negative or `long.MaxValue` is rejected with `ErrorMessages.InvalidArguments` on every dialect (`Converter.CheckConstantListIndex`), because CEL fails on it and SQL would not.
+DuckDB writes `matches()` as `regexp_matches`, never `~`: before DuckDB 2.0 `~` matches the whole string (CEL's `matches()` searches) and `~*` does not exist. A constant list index that is negative or `long.MaxValue` is rejected with `ErrorMessages.InvalidArguments` on every dialect (`Converter.CheckConstantListIndex`), because CEL fails on it and SQL would not. A `(?i)` pattern must never lose its flag: `IDialect.WriteRegexMatch` receives it as `caseInsensitive` (MySQL `REGEXP_LIKE(x, p, 'i')`, BigQuery puts `(?i)` back into the pattern). A non-literal pattern goes through `IDialect.WriteRegexMatchDynamic`, with the dialect's own operator or function. List concatenation goes through `IDialect.WriteListConcat` (MySQL `JSON_MERGE_PRESERVE`, because `||` is a logical OR there; SQLite still writes `||`, which concatenates JSON text and is wrong, and the suite asserts no SQLite form). MySQL and SQLite throw for `split()`.
+
+JSON access on DuckDB (`IDialect.JsonAccessNeedsParentheses`; conformance SPEC.md, "JSON access on DuckDB"): before 2.0, `->`/`->>` bind more loosely than whatever stands to their left, and 2.0 misreads a chain followed by a comparison. `Converter.WriteJsonAccess` wraps every JSON access the converter writes: a chain of two or more steps is always parenthesised; a single step that is an operand of a comparison is bare only as the left operand of a comparison that is the whole condition or a whole group `VisitMaybeNested` parenthesised (`_groupStartId`; `VisitOperand` records the comparison operand); anywhere else a single step is bare only where nothing of its expression precedes it in the output (after `(`, `,`, or at the start, as a function argument). DuckDB compares `json_each` elements through `json_extract_string(value, '$')`, because `value` is JSON.
 
 Every value written into SQL text (literals, LIKE patterns, regex patterns, format strings, JSON field names) must go through the dialect's `WriteStringLiteral` / `EscapeStringLiteral`. Never wrap a value in quotes by hand: a backslash is an escape character inside a quoted string on MySQL, BigQuery and Spark, so quote doubling alone lets `x\' OR 1=1 -- ` close the literal.
 

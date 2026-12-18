@@ -39,6 +39,35 @@ public class Cel2SqlArrayTest
     private static object[] Case(string name, string cel, string dialectName, string sql) =>
         new object[] { name, cel, dialectName, sql };
 
+    public static IEnumerable<object[]> ListConcatCases()
+    {
+        // MySQL lists are JSON arrays, and || is a logical OR there: lists are joined with
+        // JSON_MERGE_PRESERVE. The other dialects join arrays with ||.
+        yield return Case("concat_literals_in", "1 in [1] + [2, 3]", TestDialects.MySql,
+            "JSON_OVERLAPS(JSON_ARRAY(1), JSON_MERGE_PRESERVE(JSON_ARRAY(1), JSON_ARRAY(2, 3)))");
+        yield return Case("concat_literals_in", "1 in [1] + [2, 3]", TestDialects.PostgreSql, "1 = ANY(ARRAY[1] || ARRAY[2, 3])");
+        yield return Case("concat_literals_in", "1 in [1] + [2, 3]", TestDialects.DuckDb, "1 = ANY([1] || [2, 3])");
+        yield return Case("concat_literals_in", "1 in [1] + [2, 3]", TestDialects.BigQuery, "1 IN UNNEST([1] || [2, 3])");
+        yield return Case("concat_literals_in", "1 in [1] + [2, 3]", TestDialects.Spark, "array_contains(array(1) || array(2, 3), 1)");
+        yield return Case("concat_columns_in", "\"unique\" in tags + string_list", TestDialects.MySql,
+            "JSON_OVERLAPS(JSON_ARRAY('unique'), JSON_MERGE_PRESERVE(tags, string_list))");
+        yield return Case("concat_columns_in", "\"unique\" in tags + string_list", TestDialects.PostgreSql,
+            "'unique' = ANY(tags || string_list)");
+        yield return Case("concat_three", "\"unique\" in tags + string_list + tags", TestDialects.MySql,
+            "JSON_OVERLAPS(JSON_ARRAY('unique'), JSON_MERGE_PRESERVE(JSON_MERGE_PRESERVE(tags, string_list), tags))");
+        yield return Case("concat_size", "size(tags + string_list) == 2", TestDialects.MySql,
+            "COALESCE(JSON_LENGTH(JSON_MERGE_PRESERVE(tags, string_list)), 0) = 2");
+    }
+
+    [Theory]
+    [MemberData(nameof(ListConcatCases))]
+    public void ListConcat(string name, string celExpr, string dialectName, string expectedSql)
+    {
+        var ast = CelTestEnv.Compile(celExpr);
+        var sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)));
+        sql.Should().Be(expectedSql, "{0}: CEL '{1}' [{2}]", name, celExpr, dialectName);
+    }
+
     public static IEnumerable<object[]> OutOfRangeIndexCases()
     {
         string[] expressions =

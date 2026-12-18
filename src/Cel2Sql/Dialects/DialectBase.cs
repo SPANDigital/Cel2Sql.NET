@@ -14,6 +14,7 @@ public abstract class DialectBase : IDialect
     public abstract void WriteBytesLiteral(StringBuilder w, byte[] value);
     public abstract void WriteParamPlaceholder(StringBuilder w, int paramIndex);
     public abstract void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive);
+    public abstract void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern);
     public abstract void WriteLikeEscape(StringBuilder w);
     public abstract void WriteArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
     public abstract void WriteCastToNumeric(StringBuilder w);
@@ -169,6 +170,17 @@ public abstract class DialectBase : IDialect
         w.Append(" % ");
         writeRhs();
     }
+
+    /// <summary>Default list concat: the <c>||</c> operator on arrays. MySQL, whose lists are JSON, overrides.</summary>
+    public virtual void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(" || ");
+        writeRhs();
+    }
+
+    /// <summary>Default: a JSON access needs no parentheses of its own. DuckDB overrides.</summary>
+    public virtual bool JsonAccessNeedsParentheses => false;
 
     /// <summary>Default string concat using the SQL <c>||</c> operator. MySQL (CONCAT) and Spark (concat) override.</summary>
     public virtual void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)

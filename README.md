@@ -262,6 +262,23 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > SQLite and DuckDB (via `printf()`). MySQL throws because it has no printf-style FORMAT.
 > Only `%s`, `%d`, `%f` specifiers are accepted; format strings are bounded to 1000 characters.
 
+> **Note on `split()`** &mdash; MySQL and SQLite throw a `ConversionException` ("Unsupported
+> operation"): neither has a function that splits a string into an array.
+
+> **Regex** &mdash; a `(?i)` pattern ignores case on every dialect that supports regex: `~*` on
+> PostgreSQL, `REGEXP_LIKE(x, p, 'i')` on MySQL (whose `REGEXP` follows the column's collation),
+> the `'i'` option of `regexp_matches` on DuckDB, and the flag kept in the pattern on BigQuery and
+> Spark, whose engines read it. A pattern that is not a literal, such as a column
+> (`name.matches(pattern)`), is passed to the engine unchanged with the same operator or function.
+
+> **JSON access on DuckDB** &mdash; before DuckDB 2.0, `->` and `->>` bind more loosely than whatever
+> stands to their left, so `age > 30 AND page->>'title' = 'test'` fails there. On DuckDB a JSON
+> access is written in parentheses wherever something can precede it:
+> `age > 30 AND (page->>'title') = 'test'`, `'test' = (page->>'title')`. It stays bare as the left
+> operand of a comparison that is the whole condition or a whole parenthesised group
+> (`page->>'title' = 'test'`, `NOT (page->>'title' = 'test')`) and as a function argument; a
+> chain of two or more steps is always parenthesised.
+
 ## Supported Dialects
 
 | Feature | PostgreSQL | MySQL | SQLite | DuckDB | BigQuery | Spark |
@@ -270,9 +287,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` |
 | Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) |
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
-| Regex | `~` / `~*` | `REGEXP` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
+| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept |
+| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | `a \|\| b` (joins the JSON text, not the lists: not usable) | `a \|\| b` | `a \|\| b` | `a \|\| b` |
+| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` |
 | Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` |
-| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
+| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it | `JSON_VALUE` | `get_json_object` |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` |
 | Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` |

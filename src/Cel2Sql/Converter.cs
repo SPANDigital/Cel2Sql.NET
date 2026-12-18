@@ -164,6 +164,18 @@ internal sealed class Converter
     private int _comprehensionDepth = 0;
     private int _paramCount;
 
+    // Parenthesising JSON accesses for dialects that need it
+    // (IDialect.JsonAccessNeedsParentheses; see WriteJsonAccess).
+    // The expression that begins the current group: the whole condition, or an operand
+    // VisitMaybeNested has put in parentheses.
+    private long _groupStartId;
+    // The operand of a comparison being visited, and whether it may be written bare.
+    private long _comparisonOperandId = -1;
+    private bool _comparisonOperandBare;
+    // Nesting of JSON access steps being written, and the steps the outermost has written.
+    private int _jsonAccessDepth;
+    private int _jsonAccessSteps;
+
     // Maximum length of a byte literal that may be inlined into SQL. Each
     // byte expands to roughly 4 characters (e.g. \xDE), so 10 000 bytes ≈ 40 KB
     // of generated SQL. Mirrors upstream cel2sql's maxByteArrayLength constant
@@ -197,6 +209,7 @@ internal sealed class Converter
     /// <summary>Converts the AST to a SQL string.</summary>
     internal string Convert()
     {
+        _groupStartId = _ast.Expr.Id;
         Visit(_ast.Expr);
         return _str.ToString();
     }
@@ -674,7 +687,7 @@ internal sealed class Converter
         // Check for JSON path access
         if (ShouldUseJSONPath(expr))
         {
-            VisitJSONSelect(expr);
+            WriteJsonAccess(expr, () => VisitJSONSelect(expr));
             return;
         }
 
@@ -743,6 +756,7 @@ internal sealed class Converter
     /// </summary>
     private void VisitJSONSelect(CelExprNode expr)
     {
+        _jsonAccessSteps++;
         CelSelectNode sel = expr.Select();
         bool isFinal = IsJSONTextExtraction(expr);
 
@@ -957,8 +971,9 @@ internal sealed class Converter
         bool lhsIsJSON = ShouldUseJSONPath(lhs);
         if (lhsIsJSON)
         {
+            // In parentheses of its own: begins a group, so the access is written bare.
             _str.Append('(');
-            VisitMaybeNested(parent, lhs);
+            Visit(lhs);
             _str.Append(')');
             _dialect.WriteCastToNumeric(_str);
         }
@@ -970,7 +985,7 @@ internal sealed class Converter
         if (!lhsIsJSON && ShouldUseJSONPath(rhs))
         {
             _str.Append('(');
-            VisitMaybeNested(parent, rhs);
+            Visit(rhs);
             _str.Append(')');
             _dialect.WriteCastToNumeric(_str);
         }
@@ -1017,12 +1032,12 @@ internal sealed class Converter
             return;
         }
 
-        // List concatenation: use || for arrays
+        // List concatenation: || on arrays, JSON_MERGE_PRESERVE on MySQL
         if (IsListType(lhsType) && IsListType(rhsType))
         {
-            VisitMaybeNested(expr, lhs);
-            _str.Append(" || ");
-            VisitMaybeNested(expr, rhs);
+            _dialect.WriteListConcat(_str,
+                    () => VisitMaybeNested(expr, lhs),
+                    () => VisitMaybeNested(expr, rhs));
             return;
         }
 
@@ -1112,7 +1127,7 @@ internal sealed class Converter
 
         if (IsListType(operandType))
         {
-            VisitCallListIndex(operand, index);
+            VisitCallListIndex(expr, operand, index);
         }
         else if (IsMapType(operandType))
         {
@@ -1125,20 +1140,18 @@ internal sealed class Converter
             {
                 // JSON array: operand->index
                 CheckConstantListIndex(index);
-                Visit(operand);
-                _str.Append("->");
-                Visit(index);
+                WriteJsonAccess(expr, () => WriteJsonArrayIndex(operand, index));
                 return;
             }
             // Default: treat as list index
-            VisitCallListIndex(operand, index);
+            VisitCallListIndex(expr, operand, index);
         }
     }
 
     /// <summary>
     /// Writes a list (array) index expression. Uses dialect-specific 0-to-1 index conversion.
     /// </summary>
-    private void VisitCallListIndex(CelExprNode operand, CelExprNode index)
+    private void VisitCallListIndex(CelExprNode expr, CelExprNode operand, CelExprNode index)
     {
         CheckConstantListIndex(index);
 
@@ -1150,9 +1163,7 @@ internal sealed class Converter
             if (fieldSchema != null && (fieldSchema.IsJson || fieldSchema.IsJsonb))
             {
                 // JSON array index: operand->index
-                Visit(operand);
-                _str.Append("->");
-                Visit(index);
+                WriteJsonAccess(expr, () => WriteJsonArrayIndex(operand, index));
                 return;
             }
         }
@@ -1206,7 +1217,11 @@ internal sealed class Converter
             if (ShouldUseJSONPath(operand))
             {
                 bool isFinal = IsJSONTextExtraction(expr);
-                _dialect.WriteJsonFieldAccess(_str, () => Visit(operand), key, isFinal);
+                WriteJsonAccess(expr, () =>
+                {
+                    _jsonAccessSteps++;
+                    _dialect.WriteJsonFieldAccess(_str, () => Visit(operand), key, isFinal);
+                });
                 return;
             }
         }
@@ -1480,10 +1495,8 @@ internal sealed class Converter
         }
         else
         {
-            // Dynamic regex: use ~ operator directly
-            Visit(target);
-            _str.Append(" ~ ");
-            Visit(pattern);
+            // A pattern that is not a literal (a column, say) goes to the engine unchanged.
+            _dialect.WriteRegexMatchDynamic(_str, () => Visit(target), () => Visit(pattern));
         }
     }
 
@@ -2994,15 +3007,123 @@ internal sealed class Converter
     {
         bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
             || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child));
-        if (needsParens)
+        if (!needsParens)
         {
-            _str.Append('(');
+            VisitOperand(parent, child);
+            return;
         }
-        Visit(child);
-        if (needsParens)
+        _str.Append('(');
+        long savedGroupStart = _groupStartId;
+        _groupStartId = child.Id;
+        VisitOperand(parent, child);
+        _groupStartId = savedGroupStart;
+        _str.Append(')');
+    }
+
+    /// <summary>
+    /// Visits an operand of an operator. For a comparison on a dialect whose JSON accesses
+    /// need parentheses, it records whether the operand may be written bare, for
+    /// <see cref="WriteJsonAccess"/>: only the left operand of a comparison that is the whole
+    /// condition or the whole of a parenthesised group may (SPEC.md, "JSON access on DuckDB").
+    /// </summary>
+    private void VisitOperand(CelExprNode parent, CelExprNode child)
+    {
+        if (!_dialect.JsonAccessNeedsParentheses || !IsComparisonOperator(parent))
         {
+            Visit(child);
+            return;
+        }
+        long savedId = _comparisonOperandId;
+        bool savedBare = _comparisonOperandBare;
+        _comparisonOperandId = child.Id;
+        _comparisonOperandBare = parent.Id == _groupStartId && parent.Call().Args[0].Id == child.Id;
+        Visit(child);
+        _comparisonOperandId = savedId;
+        _comparisonOperandBare = savedBare;
+    }
+
+    /// <summary>True for <c>==</c>, <c>!=</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c> and <c>&gt;=</c>.</summary>
+    private static bool IsComparisonOperator(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call) return false;
+        string fn = expr.Call().Function;
+        return fn == EQUALS || fn == NOT_EQUALS || fn == LESS || fn == LESS_EQUALS
+            || fn == GREATER || fn == GREATER_EQUALS;
+    }
+
+    /// <summary>
+    /// Writes a JSON access (<c>-&gt;</c>/<c>-&gt;&gt;</c>, one or more steps) through
+    /// <paramref name="write"/>, in parentheses where the dialect needs them
+    /// (<see cref="IDialect.JsonAccessNeedsParentheses"/>, DuckDB). There, as SPEC.md
+    /// ("JSON access on DuckDB") requires:
+    /// <list type="bullet">
+    /// <item>a chain of two or more steps is always parenthesised;</item>
+    /// <item>a single step that is an operand of a comparison is bare only as the left
+    /// operand of a comparison that is the whole condition or a whole parenthesised group
+    /// (<c>page-&gt;&gt;'title' = 'test'</c>, <c>NOT (page-&gt;&gt;'title' = 'test')</c>);</item>
+    /// <item>anywhere else a single step is bare only where it begins an expression, after
+    /// <c>(</c> or <c>,</c> or at the start, as a function argument does
+    /// (<c>json_each(doc-&gt;'labels')</c>), and parenthesised where anything precedes it.</item>
+    /// </list>
+    /// Inner steps of a chain are written by the outermost call and never parenthesised.
+    /// </summary>
+    private void WriteJsonAccess(CelExprNode expr, Action write)
+    {
+        if (!_dialect.JsonAccessNeedsParentheses || _jsonAccessDepth > 0)
+        {
+            _jsonAccessDepth++;
+            try { write(); }
+            finally { _jsonAccessDepth--; }
+            return;
+        }
+
+        bool atExpressionStart = IsAtExpressionStart();
+        int start = _str.Length;
+        int savedSteps = _jsonAccessSteps;
+        _jsonAccessSteps = 0;
+        _jsonAccessDepth++;
+        try
+        {
+            write();
+        }
+        finally
+        {
+            _jsonAccessDepth--;
+        }
+        int steps = _jsonAccessSteps;
+        _jsonAccessSteps = savedSteps;
+
+        bool bare = steps <= 1
+            && (expr.Id == _comparisonOperandId ? _comparisonOperandBare : atExpressionStart);
+        if (!bare)
+        {
+            _str.Insert(start, '(');
             _str.Append(')');
         }
+    }
+
+    /// <summary>
+    /// True when nothing of the current expression precedes the write position: the output is
+    /// empty, or its last character other than a space is <c>(</c> or <c>,</c>.
+    /// </summary>
+    private bool IsAtExpressionStart()
+    {
+        for (int i = _str.Length - 1; i >= 0; i--)
+        {
+            char c = _str[i];
+            if (c == ' ') continue;
+            return c == '(' || c == ',';
+        }
+        return true;
+    }
+
+    /// <summary>Writes a JSON array element access, <c>operand-&gt;index</c>.</summary>
+    private void WriteJsonArrayIndex(CelExprNode operand, CelExprNode index)
+    {
+        _jsonAccessSteps++;
+        Visit(operand);
+        _str.Append("->");
+        Visit(index);
     }
 
     /// <summary>

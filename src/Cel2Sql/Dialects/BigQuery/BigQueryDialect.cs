@@ -71,12 +71,25 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>REGEXP_CONTAINS(x, 'p')</c>. REGEXP_CONTAINS uses RE2, which reads a leading
+    /// <c>(?i)</c> itself, so a case-insensitive pattern keeps the flag.
+    /// </summary>
     public override void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
     {
         w.Append("REGEXP_CONTAINS(");
         writeTarget();
         w.Append(", ");
-        WriteStringLiteral(w, pattern);
+        WriteStringLiteral(w, caseInsensitive ? "(?i)" + pattern : pattern);
+        w.Append(')');
+    }
+
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        w.Append("REGEXP_CONTAINS(");
+        writeTarget();
+        w.Append(", ");
+        writePattern();
         w.Append(')');
     }
 

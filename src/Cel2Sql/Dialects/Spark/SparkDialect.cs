@@ -84,6 +84,13 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         WriteStringLiteral(w, pattern);
     }
 
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        writeTarget();
+        w.Append(" RLIKE ");
+        writePattern();
+    }
+
     public override void WriteLikeEscape(StringBuilder w)
     {
         w.Append(" ESCAPE '\\\\'");

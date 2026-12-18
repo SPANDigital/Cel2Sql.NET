@@ -44,14 +44,33 @@ public interface IDialect
     /// </summary>
     void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
-    /// <summary>Writes a regex match expression.</summary>
+    /// <summary>
+    /// Writes a regex match against a literal pattern, already converted by
+    /// <see cref="ConvertRegex"/>. When <paramref name="caseInsensitive"/> is true the pattern
+    /// began with <c>(?i)</c>, which <see cref="ConvertRegex"/> removed: the dialect must make
+    /// the match ignore case, and never drop the flag.
+    /// </summary>
     void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive);
+
+    /// <summary>
+    /// Writes a regex match against a pattern that is not a literal, such as a column. The
+    /// pattern is passed to the engine as it is, with the same operator or function as
+    /// <see cref="WriteRegexMatch"/> uses for a literal pattern.
+    /// </summary>
+    void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern);
 
     /// <summary>Writes the LIKE escape clause.</summary>
     void WriteLikeEscape(StringBuilder w);
 
     /// <summary>Writes an array membership test.</summary>
     void WriteArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
+
+    /// <summary>
+    /// Writes the concatenation of two lists, CEL's <c>list + list</c>: <c>a || b</c>, or
+    /// <c>JSON_MERGE_PRESERVE(a, b)</c> on MySQL, where lists are JSON and <c>||</c> is a
+    /// logical OR.
+    /// </summary>
+    void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
     // --- Type Casting ---
 
@@ -136,6 +155,18 @@ public interface IDialect
 
     /// <summary>Writes a nested JSON array membership test.</summary>
     void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
+
+    /// <summary>
+    /// True when a JSON access (<c>-&gt;</c>, <c>-&gt;&gt;</c>) must be parenthesised wherever
+    /// something can stand to its left in the same expression. DuckDB before 2.0 gives these
+    /// operators a lower precedence than whatever stands to their left, so
+    /// <c>age &gt; 30 AND page-&gt;&gt;'title' = 'test'</c> takes <c>age &gt; 30 AND page</c> as
+    /// the left operand. The converter then writes a single-step access bare only where nothing
+    /// can precede it (the left operand of a comparison that is the whole condition or a whole
+    /// parenthesised group, or the start of a function argument), and a chain of two or more
+    /// steps always in parentheses.
+    /// </summary>
+    bool JsonAccessNeedsParentheses { get; }
 
     // --- Timestamps ---
 
