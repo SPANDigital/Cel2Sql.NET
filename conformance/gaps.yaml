@@ -62,6 +62,17 @@
     ARRAY_LENGTH(string_list) = CAST(...). They differ only for a NULL array, which BigQuery
     stores as an empty one (see arrays/size_list). Not executed: BigQuery cannot be run.
 
+- id: json/json_number_times_large_double
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. A double literal of 1e15 or more is written with a point (SPEC.md, "Double
+    literals"): ((product.metadata->>'delta')::numeric) * 10000000000000000.0 >
+    20000000000000000.0 on PostgreSQL, where the suite expects * 1e16 > 2e16, and the same on
+    the other dialects. Against the JSON number, a double on MySQL and DuckDB, the decimal
+    becomes a double: [2, 4] on PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite and DuckDB
+    1.4.5, 1.5.6 and 2.0.0. BigQuery reads both forms as FLOAT64 and Spark's product with a
+    double is a double (vendor documentation).
+
 # --- Operators --------------------------------------------------------------------------
 
 - id: operators/modulo
@@ -73,3 +84,71 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
+
+- id: operators/double_literal_product_large
+  dialects: [postgresql, mysql, sqlite, bigquery, spark]
+  reason: >-
+    Text-only. Emits salary < 10000000000000000.0 * 10000000000000000.0; the suite expects
+    salary < 1e16 * 1e16 (SPEC.md, "Double literals": from 1e15 up a double literal has an
+    exponent). All 26 rows on PostgreSQL 16 and 17 (numeric), MySQL 8.0 and 8.4 (DECIMAL,
+    1e32 fits) and SQLite. BigQuery reads both as FLOAT64 (vendor documentation). Spark is
+    not run; its product of two DECIMAL(18,1) is DECIMAL(37,2) by the precision rule p1 + p2
+    + 1, which holds 1e32 (not checked against an engine). The DuckDB unit is a real defect,
+    listed under "Defects found by v0.10.0".
+
+- id: operators/double_literal_product_small
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. Emits salary >= 1E-10 * 1E-10 * 1E-10 * 1E-10; the suite expects 1e-10 (a
+    lower-case e, SPEC.md, "Double literals"). Both are DOUBLE literals: [1, 3..26] on
+    PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite and DuckDB 1.4.5, 1.5.6 and 2.0.0.
+    BigQuery and Spark read an exponent as a floating-point literal (vendor documentation).
+
+- id: operators/double_literal_large_magnitudes
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. Emits salary * 1000000.0 >= 10000000.0 AND salary * 999999999999999.0 < 1E+20
+    AND salary * 1000000000000000.0 < 1E+20 AND (salary * 10000000000000000.0 < 1E+21 AND
+    salary * 1E+17 < 1E+22): 1e15 and 1e16 with a point, .NET's 1E+20 for the rest, and the
+    right-hand pair of the balanced && chain in parentheses. Each literal meets a double
+    column: [1, 14] on PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite and DuckDB 1.4.5,
+    1.5.6 and 2.0.0. BigQuery and Spark read 1E+20 as the same number (vendor
+    documentation).
+
+- id: operators/double_literal_small_magnitudes
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. Emits salary * 1E-05 < 9.999E-05 where the suite expects salary * 1e-5 <
+    9.999e-5 (.NET's "R" exponent form). [4..13, 15..26] on PostgreSQL 16 and 17, MySQL 8.0
+    and 8.4, SQLite and DuckDB 1.4.5, 1.5.6 and 2.0.0.
+
+- id: operators/double_literal_extremes
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. Emits salary >= 5E-324 AND salary < 1.7976931348623157E+308; the suite expects
+    5e-324 and 1.7976931348623157e308. [1, 3..26] on PostgreSQL 16 and 17, MySQL 8.0 and 8.4,
+    SQLite and DuckDB 1.4.5, 1.5.6 and 2.0.0.
+
+- id: operators/double_literal_negative
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. Emits salary > -15000000000000000.0; the suite expects -1.5e16. Against a
+    double column the form makes no difference: all 26 rows on PostgreSQL 16 and 17, MySQL
+    8.0 and 8.4, SQLite and DuckDB 1.4.5, 1.5.6 and 2.0.0.
+
+# === Defects found by v0.10.0 ============================================================
+#
+# Real defects: each is an error or wrong rows, not a text difference. Close one by fixing
+# the library and removing its entry in the same change. A double literal of 1e15 or more is
+# written with a point, which DuckDB reads as an exact DECIMAL (SPEC.md, "Double literals").
+
+# --- Operators --------------------------------------------------------------------------
+
+- id: operators/double_literal_product_large
+  dialects: [duckdb]
+  reason: >-
+    Real defect. Emits salary < 10000000000000000.0 * 10000000000000000.0; the suite expects
+    salary < 1e16 * 1e16. 10000000000000000.0 is DECIMAL(18,1) on DuckDB, and the product
+    fails on 1.4.5, 1.5.6 and 2.0.0 (and in the integration tests, DuckDB.NET 1.5.5): "Out of
+    Range Error: Overflow in multiplication of DECIMAL(18) (100000000000000000 *
+    100000000000000000)".
