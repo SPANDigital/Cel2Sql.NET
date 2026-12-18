@@ -99,16 +99,30 @@ public class Cel2SqlStringTest
         Cel2SqlConverter.Convert(ExtEnv.Compile(cel), o => o.WithDialect(TestDialects.Get(dialect)));
 
     /// <summary>
-    /// indexOf() with an offset and lastIndexOf() take the position from the dialect: SQLite
-    /// has no POSITION(... IN ...) and BigQuery none either (strings/index_of in the suite
-    /// covers indexOf() without an offset).
+    /// indexOf() with an offset folds a literal offset into the SUBSTRING position in the
+    /// parameterized conversion too, as substring() folds a literal start; the offset added
+    /// back is bound (strings/index_of_offset_* in the suite check the inline text only).
+    /// long.MaxValue, whose + 1 does not fit in a long, is not folded.
     /// </summary>
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "CASE WHEN POSITION('o' IN SUBSTRING(name, 2 + 1)) > 0 THEN POSITION('o' IN SUBSTRING(name, 2 + 1)) + 2 - 1 ELSE -1 END = 3")]
-    [InlineData(TestDialects.Sqlite, "CASE WHEN INSTR(SUBSTRING(name, 2 + 1), 'o') > 0 THEN INSTR(SUBSTRING(name, 2 + 1), 'o') + 2 - 1 ELSE -1 END = 3")]
-    [InlineData(TestDialects.BigQuery, "CASE WHEN STRPOS(SUBSTRING(name, 2 + 1), 'o') > 0 THEN STRPOS(SUBSTRING(name, 2 + 1), 'o') + 2 - 1 ELSE -1 END = 3")]
-    public void IndexOfWithOffsetUsesTheDialectsPosition(string dialect, string expected) =>
-        ExtSql("name.indexOf(\"o\", 2) == 3", dialect).Should().Be(expected);
+    [InlineData(TestDialects.PostgreSql, "name.indexOf(\"o\", 2) == 3",
+        "CASE WHEN POSITION($1 IN SUBSTRING(name, 3)) > 0 THEN POSITION($2 IN SUBSTRING(name, 3)) + $3 - 1 ELSE -1 END = $4")]
+    [InlineData(TestDialects.Sqlite, "name.indexOf(\"o\", 0) == 1",
+        "CASE WHEN INSTR(SUBSTRING(name, 1), ?) > 0 THEN INSTR(SUBSTRING(name, 1), ?) + ? - 1 ELSE -1 END = ?")]
+    [InlineData(TestDialects.BigQuery, "name.indexOf(\"o\", 2) == 3",
+        "CASE WHEN STRPOS(SUBSTRING(name, 3), @p1) > 0 THEN STRPOS(SUBSTRING(name, 3), @p2) + @p3 - 1 ELSE -1 END = @p4")]
+    [InlineData(TestDialects.MySql, "name.indexOf(\"o\", 9223372036854775807) == -1",
+        "CASE WHEN POSITION(? IN SUBSTRING(name, ? + 1)) > 0 THEN POSITION(? IN SUBSTRING(name, ? + 1)) + ? - 1 ELSE -1 END = ?")]
+    public void IndexOfFoldsALiteralOffset(string dialect, string cel, string expected)
+    {
+        ConvertResult result = Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile(cel), o => o.WithDialect(TestDialects.Get(dialect)));
+        result.Sql.Should().Be(expected);
+    }
+
+    [Fact]
+    public void IndexOfDoesNotFoldTheLargestOffset() =>
+        ExtSql("name.indexOf(\"o\", 9223372036854775807) == -1", TestDialects.DuckDb).Should().Be(
+            "CASE WHEN POSITION('o' IN SUBSTRING(name, 9223372036854775807 + 1)) > 0 THEN POSITION('o' IN SUBSTRING(name, 9223372036854775807 + 1)) + 9223372036854775807 - 1 ELSE -1 END = -1");
 
     [Theory]
     [InlineData(TestDialects.BigQuery, "CASE WHEN STRPOS(REVERSE(name), REVERSE('o')) > 0 THEN LENGTH(name) - STRPOS(REVERSE(name), REVERSE('o')) - LENGTH('o') + 1 ELSE -1 END = 1")]
@@ -122,8 +136,8 @@ public class Cel2SqlStringTest
     /// is cast to INTEGER. Integer literals are written as they were.
     /// </summary>
     [Theory]
-    [InlineData("name.indexOf(\"o\", 2) == 3",
-        "CASE WHEN POSITION($1 IN SUBSTRING(name, CAST($2 AS INTEGER) + 1)) > 0 THEN POSITION($3 IN SUBSTRING(name, CAST($4 AS INTEGER) + 1)) + $5 - 1 ELSE -1 END = $6")]
+    [InlineData("name.indexOf(\"o\", age - 43) == 3",
+        "CASE WHEN POSITION($1 IN SUBSTRING(name, CAST(age - $2 AS INTEGER) + 1)) > 0 THEN POSITION($3 IN SUBSTRING(name, CAST(age - $4 AS INTEGER) + 1)) + age - $5 - 1 ELSE -1 END = $6")]
     [InlineData("name.lastIndexOf(\"o\", 2) == 1",
         "CASE WHEN LENGTH(name) > $1 AND POSITION(REVERSE($2) IN REVERSE(SUBSTRING(name, 1, CAST($3 AS INTEGER) + LENGTH($4)))) > 0 THEN LENGTH(SUBSTRING(name, 1, CAST($5 AS INTEGER) + LENGTH($6))) - POSITION(REVERSE($7) IN REVERSE(SUBSTRING(name, 1, CAST($8 AS INTEGER) + LENGTH($9)))) - LENGTH($10) + 1 ELSE -1 END = $11")]
     [InlineData("name.substring(1, size(name)) == \"ob\"",
@@ -144,8 +158,6 @@ public class Cel2SqlStringTest
     }
 
     [Theory]
-    [InlineData("name.indexOf(\"o\", 2) == 3",
-        "CASE WHEN POSITION('o' IN SUBSTRING(name, 2 + 1)) > 0 THEN POSITION('o' IN SUBSTRING(name, 2 + 1)) + 2 - 1 ELSE -1 END = 3")]
     [InlineData("name.lastIndexOf(\"o\", 2) == 1",
         "CASE WHEN LENGTH(name) > 2 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 2 + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = 1")]
     [InlineData("name.lastIndexOf(\"o\", age % 7) == 3",
@@ -156,10 +168,10 @@ public class Cel2SqlStringTest
 
     /// <summary>The other dialects take a bigint start and length, and are written as before.</summary>
     [Theory]
-    [InlineData(TestDialects.MySql, "CASE WHEN POSITION(? IN SUBSTRING(name, ? + 1)) > 0 THEN POSITION(? IN SUBSTRING(name, ? + 1)) + ? - 1 ELSE -1 END = ?")]
-    [InlineData(TestDialects.DuckDb, "CASE WHEN POSITION($1 IN SUBSTRING(name, $2 + 1)) > 0 THEN POSITION($3 IN SUBSTRING(name, $4 + 1)) + $5 - 1 ELSE -1 END = $6")]
+    [InlineData(TestDialects.MySql, "CASE WHEN POSITION(? IN SUBSTRING(name, age - ? + 1)) > 0 THEN POSITION(? IN SUBSTRING(name, age - ? + 1)) + age - ? - 1 ELSE -1 END = ?")]
+    [InlineData(TestDialects.DuckDb, "CASE WHEN POSITION($1 IN SUBSTRING(name, age - $2 + 1)) > 0 THEN POSITION($3 IN SUBSTRING(name, age - $4 + 1)) + age - $5 - 1 ELSE -1 END = $6")]
     public void OtherDialectsKeepBoundSubstringArguments(string dialect, string expected) =>
-        Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile("name.indexOf(\"o\", 2) == 3"), o => o.WithDialect(TestDialects.Get(dialect)))
+        Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile("name.indexOf(\"o\", age - 43) == 3"), o => o.WithDialect(TestDialects.Get(dialect)))
             .Sql.Should().Be(expected);
 
     /// <summary>
@@ -196,15 +208,10 @@ public class Cel2SqlStringTest
     /// <summary>
     /// A literal negative offset of indexOf() or lastIndexOf() is an error in CEL, so conversion
     /// fails on every dialect rather than emit SQL that selects rows
-    /// (strings/last_index_of_negative_offset in the suite covers lastIndexOf on five dialects).
+    /// (strings/last_index_of_negative_offset in the suite covers lastIndexOf on five dialects,
+    /// and strings/index_of_negative_offset indexOf on all six).
     /// </summary>
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "name.indexOf(\"o\", -1) == -1")]
-    [InlineData(TestDialects.MySql, "name.indexOf(\"o\", -1) == -1")]
-    [InlineData(TestDialects.Sqlite, "name.indexOf(\"o\", -1) == -1")]
-    [InlineData(TestDialects.DuckDb, "name.indexOf(\"o\", -1) == -1")]
-    [InlineData(TestDialects.BigQuery, "name.indexOf(\"o\", -1) == -1")]
-    [InlineData(TestDialects.Spark, "name.indexOf(\"o\", -1) == -1")]
     [InlineData(TestDialects.Sqlite, "name.lastIndexOf(\"o\", -1) == -1")]
     public void NegativeLiteralOffsetIsRejected(string dialect, string cel)
     {

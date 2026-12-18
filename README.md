@@ -271,7 +271,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > not JSON), and it has no `REVERSE` function. `indexOf()` uses `INSTR` there and `STRPOS` on
 > BigQuery, neither of which has `POSITION(... IN ...)`.
 
-> **`lastIndexOf()` with an offset and `substring()`** &mdash; `s.lastIndexOf(sub, offset)` is the
+> **`indexOf()` and `lastIndexOf()` with an offset, and `substring()`** &mdash;
+> `s.indexOf(sub, offset)` searches `SUBSTRING(s, offset + 1)` and adds the offset back, so a match
+> that starts at the offset counts and an offset at or past the end gives -1; a literal offset is
+> folded into the position, `SUBSTRING(s, 4)` for 3, in the parameterized conversion too.
+> `s.lastIndexOf(sub, offset)` is the
 > last match that starts at or before `offset`, as in CEL: the SQL tests
 > `LENGTH(s) > offset` (an offset at or past the end gives -1) and searches the prefix
 > `SUBSTRING(s, 1, offset + LENGTH(sub))`, so a match that starts at the offset counts. A literal
