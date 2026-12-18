@@ -333,12 +333,16 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `LENGTH(name) - (LENGTH(name) - 2)`; on PostgreSQL each bound that is not an integer literal is
 > `CAST(x AS INTEGER)`, since `SUBSTRING` takes only `integer` there.
 
-> **Double literals** &mdash; a CEL double is written with a decimal point or an exponent, in its
-> shortest round-trip form: `2.0` is `2.0` and `50000.50` is `50000.5`, and from 1e17 up or below
-> 1e-4 .NET's exponent form (`1E+17`, `1E-05`). Before, a whole number lost its point (`7.0 / 4.0`
-> was `7 / 4`), which is integer division on PostgreSQL and SQLite and overflows a 32-bit integer
-> in `100000 * 100000` on PostgreSQL and DuckDB (conformance SPEC.md, "Double literals"). A
-> parameterized double is bound as a `double`.
+> **Double literals** &mdash; a CEL double is written from its shortest round-trip digits
+> (conformance SPEC.md, "Double literals"), the same on every dialect however the CEL source spells
+> it. Zero and a magnitude of at least 1e-4 and less than 1e15 have a point: `2.0`, `50000.50` is
+> `50000.5`, `1e6` is `1000000.0`, `0.0001`, `999999999999999.0`. Any other magnitude has an
+> exponent with a lower-case `e` and no `+`: `1e15`, `-1.5e16`, `1e-5`, `9.999e-5`, `5e-324`;
+> `-0.0` is `-0.0`. A whole number never loses its point (`7 / 4` is integer division on
+> PostgreSQL and SQLite), and a large or small one is not written with a point, which MySQL and
+> DuckDB read as an exact DECIMAL (`10000000000000000.0 * 10000000000000000.0` overflows on
+> DuckDB). Until the conformance suite v0.10.0 the exponent was .NET's (`1E+17`, `1E-05`) and began
+> at 1e17. A parameterized double is bound as a `double`.
 
 > **JSON numbers** &mdash; a JSON value whose CEL type is a number, such as a value of a
 > `map<string,int>` JSON variable, is made a number wherever it appears: `(x->>'k')::numeric`

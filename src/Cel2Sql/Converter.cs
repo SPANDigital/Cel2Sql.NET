@@ -642,30 +642,85 @@ internal sealed class Converter
         }
     }
 
-    /// <summary>Writes a parameter placeholder and records the value.</summary>
     /// <summary>
-    /// Writes a double as an SQL literal (conformance SPEC.md, "Double literals"): the shortest
-    /// text that reads back as the same double, with a decimal point or an exponent, so that
-    /// every engine reads a fraction. A whole number keeps its point (<c>2.0</c>, <c>-1.0</c>,
-    /// <c>10000000000.0</c>): written as <c>2</c> it is an integer, and <c>7 / 4</c> is integer
-    /// division on PostgreSQL and SQLite and <c>100000 * 100000</c> overflows INT32 on
-    /// PostgreSQL and DuckDB. From 1e17 up and below 1e-4 .NET writes an exponent
-    /// (<c>1E+17</c>, <c>1E-05</c>), which needs no point.
+    /// Writes a double as an SQL literal (conformance SPEC.md, "Double literals"), from the
+    /// shortest digits that read back as the same double:
+    /// <list type="bullet">
+    /// <item>zero, and a magnitude of at least 1e-4 and less than 1e15, in positional notation
+    /// with a point and at least one digit after it (<c>2.0</c>, <c>0.0001</c>,
+    /// <c>999999999999999.0</c>). Written as <c>2</c> a whole number is an integer, and
+    /// <c>7 / 4</c> is integer division on PostgreSQL and SQLite and <c>100000 * 100000</c>
+    /// overflows INT32 on PostgreSQL and DuckDB.</item>
+    /// <item>any other magnitude with an exponent, <c>d[.ddd]e[-]X</c>: a lower-case
+    /// <c>e</c>, no plus sign and no leading zeros (<c>1e15</c>, <c>-1.5e16</c>, <c>1e-5</c>,
+    /// <c>5e-324</c>). On MySQL and DuckDB a number with a point and no exponent is a DECIMAL,
+    /// and a product of large or small ones overflows or loses digits; with an exponent it
+    /// is a DOUBLE.</item>
+    /// </list>
+    /// A negative value, <c>-0.0</c> included, begins with a minus sign. NaN and the
+    /// infinities, which a CEL literal cannot spell, are written as .NET writes them
+    /// (<c>NaN</c>, <c>Infinity</c>, <c>-Infinity</c>), which no dialect reads as a number.
     /// </summary>
     internal static string FormatDoubleLiteral(double value)
     {
-        // "R" is the shortest round-trippable form on .NET Core 3.0 and later.
-        string s = value.ToString("R", CultureInfo.InvariantCulture);
-        foreach (char ch in s)
+        // "R" gives the shortest round-trip digits on .NET Core 3.0 and later, in one of the
+        // forms "123.45", "1E+17", "1.5E-05" (or "NaN", "Infinity", "-Infinity", "-0").
+        string r = value.ToString("R", CultureInfo.InvariantCulture);
+        if (!double.IsFinite(value))
         {
-            if (ch != '-' && !char.IsAsciiDigit(ch))
-            {
-                return s;
-            }
+            return r;
         }
-        return s + ".0";
+
+        // Split "R" into its significant digits and the decimal exponent of the first one:
+        // value = d1.d2...dn * 10^exponent.
+        int start = r[0] == '-' ? 1 : 0;
+        int ePos = r.IndexOf('E', start);
+        string mantissa = ePos < 0 ? r[start..] : r[start..ePos];
+        int exponent = ePos < 0 ? 0 : int.Parse(r[(ePos + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        int point = mantissa.IndexOf('.');
+        string allDigits = point < 0 ? mantissa : mantissa.Remove(point, 1);
+        int pointPos = (point < 0 ? mantissa.Length : point) + exponent;
+        string digits = allDigits.TrimStart('0');
+        pointPos -= allDigits.Length - digits.Length;
+        digits = digits.TrimEnd('0');
+
+        var sb = new StringBuilder(digits.Length + 8);
+        if (double.IsNegative(value))
+        {
+            sb.Append('-');
+        }
+        if (digits.Length == 0)
+        {
+            return sb.Append("0.0").ToString();
+        }
+
+        int exp = pointPos - 1;
+        if (exp >= -4 && exp < 15)
+        {
+            if (exp < 0)
+            {
+                sb.Append("0.").Append('0', -exp - 1).Append(digits);
+            }
+            else if (digits.Length <= exp + 1)
+            {
+                sb.Append(digits).Append('0', exp + 1 - digits.Length).Append(".0");
+            }
+            else
+            {
+                sb.Append(digits, 0, exp + 1).Append('.').Append(digits, exp + 1, digits.Length - exp - 1);
+            }
+            return sb.ToString();
+        }
+
+        sb.Append(digits[0]);
+        if (digits.Length > 1)
+        {
+            sb.Append('.').Append(digits, 1, digits.Length - 1);
+        }
+        return sb.Append('e').Append(exp.ToString(CultureInfo.InvariantCulture)).ToString();
     }
 
+    /// <summary>Writes a parameter placeholder and records the value.</summary>
     private void WriteParam(object? value)
     {
         _paramCount++;
