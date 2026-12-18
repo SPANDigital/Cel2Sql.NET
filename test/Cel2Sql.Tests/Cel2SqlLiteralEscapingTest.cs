@@ -78,43 +78,9 @@ public class Cel2SqlLiteralEscapingTest
     // String literals
     // ------------------------------------------------------------------
 
-    public static IEnumerable<object[]> PayloadLiteralCases()
-    {
-        yield return new object[] { TestDialects.PostgreSql, @"name = 'x\'' OR 1=1 -- '" };
-        yield return new object[] { TestDialects.Sqlite, @"name = 'x\'' OR 1=1 -- '" };
-        yield return new object[] { TestDialects.DuckDb, @"name = 'x\'' OR 1=1 -- '" };
-        yield return new object[] { TestDialects.MySql, @"name = 'x\\'' OR 1=1 -- '" };
-        yield return new object[] { TestDialects.BigQuery, @"name = 'x\\\' OR 1=1 -- '" };
-        yield return new object[] { TestDialects.Spark, @"name = 'x\\\' OR 1=1 -- '" };
-    }
-
-    [Theory]
-    [MemberData(nameof(PayloadLiteralCases))]
-    public void StringLiteral_BackslashCannotCloseLiteral(string dialectName, string expectedSql)
-    {
-        var sql = Convert("name == " + PayloadLiteral, dialectName);
-        sql.Should().Be(expectedSql, "[{0}]", dialectName);
-        IsSingleLiteral(sql, "name = ", "", BackslashEscapes(dialectName))
-            .Should().BeTrue("the literal must not close early in {0} [{1}]", sql, dialectName);
-    }
-
-    public static IEnumerable<object[]> QuoteCases()
-    {
-        yield return new object[] { TestDialects.PostgreSql, "name = 'it''s'" };
-        yield return new object[] { TestDialects.Sqlite, "name = 'it''s'" };
-        yield return new object[] { TestDialects.DuckDb, "name = 'it''s'" };
-        yield return new object[] { TestDialects.MySql, "name = 'it''s'" };
-        // Neither accepts a doubled quote on every version, so both use a backslash.
-        yield return new object[] { TestDialects.BigQuery, @"name = 'it\'s'" };
-        yield return new object[] { TestDialects.Spark, @"name = 'it\'s'" };
-    }
-
-    [Theory]
-    [MemberData(nameof(QuoteCases))]
-    public void StringLiteral_QuoteEscapingPerDialect(string dialectName, string expectedSql)
-    {
-        Convert("name == \"it's\"", dialectName).Should().Be(expectedSql, "[{0}]", dialectName);
-    }
+    // name == "x\\' OR 1=1 -- " and name == "it's" on every dialect:
+    // escaping/literal_backslash_quote and escaping/literal_apostrophe in the conformance suite,
+    // which also run them, inline and bound, on PostgreSQL, MySQL, SQLite and DuckDB.
 
     [Fact]
     public void StringLiteral_BigQueryEscapesNewlines()
@@ -274,11 +240,7 @@ public class Cel2SqlLiteralEscapingTest
     {
         // PostgreSQL needs the quantity and unit quoted; SQLite needs one signed modifier,
         // because '-+1 hours' makes datetime() return NULL.
-        const string minusHour = "created_at - duration(\"60m\") < timestamp(\"2021-09-01T18:00:00Z\")";
-        yield return new object[] { minusHour, TestDialects.PostgreSql, "created_at - INTERVAL '1 HOUR' < CAST('2021-09-01T18:00:00Z' AS TIMESTAMP WITH TIME ZONE)" };
-        yield return new object[] { minusHour, TestDialects.Sqlite, "datetime(created_at, '-1 hours') < datetime('2021-09-01T18:00:00Z')" };
-        yield return new object[] { minusHour, TestDialects.MySql, "created_at - INTERVAL 1 HOUR < CAST('2021-09-01T18:00:00Z' AS DATETIME)" };
-
+        // created_at - duration("60m") is timestamps/timestamp_sub_duration in the conformance suite.
         const string plusSeconds = "created_at + duration(\"90s\") < timestamp(\"2021-09-01T18:00:00Z\")";
         yield return new object[] { plusSeconds, TestDialects.PostgreSql, "created_at + INTERVAL '90 SECOND' < CAST('2021-09-01T18:00:00Z' AS TIMESTAMP WITH TIME ZONE)" };
         yield return new object[] { plusSeconds, TestDialects.Sqlite, "datetime(created_at, '+90 seconds') < datetime('2021-09-01T18:00:00Z')" };

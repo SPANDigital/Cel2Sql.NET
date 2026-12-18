@@ -94,38 +94,9 @@ public class Cel2SqlTimestampAccessorTest
         Sql($"created_at.{accessor}(\"Asia/Tokyo\")", dialect).Should().Be(string.Format(form, value));
     }
 
-    [Theory]
-    [InlineData(P, "EXTRACT(DOY FROM created_at AT TIME ZONE $1) - 1 = $2")]
-    [InlineData(M, "DAYOFYEAR(CONVERT_TZ(created_at, '+00:00', ?)) - 1 = ?")]
-    [InlineData(D, "EXTRACT(DOY FROM created_at AT TIME ZONE $1) - 1 = $2")]
-    [InlineData(B, "EXTRACT(DAYOFYEAR FROM created_at AT TIME ZONE @p1) - 1 = @p2")]
-    [InlineData(S, "EXTRACT(DOY FROM created_at AT TIME ZONE ?) - 1 = ?")]
-    public void TheZoneIsBoundBeforeTheComparedValue(string dialect, string expected)
-    {
-        ConvertResult result = Cel2SqlConverter.ConvertParameterized(
-            Env.Compile("created_at.getDayOfYear(\"Asia/Tokyo\") == 0"),
-            o => o.WithDialect(TestDialects.Get(dialect)));
-        result.Sql.Should().Be(expected);
-        result.Parameters.Should().Equal("Asia/Tokyo", 0L);
-    }
-
-    /// <summary>
-    /// Spark's EXTRACT(SECOND ...) keeps the fraction of a second; second() is the whole
-    /// second that CEL's getSeconds() returns. The zone stays a bound parameter, bound before
-    /// the compared value.
-    /// </summary>
-    [Fact]
-    public void SparkGetSecondsIsSecond()
-    {
-        Sql("created_at.getSeconds() == 45", S).Should().Be("second(created_at) = 45");
-        Sql("created_at.getSeconds(\"Asia/Tokyo\") == 7", S)
-            .Should().Be("second(created_at AT TIME ZONE 'Asia/Tokyo') = 7");
-        ConvertResult result = Cel2SqlConverter.ConvertParameterized(
-            Env.Compile("created_at.getSeconds(\"Asia/Tokyo\") == 7"),
-            o => o.WithDialect(TestDialects.Get(S)));
-        result.Sql.Should().Be("second(created_at AT TIME ZONE ?) = ?");
-        result.Parameters.Should().Equal("Asia/Tokyo", 7L);
-    }
+    // The zone bound before the compared value (timestamps/timestamp_*_withTimezone_comparison)
+    // and Spark's second() for getSeconds (timestamps/timestamp_getSeconds*) are asserted by the
+    // conformance suite.
 
     [Fact]
     public void SparkRefusesGetMilliseconds()
@@ -141,8 +112,6 @@ public class Cel2SqlTimestampAccessorTest
     /// gets them inside arithmetic. A form without one never gets them.
     /// </summary>
     [Theory]
-    [InlineData(P, "created_at.getMonth() == 11", "EXTRACT(MONTH FROM created_at) - 1 = 11")]
-    [InlineData(P, "created_at.getMonth() * 2 == 4", "(EXTRACT(MONTH FROM created_at) - 1) * 2 = 4")]
     [InlineData(P, "age - created_at.getMonth() == 4", "age - (EXTRACT(MONTH FROM created_at) - 1) = 4")]
     [InlineData(P, "-created_at.getDayOfYear() == -1", "-(EXTRACT(DOY FROM created_at) - 1) = -1")]
     [InlineData(P, "created_at.getMilliseconds() + 1 == 124", "(FLOOR(EXTRACT(MILLISECONDS FROM created_at)) % 1000) + 1 = 124")]
@@ -151,7 +120,6 @@ public class Cel2SqlTimestampAccessorTest
     [InlineData(M, "created_at.getDayOfWeek() * 2 == 4", "(DAYOFWEEK(created_at) - 1) * 2 = 4")]
     [InlineData(M, "created_at.getMilliseconds() * 2 == 4", "(EXTRACT(MICROSECOND FROM created_at) DIV 1000) * 2 = 4")]
     [InlineData(D, "created_at.getMilliseconds() * 2 == 4", "(EXTRACT(MILLISECONDS FROM created_at) % 1000) * 2 = 4")]
-    [InlineData(L, "created_at.getMonth() * 2 == 4", "(CAST(strftime('%m', created_at) AS INTEGER) - 1) * 2 = 4")]
     [InlineData(B, "created_at.getDayOfWeek() * 2 == 4", "(EXTRACT(DAYOFWEEK FROM created_at) - 1) * 2 = 4")]
     [InlineData(S, "created_at.getSeconds() * 2 == 4", "second(created_at) * 2 = 4")]
     [InlineData(S, "age - created_at.getSeconds(\"Asia/Tokyo\") == 4", "age - second(created_at AT TIME ZONE 'Asia/Tokyo') = 4")]
