@@ -139,7 +139,7 @@ JSON columns of a row-typed variable (conformance environment `product`): in `pr
 ## Differences from the Java cel2sql4j / Go upstream
 
 - **Built on Cel.NET (rayokota/cel.net), not Google `dev.cel`.** Cel.NET is a .NET port of cel-java. The CEL adapter in `src/Cel2Sql/Cel/` isolates this dependency so `Converter.cs` reads like the Java converter (same accessor names, same `GetType(id)` shape).
-- **Cel.NET pulls heavy transitive dependencies** &mdash; Grpc, Avro, NodaTime, Newtonsoft.Json, and System.Drawing.Common. The last is **pinned to a patched 8.0.x in `Directory.Packages.props`** because Cel.NET would otherwise pull 4.7.0, which carries advisory GHSA-rxg9-xrhp-64gj.
+- **Cel.NET pulls transitive dependencies** &mdash; Antlr4 runtime, Google.Protobuf, Grpc.Core.Api, Avro, NodaTime and Newtonsoft.Json. Cel.NET 1.x also pulled System.Drawing.Common 4.7.0 (advisory GHSA-rxg9-xrhp-64gj, through Antlr4BuildTasks and Microsoft.Build.Utilities.Core), which `Directory.Packages.props` pinned to a patched 8.0.x; 2.x no longer depends on it, so the pin is gone.
 - **Public API takes a `CelAst` wrapper**, not a Cel.NET proto type, insulating consumers from the underlying proto/AST types. Power users with their own Cel.NET `Ast` use `CelAst.FromCelNet(ast)`.
 - **C# idioms.** Records (`ConvertResult`, `AnalyzeResult`, `IndexRecommendation`, `FieldSchema`), nullable reference types, `params Action<ConvertOptions>[]` instead of Java varargs `Consumer`, and `IDialect` + abstract `DialectBase` instead of an interface-with-default-methods.
 - **Targets net8.0.**
