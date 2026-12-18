@@ -90,13 +90,6 @@ public interface IDialect
     /// </summary>
     void WriteJsonNumber(StringBuilder w, SqlWriter writeValue);
 
-    /// <summary>
-    /// True when <see cref="WriteJsonNumber"/> writes a form with an operator at its top
-    /// level (<c>(v) + 0</c>). The converter then parenthesises it where it is an operand of
-    /// <c>*</c>, <c>/</c>, <c>%</c> or unary minus.
-    /// </summary>
-    bool JsonNumberHasTopLevelOperator { get; }
-
     /// <summary>Writes a type name for CAST expressions.</summary>
     void WriteTypeName(StringBuilder w, string celTypeName);
 

@@ -62,38 +62,6 @@
     ARRAY_LENGTH(string_list) = CAST(...). They differ only for a NULL array, which BigQuery
     stores as an empty one (see arrays/size_list). Not executed: BigQuery cannot be run.
 
-- id: json/json_array_objects_number_arithmetic
-  dialects: [mysql, sqlite, spark]
-  reason: >-
-    Text-only. A JSON number read from a comprehension element is not written in the numeric
-    form of SPEC.md "JSON numbers" when it is an operand of *: MySQL emits
-    i.value->>'$.qty' * 1.5 > 14.5 where the suite expects ((i.value->>'$.qty') + 0) * 1.5 >
-    14.5, SQLite json_extract(i.value, '$.qty') * 1.5 where it expects
-    ((json_extract(i.value, '$.qty')) + 0) * 1.5, Spark get_json_object(i, '$.qty') * 1.5
-    where it expects ((get_json_object(i, '$.qty')) + 0) * 1.5. The rows match on MySQL 8.0
-    and SQLite ([1]): MySQL reads ->> before *, and SQLite's json_extract gives a number.
-    Spark is not run; it casts a string operand of * to a double.
-
-- id: json/json_array_objects_number_arithmetic_json_column
-  dialects: [mysql, sqlite, spark]
-  reason: >-
-    Text-only, as json/json_array_objects_number_arithmetic, with p.value->>'$.qty' (MySQL),
-    json_extract(p.value, '$.qty') (SQLite) and get_json_object(p, '$.qty') (Spark) uncast.
-    The rows match on MySQL 8.0 and SQLite ([1]).
-
-- id: json/json_dyn_list_objects_number_arithmetic
-  dialects: [mysql, sqlite, spark]
-  reason: >-
-    Text-only, as json/json_array_objects_number_arithmetic, with v.value->>'$.qty' (MySQL),
-    json_extract(v.value, '$.qty') (SQLite) and get_json_object(v, '$.qty') (Spark) uncast.
-    The rows match on MySQL 8.0 and SQLite ([1]).
-
-- id: json/json_dyn_list_objects_number_arithmetic_json_column
-  dialects: [mysql, sqlite, spark]
-  reason: >-
-    Text-only, as json/json_dyn_list_objects_number_arithmetic. The rows match on MySQL 8.0
-    and SQLite ([4]).
-
 # --- Operators --------------------------------------------------------------------------
 
 - id: operators/modulo
@@ -105,48 +73,3 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
-
-# === Defects found by v0.8.0 =============================================================
-#
-# Real defects: each is an error or wrong rows, not a text difference. Observed with the
-# integration tests: PostgreSQL 16 (postgres:16-alpine) and DuckDB 1.5.3 (DuckDB.NET 1.5.3).
-# BigQuery rests on the vendor's documentation.
-
-# --- JSON -------------------------------------------------------------------------------
-
-- id: json/json_array_objects_number_arithmetic
-  dialects: [postgresql, duckdb, bigquery]
-  reason: >-
-    Real defect. A JSON number read from a comprehension element is not converted to a
-    number when it is an operand of * (SPEC.md, "JSON numbers"). PostgreSQL: emits
-    i->>'qty' * 1.5 > 14.5, read as i->>('qty' * 1.5), and fails: "22P02: invalid input
-    syntax for type numeric: "qty""; the suite expects ((i->>'qty')::numeric) * 1.5 > 14.5.
-    DuckDB: emits (i->>'qty') * 1.5 and fails: "Binder Error: No function matches the given
-    name and argument types '*(VARCHAR, DECIMAL(2,1))'"; the suite expects
-    ((i->>'qty')::DOUBLE) * 1.5. BigQuery: emits JSON_VALUE(i, '$.qty') * 1.5, a STRING
-    times a FLOAT64, which has no signature; the suite expects (CAST(JSON_VALUE(i, '$.qty')
-    AS FLOAT64)) * 1.5. Want [1].
-
-- id: json/json_array_objects_number_arithmetic_json_column
-  dialects: [postgresql, duckdb, bigquery]
-  reason: >-
-    Real defect, as json/json_array_objects_number_arithmetic, over the json column parts:
-    PostgreSQL p->>'qty' * 1.5 fails with "22P02: invalid input syntax for type numeric:
-    "qty""; DuckDB (p->>'qty') * 1.5 fails with "No function matches ... '*(VARCHAR,
-    DECIMAL(2,1))'". Want [1].
-
-- id: json/json_dyn_list_objects_number_arithmetic
-  dialects: [postgresql, duckdb, bigquery]
-  reason: >-
-    Real defect, as json/json_array_objects_number_arithmetic, over metadata.variants:
-    PostgreSQL v->>'qty' * 1.5 fails with "22P02: invalid input syntax for type numeric:
-    "qty""; DuckDB (v->>'qty') * 1.5 fails with "No function matches ... '*(VARCHAR,
-    DECIMAL(2,1))'". Want [1].
-
-- id: json/json_dyn_list_objects_number_arithmetic_json_column
-  dialects: [postgresql, duckdb, bigquery]
-  reason: >-
-    Real defect, as json/json_array_objects_number_arithmetic, over attributes.variants (a
-    json column): PostgreSQL v->>'qty' * 1.5 fails with "22P02: invalid input syntax for
-    type numeric: "qty""; DuckDB (v->>'qty') * 1.5 fails with "No function matches ...
-    '*(VARCHAR, DECIMAL(2,1))'". Want [4].

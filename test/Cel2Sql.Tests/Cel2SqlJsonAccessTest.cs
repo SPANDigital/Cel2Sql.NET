@@ -112,16 +112,18 @@ public class Cel2SqlJsonAccessTest
 
     /// <summary>
     /// A JSON number (conformance SPEC.md, "JSON numbers") in places the suite does not
-    /// cover: as an operand of *, % and unary minus, where the (x) + 0 form of MySQL, SQLite and
-    /// Spark needs parentheses of its own; through a map index; and a dyn JSON value compared with
-    /// a number on BigQuery, which has no :: cast.
+    /// cover: as an operand of *, % and unary minus, where the form is parenthesised on every
+    /// dialect (the (x) + 0 form of MySQL, SQLite and Spark needs it); through a map index; and a
+    /// dyn JSON value compared with a number on BigQuery, which has no :: cast.
     /// </summary>
     [Theory]
     [InlineData(TestDialects.MySql, "counts.a * 2 == 4", "((counts->>'$.a') + 0) * 2 = 4")]
     [InlineData(TestDialects.Sqlite, "-counts.a == 3", "-((json_extract(counts, '$.a')) + 0) = 3")]
     [InlineData(TestDialects.Spark, "counts.a % 2 == 1", "((get_json_object(counts, '$.a')) + 0) % 2 = 1")]
     [InlineData(TestDialects.MySql, "2 * counts.a + 1 == 5", "2 * ((counts->>'$.a') + 0) + 1 = 5")]
-    [InlineData(TestDialects.PostgreSql, "counts.a * 2 == 4", "(counts->>'a')::numeric * 2 = 4")]
+    [InlineData(TestDialects.PostgreSql, "counts.a * 2 == 4", "((counts->>'a')::numeric) * 2 = 4")]
+    [InlineData(TestDialects.DuckDb, "-counts.a == 3", "-((counts->>'a')::DOUBLE) = 3")]
+    [InlineData(TestDialects.BigQuery, "counts.a % 2 == 1", "MOD((CAST(JSON_VALUE(counts, '$.a') AS FLOAT64)), 2) = 1")]
     [InlineData(TestDialects.PostgreSql, "counts[\"a\"] + 1 == 2", "(counts->>'a')::numeric + 1 = 2")]
     [InlineData(TestDialects.DuckDb, "age > 30 && counts.a == 1", "age > 30 AND (counts->>'a')::DOUBLE = 1")]
     [InlineData(TestDialects.BigQuery, "page.count > 5", "CAST(JSON_VALUE(page, '$.count') AS FLOAT64) > 5")]
@@ -129,5 +131,40 @@ public class Cel2SqlJsonAccessTest
     public void JsonNumbers(string dialect, string celExpr, string expectedSql)
     {
         Convert(celExpr, dialect).Should().Be(expectedSql, "CEL '{0}'", celExpr);
+    }
+
+    /// <summary>
+    /// A JSON value whose CEL type is dyn as an operand of arithmetic with a number, outside a
+    /// comprehension (the suite covers fields of comprehension elements): the number says that
+    /// it is one, and it is written in the numeric form, parenthesised under * and /
+    /// (conformance SPEC.md, "JSON numbers"). Uncast, page->>'count' * 1.5 is
+    /// page->>('count' * 1.5) on PostgreSQL. CEL negates only a number, so a negated dyn JSON
+    /// value is one too.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "page.count * 1.5 > 3.5", "((page->>'count')::numeric) * 1.5 > 3.5")]
+    [InlineData(TestDialects.PostgreSql, "2.5 / page.count < 1.5", "2.5 / ((page->>'count')::numeric) < 1.5")]
+    [InlineData(TestDialects.PostgreSql, "page.count + 1.5 == 3.5", "(page->>'count')::numeric + 1.5 = 3.5")]
+    [InlineData(TestDialects.PostgreSql, "-page.count < 0.5", "-((page->>'count')::numeric) < 0.5")]
+    [InlineData(TestDialects.MySql, "page.count * 1.5 > 3.5", "((page->>'$.count') + 0) * 1.5 > 3.5")]
+    [InlineData(TestDialects.MySql, "page.count - 1.5 > 3.5", "(page->>'$.count') + 0 - 1.5 > 3.5")]
+    [InlineData(TestDialects.Sqlite, "page.count * 2.5 > 5.5", "((json_extract(page, '$.count')) + 0) * 2.5 > 5.5")]
+    [InlineData(TestDialects.DuckDb, "page.count * 1.5 > 3.5", "((page->>'count')::DOUBLE) * 1.5 > 3.5")]
+    [InlineData(TestDialects.BigQuery, "page.count * 1.5 > 3.5", "(CAST(JSON_VALUE(page, '$.count') AS FLOAT64)) * 1.5 > 3.5")]
+    [InlineData(TestDialects.Spark, "page.count / 2.5 > 1.5", "((get_json_object(page, '$.count')) + 0) / 2.5 > 1.5")]
+    public void DynJsonArithmetic(string dialect, string celExpr, string expectedSql)
+    {
+        Convert(celExpr, dialect).Should().Be(expectedSql, "CEL '{0}'", celExpr);
+    }
+
+    [Fact]
+    public void DynJsonArithmetic_Parameterized()
+    {
+        var ast = CelTestEnv.Compile(Env, "page.count * 1.5 > 3.5");
+        var result = Cel2SqlConverter.ConvertParameterized(ast, o => o
+            .WithDialect(TestDialects.Get(TestDialects.PostgreSql))
+            .WithJsonVariables("page"));
+        result.Sql.Should().Be("((page->>'count')::numeric) * $1 > $2");
+        result.Parameters.Should().Equal(1.5, 3.5);
     }
 }

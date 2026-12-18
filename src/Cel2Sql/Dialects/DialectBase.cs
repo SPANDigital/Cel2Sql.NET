@@ -185,9 +185,6 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: false. PostgreSQL overrides.</summary>
     public virtual bool JsonAccessNeedsParenthesesAfterConcat => false;
 
-    /// <summary>Default: the JSON number form has no top-level operator. MySQL, SQLite and Spark override.</summary>
-    public virtual bool JsonNumberHasTopLevelOperator => false;
-
     /// <summary>Default LIKE pattern concatenation: <c>lhs || rhs</c>. MySQL overrides.</summary>
     public virtual void WriteLikePatternConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {

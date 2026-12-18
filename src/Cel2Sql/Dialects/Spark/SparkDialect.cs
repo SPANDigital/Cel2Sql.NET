@@ -116,8 +116,6 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(") + 0");
     }
 
-    public override bool JsonNumberHasTopLevelOperator => true;
-
     public override void WriteTypeName(StringBuilder w, string celTypeName)
     {
         switch (celTypeName)
