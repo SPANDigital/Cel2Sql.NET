@@ -20,8 +20,9 @@ namespace Cel2Sql.IntegrationTests;
 /// v0.6.0 found wrong, with offsets and starts that are not literals, which its cases do not
 /// have: <c>lastIndexOf()</c> with an offset and <c>substring()</c> with an expression for a
 /// start; and the form v0.8.0 found wrong outside a comprehension, which its cases do not
-/// have: a dyn JSON value in arithmetic with a number. Each check runs with inline SQL and with
-/// bound parameters.
+/// have: a dyn JSON value in arithmetic with a number; and the class v0.9.0 found wrong, double
+/// literals that are whole numbers, with magnitudes its cases do not have. Each check runs with
+/// inline SQL and with bound parameters.
 ///
 /// The table <c>form_probe</c> has five rows:
 /// <list type="table">
@@ -197,6 +198,19 @@ public abstract class OperatorFormsTestBase
         AssertSelectsIn(DynEnv, both, "30.5 > counts.a * 10.0", 1, 2, 5);
     }
 
+    /// <summary>
+    /// A double literal that is a whole number keeps its decimal point (conformance SPEC.md,
+    /// "Double literals"), large ones too, and one with an exponent is read as a number. Written
+    /// <c>/ 4</c>, SQLite divides the integer 5 of row 3 by 4 and gets 1, which is not more than 1.
+    /// </summary>
+    protected void AssertWholeNumberDoubles()
+    {
+        bool[] both = { false, true };
+        AssertSelectsIn(DynEnv, both, "counts.a / 4.0 > 1.0", 3);
+        AssertSelectsIn(DynEnv, both, "counts.a * 10000000000.0 > 25000000000.0", 3);
+        AssertSelectsIn(DynEnv, both, "counts.a * 1e17 > 2.5e17", 3);
+    }
+
     /// <summary>A suffix that is not a literal: its wildcards are escaped (row 2's %e is not a pattern).</summary>
     protected void AssertEndsWithColumn() => AssertSelects("name.endsWith(suffix)", 1, 4);
 
@@ -278,6 +292,7 @@ public sealed class PostgresOperatorFormsTest : OperatorFormsTestBase, IClassFix
     [Fact] public void Split() => AssertSplitSelects();
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
     [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
+    [Fact] public void WholeNumberDoubles() => AssertWholeNumberDoubles();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
@@ -309,6 +324,7 @@ public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixtur
     [Fact] public void Regex() => AssertRegex();
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
     [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
+    [Fact] public void WholeNumberDoubles() => AssertWholeNumberDoubles();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
@@ -338,6 +354,7 @@ public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     // suite. The suite has no bound-parameter rows check for it, so PostgreSQL and DuckDB keep Split.
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
     [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
+    [Fact] public void WholeNumberDoubles() => AssertWholeNumberDoubles();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
@@ -368,6 +385,7 @@ public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     [Fact] public void Split() => AssertSplitSelects();
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
     [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
+    [Fact] public void WholeNumberDoubles() => AssertWholeNumberDoubles();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();

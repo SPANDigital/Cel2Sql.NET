@@ -106,7 +106,7 @@ public class Cel2SqlObjectTypeTest
             .Build();
 
         Cel2SqlConverter.Convert(env.Compile("box.size.width > 2.0 && box.label == \"a\""))
-            .Should().Be("box.size.width > 2 AND box.label = 'a'");
+            .Should().Be("box.size.width > 2.0 AND box.label = 'a'");
         Action unknown = () => env.Compile("box.size.depth > 2.0");
         unknown.Should().Throw<ConversionException>();
     }

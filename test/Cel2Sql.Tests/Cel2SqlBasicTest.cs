@@ -25,6 +25,17 @@ public class Cel2SqlBasicTest
         ("string_literal", "\"hello\"", "'hello'"),
         ("int_literal", "42", "42"),
         ("double_literal", "3.14", "3.14"),
+        // A whole number keeps its decimal point (conformance SPEC.md, "Double literals"), at
+        // every magnitude written without an exponent; the suite's cases have 2.0 to 100000.0.
+        ("double_literal_whole_large", "10000000000.0", "10000000000.0"),
+        ("double_literal_whole_from_exponent", "1e10", "10000000000.0"),
+        ("double_literal_negative_whole", "-3.0", "-3.0"),
+        // Otherwise the shortest round-trip form, with .NET's exponent for large and small magnitudes.
+        ("double_literal_whole_16_digits", "1e16", "10000000000000000.0"),
+        ("double_literal_exponent_large", "1e17", "1E+17"),
+        ("double_literal_exponent_fraction", "2.5e17", "2.5E+17"),
+        ("double_literal_exponent_small", "1e-5", "1E-05"),
+        ("double_literal_shortest", "0.1", "0.1"),
         ("bool_true", "true", "TRUE"),
         ("bool_false", "false", "FALSE"),
     };

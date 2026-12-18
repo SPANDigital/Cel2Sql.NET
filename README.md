@@ -333,6 +333,13 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `LENGTH(name) - (LENGTH(name) - 2)`; on PostgreSQL each bound that is not an integer literal is
 > `CAST(x AS INTEGER)`, since `SUBSTRING` takes only `integer` there.
 
+> **Double literals** &mdash; a CEL double is written with a decimal point or an exponent, in its
+> shortest round-trip form: `2.0` is `2.0` and `50000.50` is `50000.5`, and from 1e17 up or below
+> 1e-4 .NET's exponent form (`1E+17`, `1E-05`). Before, a whole number lost its point (`7.0 / 4.0`
+> was `7 / 4`), which is integer division on PostgreSQL and SQLite and overflows a 32-bit integer
+> in `100000 * 100000` on PostgreSQL and DuckDB (conformance SPEC.md, "Double literals"). A
+> parameterized double is bound as a `double`.
+
 > **JSON numbers** &mdash; a JSON value whose CEL type is a number, such as a value of a
 > `map<string,int>` JSON variable, is made a number wherever it appears: `(x->>'k')::numeric`
 > (PostgreSQL), `(x->>'k')::DOUBLE` (DuckDB), `CAST(JSON_VALUE(x, '$.k') AS FLOAT64)` (BigQuery),
