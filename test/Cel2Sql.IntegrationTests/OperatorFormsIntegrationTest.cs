@@ -19,7 +19,9 @@ namespace Cel2Sql.IntegrationTests;
 /// and <c>lastIndexOf()</c>, and <c>all()</c> over the result of <c>filter()</c>; and the forms
 /// v0.6.0 found wrong, with offsets and starts that are not literals, which its cases do not
 /// have: <c>lastIndexOf()</c> with an offset and <c>substring()</c> with an expression for a
-/// start. Each check runs with inline SQL and with bound parameters.
+/// start; and the form v0.8.0 found wrong outside a comprehension, which its cases do not
+/// have: a dyn JSON value in arithmetic with a number. Each check runs with inline SQL and with
+/// bound parameters.
 ///
 /// The table <c>form_probe</c> has five rows:
 /// <list type="table">
@@ -34,9 +36,12 @@ namespace Cel2Sql.IntegrationTests;
 /// </summary>
 public abstract class OperatorFormsTestBase
 {
-    private static readonly CelEnvironment Env = BuildEnv();
+    private static readonly CelEnvironment Env = BuildEnv(CelVarType.Int);
 
-    private static CelEnvironment BuildEnv()
+    /// <summary>The environment with counts a map&lt;string,dyn&gt;: its values are dyn JSON values.</summary>
+    private static readonly CelEnvironment DynEnv = BuildEnv(CelVarType.Dyn);
+
+    private static CelEnvironment BuildEnv(CelVarType countsValue)
     {
         CelVarType s = CelVarType.String;
         CelEnvironmentBuilder b = CelEnvironment.NewBuilder()
@@ -48,7 +53,7 @@ public abstract class OperatorFormsTestBase
             .AddVariable("tags", CelVarType.List(s))
             .AddVariable("string_list", CelVarType.List(s))
             .AddVariable("suffix", s)
-            .AddVariable("counts", CelVarType.Map(s, CelVarType.Int));
+            .AddVariable("counts", CelVarType.Map(s, countsValue));
         b.AddMemberFunction("split", "string_split_string", CelVarType.List(s), s, s);
         b.AddMemberFunction("indexOf", "string_index_of_string_int", CelVarType.Int, s, s, CelVarType.Int);
         b.AddMemberFunction("lastIndexOf", "string_last_index_of_string", CelVarType.Int, s, s);
@@ -80,11 +85,14 @@ public abstract class OperatorFormsTestBase
     private void AssertSelects(string cel, params int[] expectedIds) =>
         AssertSelectsIn(new[] { false, true }, cel, expectedIds);
 
-    private void AssertSelectsIn(bool[] modes, string cel, params int[] expectedIds)
+    private void AssertSelectsIn(bool[] modes, string cel, params int[] expectedIds) =>
+        AssertSelectsIn(Env, modes, cel, expectedIds);
+
+    private void AssertSelectsIn(CelEnvironment env, bool[] modes, string cel, params int[] expectedIds)
     {
         foreach (bool parameterized in modes)
         {
-            CelAst ast = Env.Compile(cel);
+            CelAst ast = env.Compile(cel);
             var ids = new SortedSet<int>();
             string where;
             DbCommand cmd;
@@ -173,6 +181,22 @@ public abstract class OperatorFormsTestBase
         AssertSelects("age > counts.a * 10", 1, 2, 5);
     }
 
+    /// <summary>
+    /// A JSON value whose CEL type is dyn (a value of a map&lt;string,dyn&gt;) is a number as an
+    /// operand of arithmetic with a number, and as the operand of unary minus: it is written in
+    /// the numeric form, parenthesised under <c>*</c> and <c>/</c>. Uncast, it is text, and
+    /// PostgreSQL reads <c>counts-&gt;&gt;'a' * 1.5</c> as <c>counts-&gt;&gt;('a' * 1.5)</c>.
+    /// </summary>
+    protected void AssertDynJsonArithmetic()
+    {
+        bool[] both = { false, true };
+        AssertSelectsIn(DynEnv, both, "counts.a * 1.5 > 3.5", 3);
+        AssertSelectsIn(DynEnv, both, "counts.a / 0.5 < -5.5", 2);
+        AssertSelectsIn(DynEnv, both, "counts.a + 0.5 == 2.5", 1);
+        AssertSelectsIn(DynEnv, both, "-counts.a > 2.5", 2);
+        AssertSelectsIn(DynEnv, both, "30.5 > counts.a * 10.0", 1, 2, 5);
+    }
+
     /// <summary>A suffix that is not a literal: its wildcards are escaped (row 2's %e is not a pattern).</summary>
     protected void AssertEndsWithColumn() => AssertSelects("name.endsWith(suffix)", 1, 4);
 
@@ -253,6 +277,7 @@ public sealed class PostgresOperatorFormsTest : OperatorFormsTestBase, IClassFix
     [Fact] public void Regex() => AssertRegex();
     [Fact] public void Split() => AssertSplitSelects();
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
@@ -283,6 +308,7 @@ public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixtur
     /// <summary>REGEXP_LIKE(x, p, 'i') for (?i): REGEXP alone follows the case-sensitive collation.</summary>
     [Fact] public void Regex() => AssertRegex();
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
@@ -311,6 +337,7 @@ public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     // MySQL and SQLite refuse split() in both conversions: strings/split_size in the conformance
     // suite. The suite has no bound-parameter rows check for it, so PostgreSQL and DuckDB keep Split.
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
@@ -340,6 +367,7 @@ public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     [Fact] public void Regex() => AssertRegex();
     [Fact] public void Split() => AssertSplitSelects();
     [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void DynJsonArithmetic() => AssertDynJsonArithmetic();
     [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();

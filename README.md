@@ -336,7 +336,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > **JSON numbers** &mdash; a JSON value whose CEL type is a number, such as a value of a
 > `map<string,int>` JSON variable, is made a number wherever it appears: `(x->>'k')::numeric`
 > (PostgreSQL), `(x->>'k')::DOUBLE` (DuckDB), `CAST(JSON_VALUE(x, '$.k') AS FLOAT64)` (BigQuery),
-> `(...) + 0` (MySQL, SQLite, Spark). A list held in JSON is sized and iterated as a JSON array
+> `(...) + 0` (MySQL, SQLite, Spark). A JSON value whose CEL type is `dyn` (a field of a JSON
+> column, or of an element of a JSON list in a comprehension) gets the same form when it is
+> compared with a number, is an operand of arithmetic with one, or is negated:
+> `product.items.exists(i, i.qty * 1.5 > 14.5)` is `((i->>'qty')::numeric) * 1.5 > 14.5` on
+> PostgreSQL. As an operand of `*`, `/`, `%` or unary minus the form is in parentheses on every
+> dialect. A list held in JSON is sized and iterated as a JSON array
 > (`jsonb_array_length`, `jsonb_array_elements_text`, `UNNEST(CAST(x AS VARCHAR[]))` on DuckDB,
 > `JSON_VALUE_ARRAY` on BigQuery, `from_json` on Spark).
 

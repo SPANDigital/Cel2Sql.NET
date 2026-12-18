@@ -126,8 +126,6 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(") + 0");
     }
 
-    public override bool JsonNumberHasTopLevelOperator => true;
-
     /// <summary><c>CONCAT(p, '%')</c>: <c>||</c> is a logical OR on MySQL.</summary>
     public override void WriteLikePatternConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {

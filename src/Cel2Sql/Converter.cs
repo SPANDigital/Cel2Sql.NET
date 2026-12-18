@@ -905,14 +905,51 @@ internal sealed class Converter
 
         if (fun == MODULO)
         {
-            _dialect.WriteModulo(_str, () => VisitMaybeNested(expr, lhs), () => VisitMaybeNested(expr, rhs));
+            _dialect.WriteModulo(_str, () => VisitArithmeticOperand(expr, lhs, rhs), () => VisitArithmeticOperand(expr, rhs, lhs));
             return;
         }
 
-        VisitMaybeNested(expr, lhs);
+        if (fun == LOGICAL_AND || fun == LOGICAL_OR)
+        {
+            VisitMaybeNested(expr, lhs);
+            _str.Append(' ').Append(sqlOp).Append(' ');
+            VisitMaybeNested(expr, rhs);
+            return;
+        }
+
+        VisitArithmeticOperand(expr, lhs, rhs);
         _str.Append(' ').Append(sqlOp).Append(' ');
-        VisitMaybeNested(expr, rhs);
+        VisitArithmeticOperand(expr, rhs, lhs);
     }
+
+    /// <summary>
+    /// Visits an operand of arithmetic (<c>+</c>, <c>-</c>, <c>*</c>, <c>/</c>, <c>%</c>). A JSON
+    /// value whose CEL type is dyn is written as a number when the other operand is a number
+    /// (<see cref="IsDynJsonNumber"/>; conformance SPEC.md, "JSON numbers"), in parentheses as
+    /// an operand of <c>*</c>, <c>/</c> or <c>%</c>, as <see cref="VisitMaybeNested"/> writes a
+    /// JSON number whose CEL type is a number: <c>((i-&gt;&gt;'qty')::numeric) * 1.5</c>.
+    /// </summary>
+    private void VisitArithmeticOperand(CelExprNode parent, CelExprNode operand, CelExprNode other)
+    {
+        if (!IsDynJsonNumber(operand, other))
+        {
+            VisitMaybeNested(parent, operand);
+            return;
+        }
+        bool tight = IsMultiplicativeOrNegate(parent);
+        if (tight) _str.Append('(');
+        WriteAsJsonNumber(operand);
+        if (tight) _str.Append(')');
+    }
+
+    /// <summary>
+    /// True for a JSON value whose CEL type is not a number (dyn), such as a field of an element
+    /// of a JSON list, whose other operand in arithmetic is a number: the number says that it
+    /// is one (conformance SPEC.md, "JSON numbers"). A comparison does the same in
+    /// <see cref="IsJSONFieldRequiringCast"/>.
+    /// </summary>
+    private bool IsDynJsonNumber(CelExprNode json, CelExprNode other) =>
+        IsJsonValueAccess(json) && !IsJsonNumber(json) && IsNumericType(GetType(other));
 
     // ========================================================================
     // Equality Operators (==, !=) with IS NULL / IS TRUE / IS FALSE handling
@@ -1270,6 +1307,14 @@ internal sealed class Converter
         CelCallNode call = expr.Call();
         CelExprNode arg = call.Args[0];
         _str.Append('-');
+        if (IsJsonValueAccess(arg) && !IsJsonNumber(arg))
+        {
+            // A JSON value whose CEL type is dyn: CEL negates only a number, so it is one.
+            _str.Append('(');
+            WriteAsJsonNumber(arg);
+            _str.Append(')');
+            return;
+        }
         VisitMaybeNested(expr, arg);
     }
 
@@ -3509,7 +3554,7 @@ internal sealed class Converter
     {
         bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
             || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child))
-            || (_dialect.JsonNumberHasTopLevelOperator && IsMultiplicativeOrNegate(parent) && IsJsonNumber(child));
+            || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child));
         if (!needsParens)
         {
             VisitOperand(parent, child);
@@ -3546,8 +3591,9 @@ internal sealed class Converter
     }
 
     /// <summary>
-    /// True for <c>*</c>, <c>/</c>, <c>%</c> and unary minus, which bind more tightly than the
-    /// <c>+ 0</c> of a JSON number's form (<see cref="IDialect.JsonNumberHasTopLevelOperator"/>).
+    /// True for <c>*</c>, <c>/</c>, <c>%</c> and unary minus, whose JSON number operands are
+    /// parenthesised on every dialect (conformance SPEC.md, "JSON numbers"): they bind more
+    /// tightly than the <c>+ 0</c> of the form on MySQL, SQLite and Spark.
     /// </summary>
     private static bool IsMultiplicativeOrNegate(CelExprNode expr)
     {

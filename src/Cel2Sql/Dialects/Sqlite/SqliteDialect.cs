@@ -66,8 +66,6 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(") + 0");
     }
 
-    public override bool JsonNumberHasTopLevelOperator => true;
-
     /// <summary>
     /// Unsupported: SQLite lists are JSON text and SQLite has no function that joins two JSON
     /// arrays; <c>a || b</c> joins their texts, <c>[1][2,3]</c>, which is not JSON
