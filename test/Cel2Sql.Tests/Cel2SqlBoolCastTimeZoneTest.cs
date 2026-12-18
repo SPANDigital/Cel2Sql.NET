@@ -23,6 +23,7 @@ public class Cel2SqlBoolCastTimeZoneTest
         .AddVariable("created_at", CelVarType.Timestamp)
         .AddFunction("int", "bool_to_int", CelVarType.Int, CelVarType.Bool)
         .AddFunction("bool", "int_to_bool", CelVarType.Bool, CelVarType.Int)
+        .AddMemberFunction("lastIndexOf", "string_last_index_of_string", CelVarType.Int, CelVarType.String, CelVarType.String)
         .Build();
 
     private static string Sql(string cel, string dialect) =>
@@ -191,8 +192,8 @@ public class Cel2SqlBoolCastTimeZoneTest
     [Fact]
     public void MySqlUsesCharLengthWhereverAStringLengthIsWritten()
     {
-        Sql("name.endsWith(email)", TestDialects.MySql).Should().Be("RIGHT(name, CHAR_LENGTH(email)) = email");
-        Sql("name.endsWith(email)", TestDialects.PostgreSql).Should().Be("RIGHT(name, LENGTH(email)) = email");
+        Sql("name.lastIndexOf(email) == 1", TestDialects.MySql).Should().Be(
+            "CASE WHEN POSITION(REVERSE(email) IN REVERSE(name)) > 0 THEN CHAR_LENGTH(name) - POSITION(REVERSE(email) IN REVERSE(name)) - CHAR_LENGTH(email) + 1 ELSE -1 END = 1");
     }
 
     // --- timestamp accessors with a time zone ------------------------------------------

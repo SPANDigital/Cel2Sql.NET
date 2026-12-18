@@ -108,9 +108,12 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    /// <summary>GoogleSQL has no <c>::</c> cast.</summary>
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append("::FLOAT64");
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS FLOAT64)");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -222,16 +225,18 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {
-        w.Append("UNNEST(JSON_QUERY_ARRAY(");
+        // JSON_VALUE_ARRAY gives the strings; JSON_QUERY_ARRAY gives JSON text with quotes.
+        w.Append(asText ? "UNNEST(JSON_VALUE_ARRAY(" : "UNNEST(JSON_QUERY_ARRAY(");
         writeExpr();
         w.Append("))");
     }
 
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
     {
-        w.Append("COALESCE(ARRAY_LENGTH(JSON_QUERY_ARRAY(");
+        // No COALESCE: a missing key is NULL, as CEL fails on it.
+        w.Append("ARRAY_LENGTH(JSON_QUERY_ARRAY(");
         writeExpr();
-        w.Append(")), 0)");
+        w.Append("))");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
@@ -305,6 +310,16 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     }
 
     // --- String Functions ---
+
+    /// <summary>GoogleSQL has no <c>POSITION(... IN ...)</c>.</summary>
+    public override void WriteStringPosition(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack)
+    {
+        w.Append("STRPOS(");
+        writeHaystack();
+        w.Append(", ");
+        writeNeedle();
+        w.Append(')');
+    }
 
     public override void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle)
     {

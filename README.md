@@ -265,6 +265,25 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > **Note on `split()`** &mdash; MySQL and SQLite throw a `ConversionException` ("Unsupported
 > operation"): neither has a function that splits a string into an array.
 
+> **Not on SQLite** &mdash; list concatenation (`a + b` on lists), `reverse()` and `lastIndexOf()`
+> throw a `ConversionException` ("Unsupported operation") on SQLite: its lists are JSON text and it
+> has no function that joins two JSON arrays (`||` would join the texts into something that is
+> not JSON), and it has no `REVERSE` function. `indexOf()` uses `INSTR` there and `STRPOS` on
+> BigQuery, neither of which has `POSITION(... IN ...)`.
+
+> **JSON numbers** &mdash; a JSON value whose CEL type is a number, such as a value of a
+> `map<string,int>` JSON variable, is made a number wherever it appears: `(x->>'k')::numeric`
+> (PostgreSQL), `(x->>'k')::DOUBLE` (DuckDB), `CAST(JSON_VALUE(x, '$.k') AS FLOAT64)` (BigQuery),
+> `(...) + 0` (MySQL, SQLite, Spark). A list held in JSON is sized and iterated as a JSON array
+> (`jsonb_array_length`, `jsonb_array_elements_text`, `UNNEST(CAST(x AS VARCHAR[]))` on DuckDB,
+> `JSON_VALUE_ARRAY` on BigQuery, `from_json` on Spark).
+
+> **Comprehensions** &mdash; at most three may be nested inside each other; a fourth throws
+> `ConversionException` ("Comprehension nesting exceeds maximum depth"). On MySQL and SQLite the
+> source is `JSON_TABLE(...) AS x` / `json_each(...) AS x` and the element is `x.value`; on MySQL a
+> comprehension over the result of `map()` or `filter()` reads it as a derived table, because a
+> subquery in the argument of `JSON_TABLE` does not see the row's columns.
+
 > **Regex** &mdash; a `(?i)` pattern ignores case on every dialect that supports regex: `~*` on
 > PostgreSQL, `REGEXP_LIKE(x, p, 'i')` on MySQL (whose `REGEXP` follows the column's collation),
 > the `'i'` option of `regexp_matches` on DuckDB, and the flag kept in the pattern on BigQuery and
@@ -288,10 +307,14 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) |
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
 | Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept |
-| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | `a \|\| b` (joins the JSON text, not the lists: not usable) | `a \|\| b` | `a \|\| b` | `a \|\| b` |
+| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` |
+| `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` |
+| `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` |
 | `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` |
 | Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` |
-| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it | `JSON_VALUE` | `get_json_object` |
+| JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` |
+| JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` |
+| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` |
 | Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` |
@@ -331,6 +354,7 @@ Cel2Sql.NET enforces several caps to keep generated SQL safe and bounded:
 | SQL output length | 50 000 chars | `WithMaxOutputLength(int)` | Cap total generated SQL size |
 | Byte literal length (inline mode) | 10 000 bytes | constant | Prevent CWE-400 hex expansion (parameterized mode bypasses this &mdash; bytes go straight to the parameter list) |
 | `format()` string length | 1 000 chars | constant | Bound expansion in formatted SQL |
+| Comprehension nesting | 3 | constant | Each level is a correlated subquery (conformance SPEC.md, "Limits") |
 
 ## Error Handling
 

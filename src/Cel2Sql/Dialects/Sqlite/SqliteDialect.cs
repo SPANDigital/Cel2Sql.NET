@@ -59,9 +59,23 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append(" + 0");
+        w.Append('(');
+        writeValue();
+        w.Append(") + 0");
+    }
+
+    public override bool JsonNumberHasTopLevelOperator => true;
+
+    /// <summary>
+    /// Unsupported: SQLite lists are JSON text and SQLite has no function that joins two JSON
+    /// arrays; <c>a || b</c> joins their texts, <c>[1][2,3]</c>, which is not JSON
+    /// (conformance SPEC.md, "Lists on SQLite").
+    /// </summary>
+    public override void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        throw ConversionException.Of("Unsupported operation", "list concatenation is not supported in SQLite");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -322,6 +336,22 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(") > 0");
     }
 
+    /// <summary>SQLite has no <c>POSITION(... IN ...)</c>; <c>INSTR(h, n)</c> is the same position.</summary>
+    public override void WriteStringPosition(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack)
+    {
+        w.Append("INSTR(");
+        writeHaystack();
+        w.Append(", ");
+        writeNeedle();
+        w.Append(')');
+    }
+
+    /// <summary>Unsupported: SQLite has no REVERSE function.</summary>
+    public override void WriteReverse(StringBuilder w, SqlWriter writeExpr)
+    {
+        throw ConversionException.Of("Unsupported operation", "string reverse is not supported in SQLite");
+    }
+
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
     {
         throw ConversionException.Of("Unsupported operation", "string split is not supported in SQLite");
@@ -359,11 +389,13 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
-    public override void WriteComprehensionSource(StringBuilder w, SqlWriter writeSource, string iterVar)
+    /// <summary>
+    /// <c>json_each(...) AS x</c> names a row whose column <c>value</c> is the element, so the
+    /// element is <c>x.value</c>.
+    /// </summary>
+    public override void WriteComprehensionElement(StringBuilder w, string iterVar)
     {
-        w.Append("(SELECT value AS ").Append(iterVar).Append(" FROM ");
-        WriteUnnest(w, writeSource);
-        w.Append(") AS _t");
+        w.Append(iterVar).Append(".value");
     }
 
     public override void WriteArraySubqueryOpen(StringBuilder w)

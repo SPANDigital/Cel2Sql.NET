@@ -74,4 +74,64 @@ public class Cel2SqlStringTest
         parameterized.Should().Throw<Cel2Sql.Errors.ConversionException>()
             .Which.UserMessage.Should().Be("Unsupported operation");
     }
+
+    private static readonly Cel2Sql.Cel.CelEnvironment ExtEnv = BuildExtEnv();
+
+    private static Cel2Sql.Cel.CelEnvironment BuildExtEnv()
+    {
+        var s = Cel2Sql.Cel.CelVarType.String;
+        var i = Cel2Sql.Cel.CelVarType.Int;
+        return Cel2Sql.Cel.CelEnvironment.NewBuilder()
+            .AddVariable("name", s)
+            .AddVariable("email", s)
+            .AddMemberFunction("indexOf", "string_index_of_string_int", i, s, s, i)
+            .AddMemberFunction("lastIndexOf", "string_last_index_of_string", i, s, s)
+            .AddMemberFunction("lastIndexOf", "string_last_index_of_string_int", i, s, s, i)
+            .AddMemberFunction("reverse", "string_reverse", s, s)
+            .Build();
+    }
+
+    private static string ExtSql(string cel, string dialect) =>
+        Cel2SqlConverter.Convert(ExtEnv.Compile(cel), o => o.WithDialect(TestDialects.Get(dialect)));
+
+    /// <summary>
+    /// indexOf() with an offset and lastIndexOf() take the position from the dialect: SQLite
+    /// has no POSITION(... IN ...) and BigQuery none either (strings/index_of in the suite
+    /// covers indexOf() without an offset).
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "CASE WHEN POSITION('o' IN SUBSTRING(name, 2 + 1)) > 0 THEN POSITION('o' IN SUBSTRING(name, 2 + 1)) + 2 - 1 ELSE -1 END = 3")]
+    [InlineData(TestDialects.Sqlite, "CASE WHEN INSTR(SUBSTRING(name, 2 + 1), 'o') > 0 THEN INSTR(SUBSTRING(name, 2 + 1), 'o') + 2 - 1 ELSE -1 END = 3")]
+    [InlineData(TestDialects.BigQuery, "CASE WHEN STRPOS(SUBSTRING(name, 2 + 1), 'o') > 0 THEN STRPOS(SUBSTRING(name, 2 + 1), 'o') + 2 - 1 ELSE -1 END = 3")]
+    public void IndexOfWithOffsetUsesTheDialectsPosition(string dialect, string expected) =>
+        ExtSql("name.indexOf(\"o\", 2) == 3", dialect).Should().Be(expected);
+
+    [Theory]
+    [InlineData(TestDialects.BigQuery, "CASE WHEN STRPOS(REVERSE(name), REVERSE('o')) > 0 THEN LENGTH(name) - STRPOS(REVERSE(name), REVERSE('o')) - LENGTH('o') + 1 ELSE -1 END = 1")]
+    [InlineData(TestDialects.DuckDb, "CASE WHEN POSITION(REVERSE('o') IN REVERSE(name)) > 0 THEN LENGTH(name) - POSITION(REVERSE('o') IN REVERSE(name)) - LENGTH('o') + 1 ELSE -1 END = 1")]
+    public void LastIndexOfUsesTheDialectsPosition(string dialect, string expected) =>
+        ExtSql("name.lastIndexOf(\"o\") == 1", dialect).Should().Be(expected);
+
+    /// <summary>SQLite has no REVERSE function, so lastIndexOf(), which needs it, is refused like reverse().</summary>
+    [Theory]
+    [InlineData("name.lastIndexOf(\"o\") == 1")]
+    [InlineData("name.lastIndexOf(\"o\", 3) == 1")]
+    [InlineData("name.reverse() == \"boB\"")]
+    public void SqliteRefusesReverse(string cel)
+    {
+        var act = () => ExtSql(cel, TestDialects.Sqlite);
+        act.Should().Throw<Cel2Sql.Errors.ConversionException>().Which.UserMessage.Should().Be("Unsupported operation");
+    }
+
+    /// <summary>
+    /// endsWith() with a suffix that is not a literal is a LIKE with the suffix's wildcards
+    /// escaped in SQL, as startsWith() is (comprehensions/exists_starts_with_element). It was
+    /// RIGHT(), which SQLite does not have.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "name LIKE '%' || REPLACE(REPLACE(REPLACE(email, '\\', '\\\\'), '%', '\\%'), '_', '\\_') ESCAPE E'\\\\'")]
+    [InlineData(TestDialects.MySql, "name LIKE CONCAT('%', REPLACE(REPLACE(REPLACE(email, '\\\\', '\\\\\\\\'), '%', '\\\\%'), '_', '\\\\_')) ESCAPE '\\\\'")]
+    [InlineData(TestDialects.Sqlite, "name LIKE '%' || REPLACE(REPLACE(REPLACE(email, '\\', '\\\\'), '%', '\\%'), '_', '\\_') ESCAPE '\\'")]
+    public void EndsWithANonLiteralSuffixEscapesItsWildcards(string dialect, string expected) =>
+        ExtSql("name.endsWith(email)", dialect).Should().Be(expected);
 }

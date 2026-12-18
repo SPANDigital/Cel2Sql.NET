@@ -17,7 +17,7 @@ public abstract class DialectBase : IDialect
     public abstract void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern);
     public abstract void WriteLikeEscape(StringBuilder w);
     public abstract void WriteArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
-    public abstract void WriteCastToNumeric(StringBuilder w);
+    public abstract void WriteJsonNumber(StringBuilder w, SqlWriter writeValue);
     public abstract void WriteTypeName(StringBuilder w, string celTypeName);
     public abstract void WriteEpochExtract(StringBuilder w, SqlWriter writeExpr);
     public abstract void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr);
@@ -181,6 +181,58 @@ public abstract class DialectBase : IDialect
 
     /// <summary>Default: a JSON access needs no parentheses of its own. DuckDB overrides.</summary>
     public virtual bool JsonAccessNeedsParentheses => false;
+
+    /// <summary>Default: false. PostgreSQL overrides.</summary>
+    public virtual bool JsonAccessNeedsParenthesesAfterConcat => false;
+
+    /// <summary>Default: the JSON number form has no top-level operator. MySQL, SQLite and Spark override.</summary>
+    public virtual bool JsonNumberHasTopLevelOperator => false;
+
+    /// <summary>Default LIKE pattern concatenation: <c>lhs || rhs</c>. MySQL overrides.</summary>
+    public virtual void WriteLikePatternConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(" || ");
+        writeRhs();
+    }
+
+    /// <summary>Default string position: <c>POSITION(needle IN haystack)</c>. SQLite and BigQuery override.</summary>
+    public virtual void WriteStringPosition(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack)
+    {
+        w.Append("POSITION(");
+        writeNeedle();
+        w.Append(" IN ");
+        writeHaystack();
+        w.Append(')');
+    }
+
+    /// <summary>Default string reverse: <c>REVERSE(x)</c>. SQLite overrides (throws).</summary>
+    public virtual void WriteReverse(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("REVERSE(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>Default comprehension element: the iteration variable itself. MySQL and SQLite override.</summary>
+    public virtual void WriteComprehensionElement(StringBuilder w, string iterVar)
+    {
+        w.Append(iterVar);
+    }
+
+    /// <summary>Default: false. MySQL overrides.</summary>
+    public virtual bool ComprehensionOverListComprehensionNeedsDerivedTable => false;
+
+    /// <summary>
+    /// Default comprehension source over a JSON array: <see cref="IDialect.WriteJsonArrayElements"/>
+    /// with text elements, then <c>AS iterVar</c>. MySQL and DuckDB override.
+    /// </summary>
+    public virtual void WriteJsonArrayComprehensionSource(
+        StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+    {
+        WriteJsonArrayElements(w, isJsonb, true, writeJson);
+        w.Append(" AS ").Append(iterVar);
+    }
 
     /// <summary>Default string concat using the SQL <c>||</c> operator. MySQL (CONCAT) and Spark (concat) override.</summary>
     public virtual void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
