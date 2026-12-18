@@ -73,3 +73,19 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
+
+# --- Strings ----------------------------------------------------------------------------
+
+- id: strings/index_of_offset_at_match
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. A literal offset is added to 1 in SQL, SUBSTRING(name, 3 + 1), where the
+    suite folds it into one number, SUBSTRING(name, 4). The rows match: both select [3, 26]
+    on PostgreSQL, MySQL, SQLite and DuckDB.
+
+- id: strings/index_of_offset_beyond_length
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only, as strings/index_of_offset_at_match: SUBSTRING(name, 5 + 1) where the suite
+    expects SUBSTRING(name, 6). The rows match: both select [2, 3, 7, 14, 22, 26] on
+    PostgreSQL, MySQL, SQLite and DuckDB.
