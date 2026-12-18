@@ -84,6 +84,10 @@ public class Cel2SqlStringTest
         return Cel2Sql.Cel.CelEnvironment.NewBuilder()
             .AddVariable("name", s)
             .AddVariable("email", s)
+            .AddVariable("age", i)
+            .AddMemberFunction("charAt", "string_char_at_int", s, s, i)
+            .AddMemberFunction("substring", "string_substring_int", s, s, i)
+            .AddMemberFunction("substring", "string_substring_int_int", s, s, i, i)
             .AddMemberFunction("indexOf", "string_index_of_string_int", i, s, s, i)
             .AddMemberFunction("lastIndexOf", "string_last_index_of_string", i, s, s)
             .AddMemberFunction("lastIndexOf", "string_last_index_of_string_int", i, s, s, i)
@@ -111,6 +115,48 @@ public class Cel2SqlStringTest
     [InlineData(TestDialects.DuckDb, "CASE WHEN POSITION(REVERSE('o') IN REVERSE(name)) > 0 THEN LENGTH(name) - POSITION(REVERSE('o') IN REVERSE(name)) - LENGTH('o') + 1 ELSE -1 END = 1")]
     public void LastIndexOfUsesTheDialectsPosition(string dialect, string expected) =>
         ExtSql("name.lastIndexOf(\"o\") == 1", dialect).Should().Be(expected);
+
+    /// <summary>
+    /// PostgreSQL's SUBSTRING takes integer and has no bigint overload; a bound parameter is a
+    /// bigint (Npgsql sends a long as int8), so a start or length that is not an integer literal
+    /// is cast to INTEGER. Integer literals are written as they were.
+    /// </summary>
+    [Theory]
+    [InlineData("name.indexOf(\"o\", 2) == 3",
+        "CASE WHEN POSITION($1 IN SUBSTRING(name, CAST($2 AS INTEGER) + 1)) > 0 THEN POSITION($3 IN SUBSTRING(name, CAST($4 AS INTEGER) + 1)) + $5 - 1 ELSE -1 END = $6")]
+    [InlineData("name.lastIndexOf(\"o\", 2) == 1",
+        "CASE WHEN POSITION(REVERSE($1) IN REVERSE(SUBSTRING(name, 1, CAST($2 AS INTEGER)))) > 0 THEN $3 - POSITION(REVERSE($4) IN REVERSE(SUBSTRING(name, 1, CAST($5 AS INTEGER)))) - LENGTH($6) + 1 ELSE -1 END = $7")]
+    [InlineData("name.substring(1, size(name)) == \"ob\"",
+        "SUBSTRING(name, 2, CAST(LENGTH(name) AS INTEGER) - CAST($1 AS INTEGER)) = $2")]
+    [InlineData("name.substring(age - 44) == \"ob\"",
+        "SUBSTRING(name, CAST(age - $1 AS INTEGER) + 1) = $2")]
+    [InlineData("name.charAt(age - 44) == \"o\"",
+        "SUBSTRING(name, CAST(age - $1 AS INTEGER) + 1, 1) = $2")]
+    [InlineData("name.substring(1, 3) == \"ob\"", "SUBSTRING(name, 2, 2) = $1")]
+    [InlineData("name.charAt(1) == \"o\"", "SUBSTRING(name, 2, 1) = $1")]
+    public void PostgresCastsBoundSubstringArgumentsToInteger(string cel, string expected)
+    {
+        ConvertResult result = Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile(cel), o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)));
+        result.Sql.Should().Be(expected);
+        result.Parameters.Where(p => p is not string).Should().AllBeOfType<long>();
+    }
+
+    [Theory]
+    [InlineData("name.indexOf(\"o\", 2) == 3",
+        "CASE WHEN POSITION('o' IN SUBSTRING(name, 2 + 1)) > 0 THEN POSITION('o' IN SUBSTRING(name, 2 + 1)) + 2 - 1 ELSE -1 END = 3")]
+    [InlineData("name.lastIndexOf(\"o\", 2) == 1",
+        "CASE WHEN POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2))) > 0 THEN 2 - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2))) - LENGTH('o') + 1 ELSE -1 END = 1")]
+    [InlineData("name.charAt(age) == \"o\"", "SUBSTRING(name, CAST(age AS INTEGER) + 1, 1) = 'o'")]
+    public void PostgresInlineSubstringArguments(string cel, string expected) =>
+        ExtSql(cel, TestDialects.PostgreSql).Should().Be(expected);
+
+    /// <summary>The other dialects take a bigint start and length, and are written as before.</summary>
+    [Theory]
+    [InlineData(TestDialects.MySql, "CASE WHEN POSITION(? IN SUBSTRING(name, ? + 1)) > 0 THEN POSITION(? IN SUBSTRING(name, ? + 1)) + ? - 1 ELSE -1 END = ?")]
+    [InlineData(TestDialects.DuckDb, "CASE WHEN POSITION($1 IN SUBSTRING(name, $2 + 1)) > 0 THEN POSITION($3 IN SUBSTRING(name, $4 + 1)) + $5 - 1 ELSE -1 END = $6")]
+    public void OtherDialectsKeepBoundSubstringArguments(string dialect, string expected) =>
+        Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile("name.indexOf(\"o\", 2) == 3"), o => o.WithDialect(TestDialects.Get(dialect)))
+            .Sql.Should().Be(expected);
 
     /// <summary>SQLite has no REVERSE function, so lastIndexOf(), which needs it, is refused like reverse().</summary>
     [Theory]
