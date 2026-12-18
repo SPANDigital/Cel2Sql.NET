@@ -73,11 +73,3 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
-
-- id: operators/double_literal_large_magnitudes
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Text-only. Emits ... AND salary * 1e15 < 1e20 AND (salary * 1e16 < 1e21 AND salary * 1e17
-    < 1e22): the CEL parser balances the chain of five &&, and the right-hand pair is put in
-    parentheses. AND is associative: [1, 14] on PostgreSQL 16 and 17, MySQL 8.0 and 8.4,
-    SQLite and DuckDB 1.4.5, 1.5.6 and 2.0.0.

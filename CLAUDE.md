@@ -48,7 +48,7 @@ Result types are records: `ConvertResult(Sql, Parameters)`, `AnalyzeResult(Sql, 
 
 Single-pass AST visitor. Walks `CelExprNode` nodes via `Visit()` dispatch on `node.Kind` (Constant, Ident, Select, Call, List, Comprehension, Struct, Map). Key internal concerns:
 
-- **Operator precedence** drives parenthesization decisions.
+- **Operator precedence** drives parenthesization decisions (`IsComplexOperatorWithRespectTo`): a child of lower precedence is parenthesised, and one of the same precedence only on the right (`10 - (5 - 2)`), except under `AND`/`OR`, which are associative: the CEL parser balances a chain of `&&` (`(a && b) && (c && d)`), and it is written `a AND b AND c AND d`, as the Go library does.
 - **Parameterization** &mdash; booleans and nulls are always inlined (never parameterized) for query-plan optimization.
 - **Depth/length guards** &mdash; `MaxDepth` (default 100) and `MaxOutputLength` (default 50000) prevent runaway queries.
 - **`SqlWriter` callback pattern** &mdash; dialect methods receive `SqlWriter` delegates (closures that append to the shared `StringBuilder`) instead of pre-rendered strings, so dialect code controls output ordering.

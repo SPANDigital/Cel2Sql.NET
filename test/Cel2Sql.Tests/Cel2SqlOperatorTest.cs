@@ -18,6 +18,20 @@ public class Cel2SqlOperatorTest
         {
             ("parenthesized_and_inside_or", "(age >= 10 && name == \"a\") || name == \"b\"",
                 "age >= 10 AND name = 'a' OR name = 'b'"),
+            // The CEL parser balances a chain of && or || ((a && b) && (c && d)); AND and OR
+            // are associative, so neither side of one is put in parentheses under the same
+            // operator. Under the other operator, or on the right of -, it still is.
+            ("and_chain_of_four", "age > 1 && age > 2 && age > 3 && age > 4",
+                "age > 1 AND age > 2 AND age > 3 AND age > 4"),
+            ("or_chain_of_five", "age == 1 || age == 2 || age == 3 || age == 4 || age == 5",
+                "age = 1 OR age = 2 OR age = 3 OR age = 4 OR age = 5"),
+            ("explicit_right_and", "age > 1 && (age > 2 && age > 3)",
+                "age > 1 AND age > 2 AND age > 3"),
+            ("or_under_and_on_the_right", "age > 1 && (age == 2 || age == 3)",
+                "age > 1 AND (age = 2 OR age = 3)"),
+            ("ors_under_and", "(age == 1 || age == 2) && (age == 3 || age == 4)",
+                "(age = 1 OR age = 2) AND (age = 3 OR age = 4)"),
+            ("subtraction_on_the_right", "10 - (5 - 2) == 7", "10 - (5 - 2) = 7"),
             ("subtraction", "10 - 5 == 5", "10 - 5 = 5"),
             ("multiplication", "3 * 4 == 12", "3 * 4 = 12"),
             ("division", "10 / 2 == 5", "10 / 2 = 5"),

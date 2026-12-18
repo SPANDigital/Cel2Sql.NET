@@ -3781,7 +3781,14 @@ internal sealed class Converter
         // If same precedence, check for left-recursiveness
         if (IsSamePrecedence(parentOp, childOp))
         {
-            // For non-commutative operators, right-hand side needs parens
+            // AND and OR are associative, in SQL's three-valued logic too, and the CEL parser
+            // balances a chain of them (a && b && c && d is (a && b) && (c && d)), so an AND
+            // under an AND or an OR under an OR is written bare on either side, as the Go
+            // library does. For the other operators the right-hand side needs parens.
+            if (parentOp == LOGICAL_AND || parentOp == LOGICAL_OR)
+            {
+                return false;
+            }
             return IsLeftRecursive(parent, child);
         }
 
