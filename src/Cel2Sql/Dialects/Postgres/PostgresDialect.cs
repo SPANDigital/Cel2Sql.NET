@@ -360,9 +360,10 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     /// it is; anything else (a bound parameter, which the driver sends as bigint, a BIGINT
     /// column, an expression over either) is cast, <c>CAST(x AS INTEGER)</c>. A value beyond
     /// the integer range fails with "integer out of range", where CEL would fail on an index
-    /// beyond the string.
+    /// beyond the string. Either form is one piece, so <paramref name="grouped"/> needs no
+    /// parentheses.
     /// </summary>
-    public override void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr)
+    public override void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr, bool grouped)
     {
         int start = w.Length;
         writeExpr();

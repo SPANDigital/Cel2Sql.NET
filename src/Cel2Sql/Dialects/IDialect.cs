@@ -270,8 +270,12 @@ public interface IDialect
     /// <c>lastIndexOf()</c>). PostgreSQL's <c>SUBSTRING</c> takes <c>integer</c> and has no
     /// <c>bigint</c> overload, so it casts anything but an integer literal: a bound
     /// <c>long</c> parameter or a <c>BIGINT</c> column.
+    /// <paramref name="grouped"/> is true where the value is subtracted (a non-literal start of
+    /// <c>substring()</c> in the length <c>end - start</c>), so it must be kept in one piece:
+    /// <c>LENGTH(name) - (LENGTH(name) - 2)</c> (conformance SPEC.md, "<c>SUBSTRING</c>
+    /// arguments"). The default parenthesises it then; PostgreSQL's cast is one piece already.
     /// </summary>
-    void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr);
+    void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr, bool grouped);
 
     /// <summary>Writes a string split expression.</summary>
     void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);

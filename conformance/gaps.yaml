@@ -7,7 +7,7 @@
 # Each entry: id, dialects, reason, and optionally issue. One case on one dialect is one
 # unit: its text, parameter and rows checks are covered together.
 #
-# Every entry outside the part headed "Defects found by v0.5.0" is a text-only difference:
+# Every entry outside a part headed "Defects found by vX.Y.Z" is a text-only difference:
 # the SQL differs from the suite's text, but it is valid and selects the suite's rows on
 # every engine version SPEC.md lists ("Tested engines"). The rows were checked by running the library's SQL against the suite fixtures
 # on PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and 8.4.13, SQLite 3.49.1
