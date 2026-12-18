@@ -238,11 +238,16 @@ public static class ConformanceEnvironments
     }
 
     /// <summary>
-    /// Declares the member functions of the CEL strings extension. Cel.NET has no extension
-    /// libraries and the builder could not load one, so what cel-go's <c>ext.Strings()</c>
-    /// declares is written out here with <c>AddMemberFunction</c>, which is also how a user of
-    /// this library makes these functions compile. <c>strings.quote</c>, a namespaced
-    /// global function that the converter does not translate, is left out.
+    /// Declares the member functions of the CEL strings extension, as cel-go's
+    /// <c>ext.Strings()</c> declares them, with <c>AddMemberFunction</c>, which is also how a
+    /// user of this library makes these functions compile. Cel.NET does ship this extension
+    /// (<c>Cel.Extension.StringsLib.Strings()</c>), with the same overload ids, but it is not used:
+    /// it declares <c>split</c> as returning <c>dyn</c> rather than <c>list(string)</c>, which lets
+    /// type errors such as <c>name.split(",")[0] + 1</c> compile and makes
+    /// <c>size(name.split(" "))</c> convert to a string length. It is loaded as a whole, so
+    /// <c>split</c> cannot be re-declared next to it, and it has no <c>format</c>.
+    /// <c>strings.quote</c>, a namespaced global function that the converter does not translate,
+    /// is left out.
     /// </summary>
     private static void DeclareStringsExtension(CelEnvironmentBuilder b)
     {
@@ -292,14 +297,15 @@ public static class ConformanceCapabilities
         new Probe("format", true,
             "format() converts to FORMAT(); the member overload is declared with AddMemberFunction.",
             p => p.Converts("default", true, "\"%s!\".format([name]) == \"a!\"", "FORMAT(")),
-        // Claimed on purpose, although no extension library is loaded: SPEC.md defines the
-        // capability as compiling the extension's functions, and they compile once the runner
-        // declares the member overloads (DeclareStringsExtension), which is what a user of this
-        // library does too. strings.quote, which the converter does not translate, is left out.
+        // Claimed on purpose, although Cel.NET's own strings extension is not loaded (see
+        // DeclareStringsExtension for why): SPEC.md defines the capability as compiling the
+        // extension's functions, and they compile once the runner declares the member overloads,
+        // which is what a user of this library does too. strings.quote, which the converter does
+        // not translate, is left out.
         new Probe("strings-ext", true,
             "The member functions of the strings extension compile once they are declared with " +
-            "AddMemberFunction, overload sets included. Cel.NET has no extension library to load, " +
-            "so the runner writes the declarations out, as a user of this library must.",
+            "AddMemberFunction, overload sets included. Cel.NET's StringsLib is not loaded because it " +
+            "declares split() as returning dyn, so the runner writes the declarations out, as a user of this library must.",
             p => p.Converts("default", true,
                 "name.lowerAscii() == \"a\" && name.split(\",\").join(\"-\") == \"a\" && name.split(\",\", 2).join() == \"a\"",
                 "LOWER(")),
