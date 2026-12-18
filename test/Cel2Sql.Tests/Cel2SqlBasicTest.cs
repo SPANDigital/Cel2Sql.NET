@@ -10,25 +10,17 @@ namespace Cel2Sql.Tests;
 /// </summary>
 public class Cel2SqlBasicTest
 {
-    // (name, celExpr, expectedSql) — same expected SQL for every dialect.
+    // (name, celExpr, expectedSql) — same expected SQL for every dialect. The cases the
+    // conformance suite asserts with the same CEL and SQL (conformance/cases) are not repeated.
     private static readonly (string Name, string Cel, string Sql)[] Cases =
     {
-        ("equality_string", "name == \"a\"", "name = 'a'"),
-        ("inequality_int", "age != 20", "age != 20"),
-        ("less_than", "age < 20", "age < 20"),
         ("less_equal", "age <= 20", "age <= 20"),
         ("greater_than", "age > 20", "age > 20"),
-        ("greater_equal_float", "height >= 1.6180339887", "height >= 1.6180339887"),
-        ("is_null", "null_var == null", "null_var IS NULL"),
         ("is_not_null", "null_var != null", "null_var IS NOT NULL"),
         ("is_true", "adult == true", "adult IS TRUE"),
-        ("is_not_true", "adult != true", "adult IS NOT TRUE"),
         ("is_false", "adult == false", "adult IS FALSE"),
         ("is_not_false", "adult != false", "adult IS NOT FALSE"),
-        ("not", "!adult", "NOT adult"),
-        ("negative_int", "-1", "-1"),
         ("negative_var", "-age", "-age"),
-        ("ternary", "name == \"a\" ? \"a\" : \"b\"", "CASE WHEN name = 'a' THEN 'a' ELSE 'b' END"),
         ("field_select", "page.title == \"test\"", "page.title = 'test'"),
         ("string_literal", "\"hello\"", "'hello'"),
         ("int_literal", "42", "42"),

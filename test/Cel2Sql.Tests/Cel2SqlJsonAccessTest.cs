@@ -26,20 +26,17 @@ public class Cel2SqlJsonAccessTest
 
     public static IEnumerable<object[]> DuckDbCases()
     {
+        // The forms of conformance/cases/json.yaml (basic/field_select, json/json_access_*,
+        // json/json_list_membership) are asserted there, on every dialect.
+
         // Bare: the left operand of a comparison that is the whole condition.
-        yield return Case("page.title == \"test\"", "page->>'title' = 'test'");
         yield return Case("page[\"title\"] == \"test\"", "page->>'title' = 'test'");
         yield return Case("page.title != \"test\"", "page->>'title' != 'test'");
         // Bare: the left operand of a comparison that is a whole parenthesised group.
-        yield return Case("!(page.title == \"test\")", "NOT (page->>'title' = 'test')");
         yield return Case("age > 30 && (page.title == \"a\" || page.title == \"b\")",
             "age > 30 AND ((page->>'title') = 'a' OR (page->>'title') = 'b')");
         // Parenthesised: something can precede it.
-        yield return Case("age > 30 && page.title == \"test\"", "age > 30 AND (page->>'title') = 'test'");
         yield return Case("age > 30 && page[\"title\"] == \"test\"", "age > 30 AND (page->>'title') = 'test'");
-        yield return Case("page.title == \"test\" || page.title == \"about\"",
-            "(page->>'title') = 'test' OR (page->>'title') = 'about'");
-        yield return Case("\"test\" == page.title", "'test' = (page->>'title')");
         yield return Case("page.title == \"test\" && age > 30", "(page->>'title') = 'test' AND age > 30");
         // A chain of two or more steps is always parenthesised: DuckDB 2.0 misreads the chain.
         yield return Case("meta.specs.color == \"red\"", "(meta->'specs'->>'color') = 'red'");
@@ -58,8 +55,6 @@ public class Cel2SqlJsonAccessTest
         yield return Case("age > 30 && page.count > 5", "age > 30 AND (page->>'count')::DOUBLE > 5");
         yield return Case("5 < page.count", "5 < (page->>'count')::DOUBLE");
         // The value column of json_each is JSON; json_extract_string gives the element as text.
-        yield return Case("\"x\" in doc.labels",
-            "EXISTS (SELECT 1 FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') = 'x')");
         yield return Case("age > 30 && \"x\" in doc.labels",
             "age > 30 AND EXISTS (SELECT 1 FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') = 'x')");
         yield return Case("page.title in doc.labels",
@@ -84,36 +79,6 @@ public class Cel2SqlJsonAccessTest
             .WithJsonVariables("page", "doc"));
         result.Sql.Should().Be("age > $1 AND (page->>'title') = $2");
         result.Parameters.Should().Equal(30L, "test");
-    }
-
-    public static IEnumerable<object[]> OtherDialectCases()
-    {
-        string[] expressions =
-        {
-            "age > 30 && page.title == \"test\"",
-            "page.title == \"test\" || page.title == \"about\"",
-            "\"test\" == page.title",
-        };
-        string[] dialects = { TestDialects.PostgreSql, TestDialects.MySql, TestDialects.Sqlite, TestDialects.BigQuery, TestDialects.Spark };
-        foreach (string d in dialects)
-            foreach (string cel in expressions)
-                yield return new object[] { cel, d };
-    }
-
-    /// <summary>Only DuckDB parenthesises a JSON access: no other dialect's text has <c>(page-</c>.</summary>
-    [Theory]
-    [MemberData(nameof(OtherDialectCases))]
-    public void OtherDialects_AreNotParenthesised(string celExpr, string dialectName)
-    {
-        Convert(celExpr, dialectName).Should().NotContain("(page-", "CEL '{0}' [{1}]", celExpr, dialectName);
-    }
-
-    [Fact]
-    public void PostgreSql_IsUnchanged()
-    {
-        Convert("age > 30 && page.title == \"test\"", TestDialects.PostgreSql)
-            .Should().Be("age > 30 AND page->>'title' = 'test'");
-        Convert("\"test\" == page.title", TestDialects.PostgreSql).Should().Be("'test' = page->>'title'");
     }
 
     private static string Convert(string celExpr, string dialectName)

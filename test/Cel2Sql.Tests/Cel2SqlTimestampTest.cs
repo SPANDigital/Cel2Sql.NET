@@ -12,24 +12,8 @@ public class Cel2SqlTimestampTest
 {
     public static IEnumerable<object[]> TimestampCases()
     {
-        // duration_second: MySQL/DuckDB/BQ use INTERVAL n UNIT, PG quotes it (INTERVAL 'n UNIT'), SQLite uses a datetime() modifier
-        yield return Case("duration_second", "duration(\"10s\")", TestDialects.PostgreSql, "INTERVAL '10 SECOND'");
-        yield return Case("duration_second", "duration(\"10s\")", TestDialects.MySql, "INTERVAL 10 SECOND");
-        yield return Case("duration_second", "duration(\"10s\")", TestDialects.Sqlite, "'+10 seconds'");
-        yield return Case("duration_second", "duration(\"10s\")", TestDialects.DuckDb, "INTERVAL 10 SECOND");
-        yield return Case("duration_second", "duration(\"10s\")", TestDialects.BigQuery, "INTERVAL 10 SECOND");
-
-        yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.PostgreSql, "INTERVAL '61 MINUTE'");
-        yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.MySql, "INTERVAL 61 MINUTE");
-        yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.Sqlite, "'+61 minutes'");
-        yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.DuckDb, "INTERVAL 61 MINUTE");
-        yield return Case("duration_minute", "duration(\"1h1m\")", TestDialects.BigQuery, "INTERVAL 61 MINUTE");
-
-        yield return Case("duration_hour", "duration(\"60m\")", TestDialects.PostgreSql, "INTERVAL '1 HOUR'");
-        yield return Case("duration_hour", "duration(\"60m\")", TestDialects.MySql, "INTERVAL 1 HOUR");
-        yield return Case("duration_hour", "duration(\"60m\")", TestDialects.Sqlite, "'+1 hours'");
-        yield return Case("duration_hour", "duration(\"60m\")", TestDialects.DuckDb, "INTERVAL 1 HOUR");
-        yield return Case("duration_hour", "duration(\"60m\")", TestDialects.BigQuery, "INTERVAL 1 HOUR");
+        // duration("10s"), duration("1h1m"), duration("60m") and created_at.getSeconds() on all 5
+        // dialects are asserted by the conformance suite (conformance/cases/timestamps.yaml).
 
         // duration_negative: DuckDB's parser rejects INTERVAL -30 MINUTE on every version, so the
         // negative quantity is parenthesized there. The other dialects accept the sign as it is.
@@ -41,13 +25,6 @@ public class Cel2SqlTimestampTest
             "created_at - INTERVAL (-90) SECOND < created_at");
         yield return Case("timestamp_plus_negative_duration", "created_at + duration(\"-2h\") < created_at", TestDialects.DuckDb,
             "created_at + INTERVAL (-2) HOUR < created_at");
-
-        // getSeconds: EXTRACT vs strftime
-        yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.PostgreSql, "FLOOR(EXTRACT(SECOND FROM created_at))");
-        yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.MySql, "EXTRACT(SECOND FROM created_at)");
-        yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.Sqlite, "CAST(strftime('%S', created_at) AS INTEGER)");
-        yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.DuckDb, "EXTRACT(SECOND FROM created_at)");
-        yield return Case("timestamp_getSeconds", "created_at.getSeconds()", TestDialects.BigQuery, "EXTRACT(SECOND FROM created_at)");
 
         yield return Case("timestamp_getMinutes", "created_at.getMinutes()", TestDialects.PostgreSql, "EXTRACT(MINUTE FROM created_at)");
         yield return Case("timestamp_getMinutes", "created_at.getMinutes()", TestDialects.MySql, "EXTRACT(MINUTE FROM created_at)");

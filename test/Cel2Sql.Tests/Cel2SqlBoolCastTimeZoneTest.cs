@@ -56,15 +56,7 @@ public class Cel2SqlBoolCastTimeZoneTest
 
     // --- int(bool) ---------------------------------------------------------------------
 
-    [Theory]
-    [InlineData(TestDialects.PostgreSql, "CAST(adult AS INTEGER) = 1")]
-    [InlineData(TestDialects.MySql, "CAST(adult AS SIGNED) = 1")]
-    [InlineData(TestDialects.Sqlite, "CAST(adult AS INTEGER) = 1")]
-    [InlineData(TestDialects.DuckDb, "CAST(adult AS BIGINT) = 1")]
-    [InlineData(TestDialects.BigQuery, "CAST(adult AS INT64) = 1")]
-    [InlineData(TestDialects.Spark, "CAST(adult AS BIGINT) = 1")]
-    public void IntOfBoolVariable(string dialect, string expected) =>
-        Sql("int(adult) == 1", dialect).Should().Be(expected);
+    // int(adult) == 1 on every dialect: casts/cast_int_bool_column in the conformance suite.
 
     [Fact]
     public void IntOfBoolExpressionOnPostgres()
@@ -163,21 +155,8 @@ public class Cel2SqlBoolCastTimeZoneTest
         Sql("size(bytes(name)) == 4", dialect).Should().StartWith(comparison.Substring(0, comparison.IndexOf('(') + 1));
     }
 
-    /// <summary>
-    /// A bytes literal inside size() has nothing else to give it a type, so it is written as
-    /// a binary value by itself: on PostgreSQL and DuckDB an untyped '\x...' is text, and
-    /// its length would count the characters of the escape. On DuckDB every byte is escaped,
-    /// because a string cast to BLOB reads \xHH as one byte and any other character as itself.
-    /// </summary>
-    [Theory]
-    [InlineData(TestDialects.PostgreSql, "LENGTH('\\xc3ab'::bytea) = 2")]
-    [InlineData(TestDialects.MySql, "LENGTH(X'c3ab') = 2")]
-    [InlineData(TestDialects.Sqlite, "LENGTH(X'c3ab') = 2")]
-    [InlineData(TestDialects.DuckDb, "octet_length('\\xC3\\xAB'::BLOB) = 2")]
-    [InlineData(TestDialects.BigQuery, "LENGTH(b\"\\303\\253\") = 2")]
-    [InlineData(TestDialects.Spark, "LENGTH(X'C3AB') = 2")]
-    public void ABytesLiteralInsideSizeIsTyped(string dialect, string expected) =>
-        Sql("size(b\"\\xc3\\xab\") == 2", dialect).Should().Be(expected);
+    // A bytes literal inside size() is written as a binary value by itself, on every dialect:
+    // strings/size_bytes_literal in the conformance suite.
 
     [Theory]
     [InlineData(TestDialects.PostgreSql, "LENGTH('\\x27615c00'::bytea) = 4")]
@@ -235,10 +214,8 @@ public class Cel2SqlBoolCastTimeZoneTest
         Sql($"created_at.{accessor}()", TestDialects.MySql).Should().NotContain("CONVERT_TZ");
     }
 
-    [Fact]
-    public void MySqlGetHoursWithZone() =>
-        Sql("created_at.getHours(\"Asia/Tokyo\") == 19", TestDialects.MySql)
-            .Should().Be("EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) = 19");
+    // getHours("Asia/Tokyo") on MySQL, PostgreSQL, DuckDB, BigQuery and Spark:
+    // timestamps/timestamp_getHours_withTimezone* in the conformance suite.
 
     [Theory]
     [MemberData(nameof(Accessors))]
@@ -253,13 +230,4 @@ public class Cel2SqlBoolCastTimeZoneTest
         // Without a zone the accessor still converts.
         Sql($"created_at.{accessor}()", TestDialects.Sqlite).Should().Contain("strftime(");
     }
-
-    [Theory]
-    [InlineData(TestDialects.PostgreSql)]
-    [InlineData(TestDialects.DuckDb)]
-    [InlineData(TestDialects.BigQuery)]
-    [InlineData(TestDialects.Spark)]
-    public void OtherDialectsKeepAtTimeZone(string dialect) =>
-        Sql("created_at.getHours(\"Asia/Tokyo\")", dialect)
-            .Should().Be("EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')");
 }

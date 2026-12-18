@@ -12,26 +12,9 @@ public class Cel2SqlParameterizedTest
 {
     public static IEnumerable<object[]> ParameterizedCases()
     {
-        // simple_string_equality
-        yield return Case("simple_string_equality", "name == \"John\"", TestDialects.PostgreSql, "name = $1", new object?[] { "John" });
-        yield return Case("simple_string_equality", "name == \"John\"", TestDialects.MySql, "name = ?", new object?[] { "John" });
-        yield return Case("simple_string_equality", "name == \"John\"", TestDialects.Sqlite, "name = ?", new object?[] { "John" });
-        yield return Case("simple_string_equality", "name == \"John\"", TestDialects.DuckDb, "name = $1", new object?[] { "John" });
-        yield return Case("simple_string_equality", "name == \"John\"", TestDialects.BigQuery, "name = @p1", new object?[] { "John" });
-
-        // multiple_params
-        yield return Case("multiple_params", "name == \"John\" && name != \"Jane\"", TestDialects.PostgreSql, "name = $1 AND name != $2", new object?[] { "John", "Jane" });
-        yield return Case("multiple_params", "name == \"John\" && name != \"Jane\"", TestDialects.MySql, "name = ? AND name != ?", new object?[] { "John", "Jane" });
-        yield return Case("multiple_params", "name == \"John\" && name != \"Jane\"", TestDialects.Sqlite, "name = ? AND name != ?", new object?[] { "John", "Jane" });
-        yield return Case("multiple_params", "name == \"John\" && name != \"Jane\"", TestDialects.DuckDb, "name = $1 AND name != $2", new object?[] { "John", "Jane" });
-        yield return Case("multiple_params", "name == \"John\" && name != \"Jane\"", TestDialects.BigQuery, "name = @p1 AND name != @p2", new object?[] { "John", "Jane" });
-
-        // integer_equality
-        yield return Case("integer_equality", "age == 18", TestDialects.PostgreSql, "age = $1", new object?[] { 18L });
-        yield return Case("integer_equality", "age == 18", TestDialects.MySql, "age = ?", new object?[] { 18L });
-        yield return Case("integer_equality", "age == 18", TestDialects.Sqlite, "age = ?", new object?[] { 18L });
-        yield return Case("integer_equality", "age == 18", TestDialects.DuckDb, "age = $1", new object?[] { 18L });
-        yield return Case("integer_equality", "age == 18", TestDialects.BigQuery, "age = @p1", new object?[] { 18L });
+        // A string, two strings, an int, and active == true inlined are asserted, SQL and values,
+        // by the conformance suite (conformance/cases/parameterized.yaml). The rows below still
+        // check that an int is bound as a long (mixed_params_and_inlined).
 
         // double_equality
         yield return Case("double_equality", "height == 1.75", TestDialects.PostgreSql, "height = $1", new object?[] { 1.75 });
@@ -39,13 +22,6 @@ public class Cel2SqlParameterizedTest
         yield return Case("double_equality", "height == 1.75", TestDialects.Sqlite, "height = ?", new object?[] { 1.75 });
         yield return Case("double_equality", "height == 1.75", TestDialects.DuckDb, "height = $1", new object?[] { 1.75 });
         yield return Case("double_equality", "height == 1.75", TestDialects.BigQuery, "height = @p1", new object?[] { 1.75 });
-
-        // boolean_inline_true: booleans are never parameterized
-        yield return Case("boolean_inline_true", "active == true", TestDialects.PostgreSql, "active IS TRUE", Array.Empty<object?>());
-        yield return Case("boolean_inline_true", "active == true", TestDialects.MySql, "active IS TRUE", Array.Empty<object?>());
-        yield return Case("boolean_inline_true", "active == true", TestDialects.Sqlite, "active IS TRUE", Array.Empty<object?>());
-        yield return Case("boolean_inline_true", "active == true", TestDialects.DuckDb, "active IS TRUE", Array.Empty<object?>());
-        yield return Case("boolean_inline_true", "active == true", TestDialects.BigQuery, "active IS TRUE", Array.Empty<object?>());
 
         // boolean_inline_false: booleans are never parameterized
         yield return Case("boolean_inline_false", "active == false", TestDialects.PostgreSql, "active IS FALSE", Array.Empty<object?>());

@@ -147,8 +147,6 @@ public abstract class OperatorFormsTestBase
 
     protected void AssertSplitSelects() => AssertSelects("name.split(\" \").size() == 3", 4);
 
-    protected void AssertSplitUnsupported() => AssertUnsupported("name.split(\" \").size() == 3");
-
     protected void AssertRegexUnsupported()
     {
         AssertUnsupported("name.matches(\"(?i)^alice$\")");
@@ -194,8 +192,6 @@ public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixtur
     [Fact] public void ListConcat() => AssertListConcat();
     /// <summary>REGEXP_LIKE(x, p, 'i') for (?i): REGEXP alone follows the case-sensitive collation.</summary>
     [Fact] public void Regex() => AssertRegex();
-    /// <summary>MySQL has no function that splits a string into an array.</summary>
-    [Fact] public void Split() => AssertSplitUnsupported();
 }
 
 public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixture<SqliteFixture>
@@ -215,7 +211,8 @@ public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     // List concatenation is not run: SQLite has no function that joins two JSON arrays, and the
     // suite does not assert a SQLite form (operators/list_concat_literals_membership).
     [Fact] public void Regex() => AssertRegexUnsupported();
-    [Fact] public void Split() => AssertSplitUnsupported();
+    // MySQL and SQLite refuse split() in both conversions: strings/split_size in the conformance
+    // suite. The suite has no bound-parameter rows check for it, so PostgreSQL and DuckDB keep Split.
 }
 
 public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixture<DuckDbFixture>
