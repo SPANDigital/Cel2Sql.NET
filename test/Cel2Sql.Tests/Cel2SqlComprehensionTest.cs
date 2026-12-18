@@ -1,48 +1,41 @@
 using AwesomeAssertions;
+using Cel2Sql.Errors;
 using Xunit;
 
 namespace Cel2Sql.Tests;
 
 /// <summary>
-/// Comprehension tests covering all(), exists(), exists_one(), filter(), and map()
-/// macros on lists on MySQL and SQLite. Mirrors Cel2SqlComprehensionTest.java. The same
-/// macros on PostgreSQL, DuckDB and BigQuery are asserted by the conformance suite
-/// (conformance/cases/comprehensions.yaml), which expects a different SQL shape on MySQL and
-/// SQLite (gaps.yaml).
+/// Comprehension tests for what the conformance suite (conformance/cases/comprehensions.yaml)
+/// does not assert: filter() and map() as values on MySQL, where the suite has no MySQL form,
+/// and the forms the converter writes for a comprehension over map() or filter() results and
+/// for the nesting limit beyond the suite's cases. Mirrors Cel2SqlComprehensionTest.java.
+/// all(), exists() and exists_one() on every dialect, and filter() and map() on the others,
+/// are asserted by the suite.
 /// </summary>
 public class Cel2SqlComprehensionTest
 {
     public static IEnumerable<object[]> ComprehensionCases()
     {
-        // all: NOT EXISTS with UNNEST/json_each
-        yield return Case("all", "string_list.all(x, x != \"bad\")", TestDialects.MySql,
-            "(SELECT COUNT(*) FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t WHERE NOT (x != 'bad')) = 0");
-        yield return Case("all", "string_list.all(x, x != \"bad\")", TestDialects.Sqlite,
-            "NOT EXISTS (SELECT 1 FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE NOT (x != 'bad'))");
-
-        // exists: EXISTS with UNNEST/json_each
-        yield return Case("exists", "string_list.exists(x, x == \"good\")", TestDialects.MySql,
-            "(SELECT COUNT(*) FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t WHERE x = 'good') > 0");
-        yield return Case("exists", "string_list.exists(x, x == \"good\")", TestDialects.Sqlite,
-            "EXISTS (SELECT 1 FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x = 'good')");
-
-        // exists_one: COUNT subquery
-        yield return Case("exists_one", "string_list.exists_one(x, x == \"unique\")", TestDialects.MySql,
-            "(SELECT COUNT(*) FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t WHERE x = 'unique') = 1");
-        yield return Case("exists_one", "string_list.exists_one(x, x == \"unique\")", TestDialects.Sqlite,
-            "(SELECT COUNT(*) FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x = 'unique') = 1");
-
-        // filter: ARRAY subquery / json_group_array
+        // filter: JSON_ARRAYAGG over JSON_TABLE ... AS x, the element is x.value
         yield return Case("filter", "string_list.filter(x, x != \"bad\")", TestDialects.MySql,
-            "(SELECT JSON_ARRAYAGG(x) FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t WHERE x != 'bad')");
-        yield return Case("filter", "string_list.filter(x, x != \"bad\")", TestDialects.Sqlite,
-            "(SELECT json_group_array(x) FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x != 'bad')");
+            "(SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value != 'bad')");
 
-        // map_transform: ARRAY subquery with transform / json_group_array
+        // map_transform: JSON_ARRAYAGG with the transform
         yield return Case("map_transform", "string_list.map(x, x + \"_suffix\")", TestDialects.MySql,
-            "(SELECT JSON_ARRAYAGG(CONCAT(x, '_suffix')) FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS jt) AS _t)");
-        yield return Case("map_transform", "string_list.map(x, x + \"_suffix\")", TestDialects.Sqlite,
-            "(SELECT json_group_array(x || '_suffix') FROM (SELECT value AS x FROM json_each(string_list)) AS _t)");
+            "(SELECT JSON_ARRAYAGG(CONCAT(x.value, '_suffix')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x)");
+
+        // all() over the result of filter() on MySQL: the filtered elements are a derived
+        // table, because a subquery in the argument of JSON_TABLE does not see the row.
+        yield return Case("filter_then_all", "string_list.filter(x, x != \"bad\").all(y, y == \"good\")", TestDialects.MySql,
+            "(SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value != 'bad') AS y WHERE NOT (y.value = 'good')) = 0");
+
+        // A derived table over a derived table: map() of filter(), then exists().
+        yield return Case("filter_map_exists", "string_list.filter(x, x != \"bad\").map(y, y + \"!\").exists(z, z == \"good!\")", TestDialects.MySql,
+            "(SELECT COUNT(*) FROM (SELECT CONCAT(y.value, '!') AS value FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value != 'bad') AS y) AS z WHERE z.value = 'good!') > 0");
+
+        // The iteration variable shadows a column of the same name.
+        yield return Case("shadowing", "string_list.exists(name, name == \"a\")", TestDialects.Sqlite,
+            "EXISTS (SELECT 1 FROM json_each(string_list) AS name WHERE name.value = 'a')");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>
@@ -55,5 +48,24 @@ public class Cel2SqlComprehensionTest
         var ast = CelTestEnv.Compile(celExpr);
         var sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)));
         sql.Should().Be(expectedSql, "{0}: CEL '{1}' [{2}]", name, celExpr, dialectName);
+    }
+
+    /// <summary>
+    /// A comprehension in the source of another counts at the level where it is written: a
+    /// filter() that is the source of the third level is a fourth (SPEC.md, "Limits"), on MySQL,
+    /// where it is a derived table, as elsewhere.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.MySql)]
+    [InlineData(TestDialects.PostgreSql)]
+    public void ComprehensionInASourceCountsTowardsTheLimit(string dialectName)
+    {
+        string three = "string_list.exists(a, string_list.filter(x, x != a).exists(c, c == a))";
+        string four = "string_list.exists(a, string_list.exists(b, string_list.filter(x, x != a).exists(c, c == b)))";
+        Cel2SqlConverter.Convert(CelTestEnv.Compile(three), o => o.WithDialect(TestDialects.Get(dialectName)))
+            .Should().NotBeNullOrEmpty();
+        var act = () => Cel2SqlConverter.Convert(CelTestEnv.Compile(four), o => o.WithDialect(TestDialects.Get(dialectName)));
+        act.Should().Throw<ConversionException>()
+            .Which.UserMessage.Should().Be(ErrorMessages.ComprehensionDepthExceeded);
     }
 }

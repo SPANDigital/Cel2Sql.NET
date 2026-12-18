@@ -68,14 +68,34 @@ public interface IDialect
     /// <summary>
     /// Writes the concatenation of two lists, CEL's <c>list + list</c>: <c>a || b</c>, or
     /// <c>JSON_MERGE_PRESERVE(a, b)</c> on MySQL, where lists are JSON and <c>||</c> is a
-    /// logical OR.
+    /// logical OR. SQLite throws: its lists are JSON text, it has no function that joins two
+    /// JSON arrays, and <c>||</c> would join the texts into something that is not JSON.
     /// </summary>
     void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
+    /// <summary>
+    /// Writes the concatenation of a LIKE pattern computed in SQL with a literal wildcard:
+    /// <c>p || '%'</c>, or <c>CONCAT(p, '%')</c> on MySQL, where <c>||</c> is a logical OR.
+    /// Used for <c>startsWith</c>/<c>endsWith</c> with an argument that is not a literal.
+    /// </summary>
+    void WriteLikePatternConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
+
     // --- Type Casting ---
 
-    /// <summary>Writes a cast to numeric type.</summary>
-    void WriteCastToNumeric(StringBuilder w);
+    /// <summary>
+    /// Writes a JSON value whose CEL type is a number (extracted as text) as a number, the
+    /// same way wherever it appears (conformance SPEC.md, "JSON numbers"):
+    /// <c>(v)::numeric</c> on PostgreSQL, <c>(v)::DOUBLE</c> on DuckDB,
+    /// <c>CAST(v AS FLOAT64)</c> on BigQuery, <c>(v) + 0</c> on MySQL, SQLite and Spark.
+    /// </summary>
+    void WriteJsonNumber(StringBuilder w, SqlWriter writeValue);
+
+    /// <summary>
+    /// True when <see cref="WriteJsonNumber"/> writes a form with an operator at its top
+    /// level (<c>(v) + 0</c>). The converter then parenthesises it where it is an operand of
+    /// <c>*</c>, <c>/</c>, <c>%</c> or unary minus.
+    /// </summary>
+    bool JsonNumberHasTopLevelOperator { get; }
 
     /// <summary>Writes a type name for CAST expressions.</summary>
     void WriteTypeName(StringBuilder w, string celTypeName);
@@ -168,6 +188,27 @@ public interface IDialect
     /// </summary>
     bool JsonAccessNeedsParentheses { get; }
 
+    /// <summary>
+    /// True when a JSON access that is the right operand of string concatenation must be
+    /// parenthesised. PostgreSQL gives <c>||</c> and <c>-&gt;&gt;</c> the same precedence, left
+    /// to right, so <c>'x' || page-&gt;&gt;'title'</c> is <c>('x' || page)-&gt;&gt;'title'</c>.
+    /// (On a dialect where <see cref="JsonAccessNeedsParentheses"/> is true, a JSON access
+    /// that is an operand of <c>||</c> or of membership is parenthesised on either side.)
+    /// </summary>
+    bool JsonAccessNeedsParenthesesAfterConcat { get; }
+
+    /// <summary>
+    /// Writes the source of a comprehension over an array held in JSON, with its alias:
+    /// <c>jsonb_array_elements_text(x) AS v</c> on PostgreSQL,
+    /// <c>JSON_TABLE(text, ...) AS v</c> on MySQL, <c>json_each(x) AS v</c> on SQLite,
+    /// <c>UNNEST(CAST(x AS VARCHAR[])) AS _t(v)</c> on DuckDB,
+    /// <c>UNNEST(JSON_VALUE_ARRAY(x)) AS v</c> on BigQuery and
+    /// <c>EXPLODE(from_json(x, 'ARRAY&lt;STRING&gt;')) AS v</c> on Spark. Each element is text.
+    /// <paramref name="writeJson"/> writes the array as a JSON value, <paramref name="writeText"/>
+    /// as JSON text (MySQL <c>-&gt;&gt;</c>).
+    /// </summary>
+    void WriteJsonArrayComprehensionSource(StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar);
+
     // --- Timestamps ---
 
     /// <summary>Writes a duration/interval literal.</summary>
@@ -209,6 +250,20 @@ public interface IDialect
     /// <summary>Writes a string contains expression.</summary>
     void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle);
 
+    /// <summary>
+    /// Writes the 1-based position of <paramref name="writeNeedle"/> in
+    /// <paramref name="writeHaystack"/>, 0 when absent: <c>POSITION(n IN h)</c>, or
+    /// <c>INSTR(h, n)</c> on SQLite and <c>STRPOS(h, n)</c> on BigQuery, which have no
+    /// <c>POSITION(... IN ...)</c>.
+    /// </summary>
+    void WriteStringPosition(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack);
+
+    /// <summary>
+    /// Writes the reverse of a string, <c>REVERSE(x)</c>. SQLite, which has no such function,
+    /// throws.
+    /// </summary>
+    void WriteReverse(StringBuilder w, SqlWriter writeExpr);
+
     /// <summary>Writes a string split expression.</summary>
     void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
 
@@ -235,6 +290,24 @@ public interface IDialect
     /// Default implementation calls <see cref="WriteUnnest"/> and appends <c>AS iterVar</c>.
     /// </summary>
     void WriteComprehensionSource(StringBuilder w, SqlWriter writeSource, string iterVar);
+
+    /// <summary>
+    /// Writes a reference to the element of a comprehension, the iteration variable
+    /// <paramref name="iterVar"/>: the alias itself where the source names the element
+    /// (<c>UNNEST(...) AS x</c>), or <c>x.value</c> on MySQL and SQLite, whose sources
+    /// (<c>JSON_TABLE(...) AS x</c>, <c>json_each(...) AS x</c>) name a row.
+    /// </summary>
+    void WriteComprehensionElement(StringBuilder w, string iterVar);
+
+    /// <summary>
+    /// True when a comprehension over the result of <c>map()</c> or <c>filter()</c> must read
+    /// that result as a derived table, <c>(SELECT expr AS value FROM ... [WHERE ...]) AS y</c>,
+    /// instead of unnesting the array the inner comprehension builds. On MySQL a subquery in
+    /// the argument of JSON_TABLE does not see the row's columns ("Unknown column ... in 'a
+    /// table function argument'"). The derived table's column is <c>value</c>, which
+    /// <see cref="WriteComprehensionElement"/> must reference.
+    /// </summary>
+    bool ComprehensionOverListComprehensionNeedsDerivedTable { get; }
 
     /// <summary>
     /// Wraps a comprehension's existential subquery: <c>EXISTS (SELECT 1 FROM &lt;body&gt;)</c>.

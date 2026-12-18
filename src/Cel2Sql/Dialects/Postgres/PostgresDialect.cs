@@ -80,10 +80,15 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append("::numeric");
+        w.Append('(');
+        writeValue();
+        w.Append(")::numeric");
     }
+
+    /// <summary><c>||</c> and <c>-&gt;&gt;</c> have the same precedence, left to right.</summary>
+    public override bool JsonAccessNeedsParenthesesAfterConcat => true;
 
     /// <summary>
     /// PostgreSQL casts boolean to integer but has no cast from boolean to bigint

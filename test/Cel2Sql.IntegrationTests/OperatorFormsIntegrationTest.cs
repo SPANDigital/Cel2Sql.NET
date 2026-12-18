@@ -13,16 +13,19 @@ namespace Cel2Sql.IntegrationTests;
 /// with <c>a AND j</c> as the left operand), membership in a JSON list (DuckDB's
 /// <c>json_each</c> value is JSON), list concatenation (MySQL's <c>||</c> is a logical OR), a
 /// case-insensitive regex (MySQL's <c>REGEXP</c> follows the column's collation), a regex
-/// pattern from a column, and <c>split()</c>, which MySQL cannot do. Each check runs with inline
-/// SQL and with bound parameters.
+/// pattern from a column, and <c>split()</c>, which MySQL cannot do; and the forms v0.5.0 found
+/// wrong where the suite has no case of their own: JSON numbers under <c>*</c>, <c>%</c> and unary
+/// minus, <c>endsWith()</c> with a suffix that is not a literal, <c>indexOf()</c> with an offset
+/// and <c>lastIndexOf()</c>, and <c>all()</c> over the result of <c>filter()</c>. Each check runs
+/// with inline SQL and with bound parameters.
 ///
 /// The table <c>form_probe</c> has five rows:
 /// <list type="table">
-/// <item>1: Alice, 30, pattern <c>^A</c>, title home, labels x and y, tags admin, list a.</item>
-/// <item>2: alice, 17, pattern <c>^b</c>, no title, no labels, tags dev.</item>
-/// <item>3: Carol, 45, pattern <c>ro</c>, title about, labels xx and "x y", list unique.</item>
-/// <item>4: run test now, 33, no pattern, title test, no labels key, tags unique.</item>
-/// <item>5: Bob, 45, no pattern, title Best, labels x.</item>
+/// <item>1: Alice, 30, pattern <c>^A</c>, title home, labels x and y, tags admin, list a, suffix ice, counts a 2.</item>
+/// <item>2: alice, 17, pattern <c>^b</c>, no title, no labels, tags dev, suffix <c>%e</c>, counts a -3.</item>
+/// <item>3: Carol, 45, pattern <c>ro</c>, title about, labels xx and "x y", list unique, suffix ro, counts a 5.</item>
+/// <item>4: run test now, 33, no pattern, title test, no labels key, tags unique, suffix now, no counts.</item>
+/// <item>5: Bob, 45, no pattern, title Best, labels x, no suffix, counts a 0.</item>
 /// </list>
 /// MySQL's string columns compare case-sensitively (<c>utf8mb4_0900_as_cs</c>), as the suite's
 /// fixtures declare them.
@@ -41,8 +44,12 @@ public abstract class OperatorFormsTestBase
             .AddVariable("page", CelVarType.Map(s, s))
             .AddVariable("doc", CelVarType.Map(s, CelVarType.List(s)))
             .AddVariable("tags", CelVarType.List(s))
-            .AddVariable("string_list", CelVarType.List(s));
+            .AddVariable("string_list", CelVarType.List(s))
+            .AddVariable("suffix", s)
+            .AddVariable("counts", CelVarType.Map(s, CelVarType.Int));
         b.AddMemberFunction("split", "string_split_string", CelVarType.List(s), s, s);
+        b.AddMemberFunction("indexOf", "string_index_of_string_int", CelVarType.Int, s, s, CelVarType.Int);
+        b.AddMemberFunction("lastIndexOf", "string_last_index_of_string", CelVarType.Int, s, s);
         return b.Build();
     }
 
@@ -65,9 +72,12 @@ public abstract class OperatorFormsTestBase
         cmd.ExecuteNonQuery();
     }
 
-    private void AssertSelects(string cel, params int[] expectedIds)
+    private void AssertSelects(string cel, params int[] expectedIds) =>
+        AssertSelectsIn(new[] { false, true }, cel, expectedIds);
+
+    private void AssertSelectsIn(bool[] modes, string cel, params int[] expectedIds)
     {
-        foreach (bool parameterized in new[] { false, true })
+        foreach (bool parameterized in modes)
         {
             CelAst ast = Env.Compile(cel);
             var ids = new SortedSet<int>();
@@ -76,14 +86,14 @@ public abstract class OperatorFormsTestBase
             if (parameterized)
             {
                 ConvertResult result = Cel2SqlConverter.ConvertParameterized(ast, o => o
-                    .WithDialect(_fixture.Dialect).WithJsonVariables("page", "doc"));
+                    .WithDialect(_fixture.Dialect).WithJsonVariables("page", "doc", "counts"));
                 where = result.Sql;
                 cmd = _fixture.BuildParamCommand("SELECT id FROM form_probe WHERE " + where, result.Parameters);
             }
             else
             {
                 where = Cel2SqlConverter.Convert(ast, o => o
-                    .WithDialect(_fixture.Dialect).WithJsonVariables("page", "doc"));
+                    .WithDialect(_fixture.Dialect).WithJsonVariables("page", "doc", "counts"));
                 cmd = _fixture.Connection.CreateCommand();
                 cmd.CommandText = "SELECT id FROM form_probe WHERE " + where;
             }
@@ -102,9 +112,9 @@ public abstract class OperatorFormsTestBase
     private void AssertUnsupported(string cel)
     {
         CelAst ast = Env.Compile(cel);
-        var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(_fixture.Dialect));
+        var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(_fixture.Dialect).WithJsonVariables("page", "doc", "counts"));
         convert.Should().Throw<ConversionException>();
-        var parameterized = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(_fixture.Dialect));
+        var parameterized = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(_fixture.Dialect).WithJsonVariables("page", "doc", "counts"));
         parameterized.Should().Throw<ConversionException>();
     }
 
@@ -145,6 +155,43 @@ public abstract class OperatorFormsTestBase
         AssertSelects("age > 20 && name.matches(pattern)", 1, 3);
     }
 
+    /// <summary>
+    /// A JSON number (a value of a map&lt;string,int&gt;) is a number wherever it appears; its
+    /// <c>(x) + 0</c> form on MySQL and SQLite is parenthesised under <c>*</c>, <c>%</c> and unary minus.
+    /// </summary>
+    protected void AssertJsonNumbers()
+    {
+        AssertSelects("counts.a * 2 == 4", 1);
+        AssertSelects("-counts.a == 3", 2);
+        AssertSelects("counts.a % 2 == 1", 3);
+        AssertSelects("counts[\"a\"] + 1 == 6", 3);
+        AssertSelects("age > counts.a * 10", 1, 2, 5);
+    }
+
+    /// <summary>A suffix that is not a literal: its wildcards are escaped (row 2's %e is not a pattern).</summary>
+    protected void AssertEndsWithColumn() => AssertSelects("name.endsWith(suffix)", 1, 4);
+
+    /// <summary>indexOf() with an offset, through the dialect's position function.</summary>
+    protected void AssertIndexOfOffset() => AssertSelects("name.indexOf(\"o\", 2) == 3", 3);
+
+    /// <summary>
+    /// As <see cref="AssertIndexOfOffset"/>, with inline SQL only. On PostgreSQL the bound
+    /// offset is a bigint, and SUBSTRING(text, bigint) does not exist: a defect of its own,
+    /// older than this check and not yet fixed.
+    /// </summary>
+    protected void AssertIndexOfOffsetInline() => AssertSelectsIn(new[] { false }, "name.indexOf(\"o\", 2) == 3", 3);
+
+    protected void AssertLastIndexOf() => AssertSelects("name.lastIndexOf(\"o\") == 1", 5);
+
+    protected void AssertLastIndexOfUnsupported() => AssertUnsupported("name.lastIndexOf(\"o\") == 1");
+
+    /// <summary>
+    /// all() over the result of filter(): on MySQL a derived table, because a subquery in the
+    /// argument of JSON_TABLE does not see the row's columns.
+    /// </summary>
+    protected void AssertComprehensionOverFilter() =>
+        AssertSelects("string_list.filter(x, x != \"bad\").all(y, y == \"a\")", 1, 2, 4, 5);
+
     protected void AssertSplitSelects() => AssertSelects("name.split(\" \").size() == 3", 4);
 
     protected void AssertRegexUnsupported()
@@ -157,13 +204,13 @@ public abstract class OperatorFormsTestBase
 public sealed class PostgresOperatorFormsTest : OperatorFormsTestBase, IClassFixture<PostgresFixture>
 {
     public PostgresOperatorFormsTest(PostgresFixture fixture) : base(fixture,
-        "CREATE TABLE form_probe (id INTEGER PRIMARY KEY, name TEXT, age BIGINT, pattern TEXT, page JSONB, doc JSONB, tags TEXT[], string_list TEXT[])",
+        "CREATE TABLE form_probe (id INTEGER PRIMARY KEY, name TEXT, age BIGINT, pattern TEXT, page JSONB, doc JSONB, tags TEXT[], string_list TEXT[], suffix TEXT, counts JSONB)",
         "INSERT INTO form_probe VALUES "
-            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', ARRAY['admin'], ARRAY['a']), "
-            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', ARRAY['dev'], ARRAY[]::TEXT[]), "
-            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', ARRAY[]::TEXT[], ARRAY['unique']), "
-            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', ARRAY['unique'], ARRAY[]::TEXT[]), "
-            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', ARRAY[]::TEXT[], ARRAY[]::TEXT[])")
+            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', ARRAY['admin'], ARRAY['a'], 'ice', '{\"a\":2}'), "
+            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', ARRAY['dev'], ARRAY[]::TEXT[], '%e', '{\"a\":-3}'), "
+            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', ARRAY[]::TEXT[], ARRAY['unique'], 'ro', '{\"a\":5}'), "
+            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', ARRAY['unique'], ARRAY[]::TEXT[], 'now', '{}'), "
+            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', ARRAY[]::TEXT[], ARRAY[]::TEXT[], NULL, '{\"a\":0}')")
     { }
 
     [Fact] public void JsonAccess() => AssertJsonAccess();
@@ -171,19 +218,24 @@ public sealed class PostgresOperatorFormsTest : OperatorFormsTestBase, IClassFix
     [Fact] public void ListConcat() => AssertListConcat();
     [Fact] public void Regex() => AssertRegex();
     [Fact] public void Split() => AssertSplitSelects();
+    [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
+    [Fact] public void IndexOfOffset() => AssertIndexOfOffsetInline();
+    [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
+    [Fact] public void LastIndexOf() => AssertLastIndexOf();
 }
 
 public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixture<MySqlFixture>
 {
     public MySqlOperatorFormsTest(MySqlFixture fixture) : base(fixture,
         "CREATE TABLE form_probe (id INTEGER PRIMARY KEY, name VARCHAR(64) COLLATE utf8mb4_0900_as_cs, age BIGINT, "
-            + "pattern VARCHAR(64) COLLATE utf8mb4_0900_as_cs, page JSON, doc JSON, tags JSON, string_list JSON)",
+            + "pattern VARCHAR(64) COLLATE utf8mb4_0900_as_cs, page JSON, doc JSON, tags JSON, string_list JSON, suffix VARCHAR(64) COLLATE utf8mb4_0900_as_cs, counts JSON)",
         "INSERT INTO form_probe VALUES "
-            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', '[\"admin\"]', '[\"a\"]'), "
-            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', '[\"dev\"]', '[]'), "
-            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', '[]', '[\"unique\"]'), "
-            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', '[\"unique\"]', '[]'), "
-            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', '[]', '[]')")
+            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', '[\"admin\"]', '[\"a\"]', 'ice', '{\"a\":2}'), "
+            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', '[\"dev\"]', '[]', '%e', '{\"a\":-3}'), "
+            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', '[]', '[\"unique\"]', 'ro', '{\"a\":5}'), "
+            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', '[\"unique\"]', '[]', 'now', '{}'), "
+            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', '[]', '[]', NULL, '{\"a\":0}')")
     { }
 
     [Fact] public void JsonAccess() => AssertJsonAccess();
@@ -192,18 +244,23 @@ public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixtur
     [Fact] public void ListConcat() => AssertListConcat();
     /// <summary>REGEXP_LIKE(x, p, 'i') for (?i): REGEXP alone follows the case-sensitive collation.</summary>
     [Fact] public void Regex() => AssertRegex();
+    [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
+    [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
+    [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
+    [Fact] public void LastIndexOf() => AssertLastIndexOf();
 }
 
 public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixture<SqliteFixture>
 {
     public SqliteOperatorFormsTest(SqliteFixture fixture) : base(fixture,
-        "CREATE TABLE form_probe (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, pattern TEXT, page TEXT, doc TEXT, tags TEXT, string_list TEXT)",
+        "CREATE TABLE form_probe (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, pattern TEXT, page TEXT, doc TEXT, tags TEXT, string_list TEXT, suffix TEXT, counts TEXT)",
         "INSERT INTO form_probe VALUES "
-            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', '[\"admin\"]', '[\"a\"]'), "
-            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', '[\"dev\"]', '[]'), "
-            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', '[]', '[\"unique\"]'), "
-            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', '[\"unique\"]', '[]'), "
-            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', '[]', '[]')")
+            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', '[\"admin\"]', '[\"a\"]', 'ice', '{\"a\":2}'), "
+            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', '[\"dev\"]', '[]', '%e', '{\"a\":-3}'), "
+            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', '[]', '[\"unique\"]', 'ro', '{\"a\":5}'), "
+            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', '[\"unique\"]', '[]', 'now', '{}'), "
+            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', '[]', '[]', NULL, '{\"a\":0}')")
     { }
 
     [Fact] public void JsonAccess() => AssertJsonAccess();
@@ -213,18 +270,24 @@ public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     [Fact] public void Regex() => AssertRegexUnsupported();
     // MySQL and SQLite refuse split() in both conversions: strings/split_size in the conformance
     // suite. The suite has no bound-parameter rows check for it, so PostgreSQL and DuckDB keep Split.
+    [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
+    [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
+    [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
+    /// <summary>INSTR for the position; lastIndexOf() needs REVERSE, which SQLite does not have.</summary>
+    [Fact] public void LastIndexOfUnsupported() => AssertLastIndexOfUnsupported();
 }
 
 public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixture<DuckDbFixture>
 {
     public DuckDbOperatorFormsTest(DuckDbFixture fixture) : base(fixture,
-        "CREATE TABLE form_probe (id INTEGER PRIMARY KEY, name VARCHAR, age BIGINT, pattern VARCHAR, page JSON, doc JSON, tags VARCHAR[], string_list VARCHAR[])",
+        "CREATE TABLE form_probe (id INTEGER PRIMARY KEY, name VARCHAR, age BIGINT, pattern VARCHAR, page JSON, doc JSON, tags VARCHAR[], string_list VARCHAR[], suffix VARCHAR, counts JSON)",
         "INSERT INTO form_probe VALUES "
-            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', ['admin'], ['a']), "
-            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', ['dev'], []), "
-            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', [], ['unique']), "
-            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', ['unique'], []), "
-            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', [], [])")
+            + "(1, 'Alice', 30, '^A', '{\"title\":\"home\"}', '{\"labels\":[\"x\",\"y\"]}', ['admin'], ['a'], 'ice', '{\"a\":2}'), "
+            + "(2, 'alice', 17, '^b', '{}', '{\"labels\":[]}', ['dev'], [], '%e', '{\"a\":-3}'), "
+            + "(3, 'Carol', 45, 'ro', '{\"title\":\"about\"}', '{\"labels\":[\"xx\",\"x y\"]}', [], ['unique'], 'ro', '{\"a\":5}'), "
+            + "(4, 'run test now', 33, NULL, '{\"title\":\"test\"}', '{\"other\":[\"x\"]}', ['unique'], [], 'now', '{}'), "
+            + "(5, 'Bob', 45, NULL, '{\"title\":\"Best\"}', '{\"labels\":[\"x\"]}', [], [], NULL, '{\"a\":0}')")
     { }
 
     /// <summary>The access is parenthesised wherever something can stand to its left.</summary>
@@ -235,4 +298,9 @@ public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     /// <summary>regexp_matches, which searches the string on every version, for a column pattern too.</summary>
     [Fact] public void Regex() => AssertRegex();
     [Fact] public void Split() => AssertSplitSelects();
+    [Fact] public void JsonNumbers() => AssertJsonNumbers();
+    [Fact] public void EndsWithColumn() => AssertEndsWithColumn();
+    [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
+    [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
+    [Fact] public void LastIndexOf() => AssertLastIndexOf();
 }

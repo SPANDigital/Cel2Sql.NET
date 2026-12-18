@@ -107,12 +107,16 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
         // Spark has no postfix `::TYPE` cast; arithmetic coercion `+ 0` works
         // (same trick MySQL/SQLite use), forcing string→number coercion.
-        w.Append(" + 0");
+        w.Append('(');
+        writeValue();
+        w.Append(") + 0");
     }
+
+    public override bool JsonNumberHasTopLevelOperator => true;
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
     {
@@ -220,7 +224,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {
-        // Element type is fixed to STRING; numeric comparisons coerce via WriteCastToNumeric.
+        // Element type is fixed to STRING.
         w.Append("EXPLODE(from_json(");
         writeExpr();
         w.Append(", 'ARRAY<STRING>'))");

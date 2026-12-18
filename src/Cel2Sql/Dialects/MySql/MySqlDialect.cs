@@ -119,9 +119,23 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append(" + 0");
+        w.Append('(');
+        writeValue();
+        w.Append(") + 0");
+    }
+
+    public override bool JsonNumberHasTopLevelOperator => true;
+
+    /// <summary><c>CONCAT(p, '%')</c>: <c>||</c> is a logical OR on MySQL.</summary>
+    public override void WriteLikePatternConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        w.Append("CONCAT(");
+        writeLhs();
+        w.Append(", ");
+        writeRhs();
+        w.Append(')');
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -399,14 +413,28 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
-    /// JSON_TABLE is table-valued, so the value column is renamed to iterVar
-    /// through a derived table (JSON_TABLE itself requires an alias).
+    /// <c>JSON_TABLE(...) AS x</c> names a row whose column <c>value</c> is the element, so
+    /// the element is <c>x.value</c>.
     /// </summary>
-    public override void WriteComprehensionSource(StringBuilder w, SqlWriter writeSource, string iterVar)
+    public override void WriteComprehensionElement(StringBuilder w, string iterVar)
     {
-        w.Append("(SELECT value AS ").Append(iterVar).Append(" FROM ");
-        WriteUnnest(w, writeSource);
-        w.Append(" AS jt) AS _t");
+        w.Append(iterVar).Append(".value");
+    }
+
+    /// <summary>
+    /// A subquery in the argument of JSON_TABLE does not see the row's columns, so a
+    /// comprehension over map() or filter() reads their result as a derived table.
+    /// </summary>
+    public override bool ComprehensionOverListComprehensionNeedsDerivedTable => true;
+
+    /// <summary>
+    /// <c>JSON_TABLE(doc-&gt;&gt;'$.k', ...) AS v</c>: JSON_TABLE takes the array as JSON text.
+    /// </summary>
+    public override void WriteJsonArrayComprehensionSource(
+        StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+    {
+        WriteUnnest(w, writeText);
+        w.Append(" AS ").Append(iterVar);
     }
 
     /// <summary>

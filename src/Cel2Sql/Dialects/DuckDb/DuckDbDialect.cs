@@ -100,9 +100,11 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append("::DOUBLE");
+        w.Append('(');
+        writeValue();
+        w.Append(")::DOUBLE");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -380,6 +382,19 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     {
         WriteUnnest(w, writeSource);
         w.Append(" AS _t(").Append(iterVar).Append(')');
+    }
+
+    /// <summary>
+    /// <c>UNNEST(CAST(x AS VARCHAR[])) AS _t(v)</c>: the cast gives each element of the JSON
+    /// array as text without its quotes on 1.4.5 to 2.0.0. <c>json_each(x) AS v</c> would name
+    /// the row, a struct, and <c>UNNEST</c> of JSON fails.
+    /// </summary>
+    public override void WriteJsonArrayComprehensionSource(
+        StringBuilder w, bool isJsonb, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+    {
+        w.Append("UNNEST(CAST(");
+        writeJson();
+        w.Append(" AS VARCHAR[])) AS _t(").Append(iterVar).Append(')');
     }
 
     public override void WriteArraySubqueryOpen(StringBuilder w)
