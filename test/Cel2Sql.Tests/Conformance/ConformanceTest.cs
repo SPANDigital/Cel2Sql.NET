@@ -129,6 +129,34 @@ public class ConformanceTest
         }
     }
 
+    /// <summary>
+    /// The product environment (SPEC.md, "Row-typed variables"): each table under schemas is
+    /// an object type, the object&lt;product&gt; variable is typed with it, and the same schema
+    /// goes to WithSchemas with the JSON flags as the suite gives them.
+    /// </summary>
+    [Fact]
+    public void RowTypedEnvironmentIsBuilt()
+    {
+        SuiteEnvironment spec = Runner.Suite.Environments["product"];
+        CelEnvironment env = ConformanceEnvironments.Build(spec, stringsExtension: false);
+        Assert.NotNull(env.Compile("product.price > 1.0 && product.metadata.brand == \"Acme\" && \"x\" in product.tags"));
+        Assert.Throws<Errors.ConversionException>(() => env.Compile("product.no_such_column == 1"));
+        Assert.Throws<Errors.ConversionException>(() => env.Compile("product.name == 1"));
+
+        Schema.Schema schema = ConformanceEnvironments.Schemas(spec)["product"];
+        Schema.FieldSchema tags = schema.FindField("tags")!;
+        Assert.True(tags.Repeated && tags.IsJson && tags.IsJsonb && tags.Dimensions == 1 && tags.ElementType == "text");
+        Schema.FieldSchema attributes = schema.FindField("attributes")!;
+        Assert.True(attributes.IsJson && !attributes.IsJsonb && !attributes.Repeated);
+        Assert.Equal("", schema.FindField("keywords")!.ElementType);
+        Assert.False(schema.FindField("name")!.IsJson);
+        Assert.Empty(ConformanceEnvironments.Schemas(Runner.Suite.Environments["default"]));
+    }
+
+    [Fact]
+    public void MapTypeKnowsAnObjectTypeOfTheEnvironment() =>
+        Assert.NotNull(ConformanceEnvironments.MapType("object<product>", new HashSet<string> { "product" }));
+
     [Theory]
     [InlineData("string")]
     [InlineData("null")]

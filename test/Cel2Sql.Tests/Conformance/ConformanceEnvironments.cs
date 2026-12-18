@@ -1,5 +1,8 @@
 using System.Text.RegularExpressions;
 using Cel2Sql.Cel;
+using Cel2Sql.Dialects;
+using Cel2Sql.Schema;
+using SchemaType = Cel2Sql.Schema.Schema;
 
 namespace Cel2Sql.Conformance;
 
@@ -21,15 +24,27 @@ public static class ConformanceEnvironments
     public static CelEnvironment Build(SuiteEnvironment spec, bool stringsExtension)
     {
         CelEnvironmentBuilder builder = CelEnvironment.NewBuilder();
+        // SPEC.md, "Row-typed variables": each table under schemas is an object type whose
+        // fields are its columns, so that an object<name> variable can be declared.
+        foreach ((string table, List<Dictionary<string, string>> columns) in spec.Schemas)
+        {
+            builder.AddObjectType(table, columns.Select(col =>
+            {
+                string column = Column(col, "name", table);
+                CelVarType type = ColumnType(table, column, Column(col, "type", table));
+                return new KeyValuePair<string, CelVarType>(column, Flag(col, "repeated") ? CelVarType.List(type) : type);
+            }));
+        }
+        IReadOnlySet<string> objects = spec.Schemas.Keys.ToHashSet(StringComparer.Ordinal);
         foreach ((string name, string typeName) in spec.Variables.OrderBy(v => v.Key, StringComparer.Ordinal))
         {
-            builder.AddVariable(name, MapType(typeName));
+            builder.AddVariable(name, MapType(typeName, objects));
         }
         foreach (string signature in spec.Functions)
         {
             // SPEC.md: each listed function is declared as a global overload with that
             // signature. The call is translated, never evaluated, so it needs no implementation.
-            (string name, CelVarType[] args, CelVarType result) = ParseFunction(signature);
+            (string name, CelVarType[] args, CelVarType result) = ParseFunction(signature, objects);
             string overloadId = "conformance_" + Regex.Replace(signature, "[^A-Za-z0-9]+", "_").Trim('_');
             builder.AddFunction(name, overloadId, result, args);
         }
@@ -54,12 +69,85 @@ public static class ConformanceEnvironments
             .ToArray();
 
     /// <summary>
+    /// The environment's schemas, for <c>ConvertOptions.WithSchemas</c>, keyed by table name,
+    /// which is also the name of the <c>object&lt;table&gt;</c> variable. SPEC.md, "Row-typed
+    /// variables": <c>json</c> and <c>jsonb</c> are passed as they are, and a repeated column
+    /// has one dimension and the <c>element_type</c> the suite gives, or none.
+    /// </summary>
+    public static IReadOnlyDictionary<string, SchemaType> Schemas(SuiteEnvironment spec) =>
+        spec.Schemas.ToDictionary(
+            t => t.Key,
+            t => new SchemaType(t.Value.Select(col =>
+            {
+                bool repeated = Flag(col, "repeated");
+                return new FieldSchema(
+                    Column(col, "name", t.Key),
+                    Column(col, "type", t.Key),
+                    repeated,
+                    repeated ? 1 : 0,
+                    isJson: Flag(col, "json"),
+                    isJsonb: Flag(col, "jsonb"),
+                    elementType: col.GetValueOrDefault("element_type"));
+            }).ToList()),
+            StringComparer.Ordinal);
+
+    /// <summary>
+    /// The options a case is converted with: the dialect, and what building the environment
+    /// adds (SPEC.md): its <c>map&lt;K,V&gt;</c> variables named to <c>WithJsonVariables</c>
+    /// and its schemas passed to <c>WithSchemas</c>. Every other option is the default.
+    /// </summary>
+    public static Action<ConvertOptions> Options(SuiteEnvironment spec, IDialect? dialect)
+    {
+        string[] json = JsonVariables(spec);
+        IReadOnlyDictionary<string, SchemaType> schemas = Schemas(spec);
+        return o =>
+        {
+            if (dialect != null)
+            {
+                o.WithDialect(dialect);
+            }
+            o.WithJsonVariables(json);
+            if (schemas.Count > 0)
+            {
+                o.WithSchemas(schemas);
+            }
+        };
+    }
+
+    /// <summary>
+    /// The CEL type of a schema column, by the table of SPEC.md ("Row-typed variables"). Any
+    /// other column type throws, so that a suite that adds one is noticed.
+    /// </summary>
+    public static CelVarType ColumnType(string table, string column, string sqlType) => sqlType switch
+    {
+        "text" => CelVarType.String,
+        "double precision" => CelVarType.Double,
+        "json" or "jsonb" => CelVarType.Dyn,
+        _ => throw new NotSupportedException($"schema {table}, column {column}: unknown column type \"{sqlType}\""),
+    };
+
+    private static string Column(Dictionary<string, string> col, string key, string table) =>
+        col.TryGetValue(key, out string? v) && !string.IsNullOrWhiteSpace(v)
+            ? v
+            : throw new NotSupportedException($"schema {table}: a column has no {key}");
+
+    private static bool Flag(Dictionary<string, string> col, string key) =>
+        col.TryGetValue(key, out string? v) && bool.Parse(v);
+
+    /// <summary>
     /// Maps a neutral type name of the suite to a <see cref="CelVarType"/>.
     /// <c>null</c> becomes <c>dyn</c>, as SPEC.md prescribes for a port that cannot declare a
     /// variable of null type. Throws <see cref="NotSupportedException"/> for anything else
     /// that <see cref="CelVarType"/> cannot express, and for a name the runner does not know.
     /// </summary>
-    public static CelVarType MapType(string name)
+    public static CelVarType MapType(string name) => MapType(name, new HashSet<string>());
+
+    /// <summary>
+    /// As <see cref="MapType(string)"/>, and <c>object&lt;name&gt;</c> is the object type of
+    /// the table <c>name</c> when <paramref name="objects"/> holds it: a table under the
+    /// environment's schemas, which <see cref="Build"/> declares.
+    /// </summary>
+    public static CelVarType MapType(string name, IReadOnlySet<string> objects)
     {
         string n = name.Trim();
         switch (n)
@@ -84,7 +172,7 @@ public static class ConformanceEnvironments
             string inner = n.Substring(0, n.Length - 1);
             if (inner.StartsWith("list<", StringComparison.Ordinal))
             {
-                return CelVarType.List(MapType(inner.Substring("list<".Length)));
+                return CelVarType.List(MapType(inner.Substring("list<".Length), objects));
             }
             if (inner.StartsWith("map<", StringComparison.Ordinal))
             {
@@ -94,19 +182,28 @@ public static class ConformanceEnvironments
                 {
                     throw new NotSupportedException($"unknown type \"{n}\"");
                 }
-                return CelVarType.Map(MapType(body.Substring(0, comma)), MapType(body.Substring(comma + 1)));
+                return CelVarType.Map(MapType(body.Substring(0, comma), objects), MapType(body.Substring(comma + 1), objects));
             }
             if (inner.StartsWith("object<", StringComparison.Ordinal))
             {
-                throw new NotSupportedException(
-                    $"type \"{n}\": CelVarType has no object (table row) type (capability object-types)");
+                string table = inner.Substring("object<".Length).Trim();
+                if (!objects.Contains(table))
+                {
+                    throw new NotSupportedException(
+                        $"type \"{n}\" names table \"{table}\", which is not under the environment's schemas");
+                }
+                return CelVarType.Object(table);
             }
         }
         throw new NotSupportedException($"unknown type \"{n}\"");
     }
 
     /// <summary>Parses <c>name(argument types) -> result type</c>, mapping every type.</summary>
-    public static (string Name, CelVarType[] Args, CelVarType Result) ParseFunction(string signature)
+    public static (string Name, CelVarType[] Args, CelVarType Result) ParseFunction(string signature) =>
+        ParseFunction(signature, new HashSet<string>());
+
+    private static (string Name, CelVarType[] Args, CelVarType Result) ParseFunction(
+        string signature, IReadOnlySet<string> objects)
     {
         Match m = FunctionSignature.Match(signature);
         if (!m.Success)
@@ -118,10 +215,10 @@ public static class ConformanceEnvironments
         while (args.Length > 0)
         {
             int comma = TopLevelComma(args);
-            argTypes.Add(MapType(comma < 0 ? args : args.Substring(0, comma)));
+            argTypes.Add(MapType(comma < 0 ? args : args.Substring(0, comma), objects));
             args = comma < 0 ? "" : args.Substring(comma + 1).Trim();
         }
-        return (m.Groups["name"].Value, argTypes.ToArray(), MapType(m.Groups["result"].Value));
+        return (m.Groups["name"].Value, argTypes.ToArray(), MapType(m.Groups["result"].Value, objects));
     }
 
     /// <summary>The index of the first comma that is not inside angle brackets, or -1.</summary>
@@ -212,10 +309,12 @@ public static class ConformanceCapabilities
         new Probe("json", true,
             "WithJsonVariables and WithSchemas turn field access into JSON operators.",
             p => p.ConvertsJson()),
-        new Probe("object-types", false,
-            "CelVarType has no object type: its factories are String, Int, Uint, Bool, Double, " +
-            "Bytes, Timestamp, Duration, Dyn, List and Map.",
-            p => p.Builds("product")),
+        new Probe("object-types", true,
+            "CelEnvironmentBuilder.AddObjectType declares a table row as an object type, and " +
+            "CelVarType.Object types a variable with it: a column is found, and a name that is " +
+            "not a column is rejected at compile time.",
+            p => p.Converts("product", false, "product.price > 1.0", "product.price > 1")
+                && p.Rejects("product", "product.no_such_column == 1")),
         new Probe("sql-date-types", false,
             "No SQL DATE, TIME, DATETIME or INTERVAL types, and no date(), time(), datetime() " +
             "or interval() functions.",
@@ -258,9 +357,9 @@ public sealed class SuiteProbe
     {
         try
         {
-            CelAst ast = ConformanceEnvironments.Build(_suite.Environments[environment], stringsExtension).Compile(cel);
-            string[] json = ConformanceEnvironments.JsonVariables(_suite.Environments[environment]);
-            string sql = Cel2SqlConverter.Convert(ast, o => o.WithJsonVariables(json));
+            SuiteEnvironment spec = _suite.Environments[environment];
+            CelAst ast = ConformanceEnvironments.Build(spec, stringsExtension).Compile(cel);
+            string sql = Cel2SqlConverter.Convert(ast, ConformanceEnvironments.Options(spec, null));
             if (sql.Contains(fragment, StringComparison.Ordinal))
             {
                 return true;

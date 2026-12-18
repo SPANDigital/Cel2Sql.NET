@@ -181,9 +181,9 @@ internal sealed class Converter
     // The iteration variables of the comprehensions being written, innermost last. A
     // reference to one is written by IDialect.WriteComprehensionElement.
     private readonly List<string> _comprehensionVars = new();
-    // A JSON access to be written as text (->>) although its type is a list: the array a
-    // comprehension iterates, where the dialect asks for it as text (MySQL JSON_TABLE).
-    private long _jsonTextExtractionId = -1;
+    // The iteration variables whose elements are JSON values (objects inside a JSON array
+    // whose fields the comprehension reads), and whether each array is jsonb.
+    private readonly Dictionary<string, bool> _jsonElementVars = new(StringComparer.Ordinal);
 
     // Maximum length of a byte literal that may be inlined into SQL. Each
     // byte expands to roughly 4 characters (e.g. \xDE), so 10 000 bytes ≈ 40 KB
@@ -738,6 +738,25 @@ internal sealed class Converter
         CelExprNode operand = sel.Operand;
         string field = sel.Field;
 
+        // A path under the element of a comprehension whose elements are JSON values is tested
+        // as on a JSON column, with the element in place of the column.
+        string? rootName = GetRootIdentName(operand);
+        if (rootName != null && IsJSONElementVar(rootName))
+        {
+            bool elementIsJsonb = _jsonElementVars[rootName];
+            if (operand.Kind == CelExprKind.Select)
+            {
+                var path = new List<string> { field };
+                CelExprNode root = BuildJSONPathInternal(operand, path);
+                _dialect.WriteJsonExtractPath(_str, elementIsJsonb, path, () => Visit(root));
+            }
+            else
+            {
+                _dialect.WriteJsonExistence(_str, elementIsJsonb, field, () => Visit(operand));
+            }
+            return;
+        }
+
         // Check if this is a JSON field
         TableAndField? tf = GetTableAndFieldFromSelectChain(operand);
         if (tf != null)
@@ -749,10 +768,10 @@ internal sealed class Converter
                 // Check for nested JSON path
                 if (HasJSONFieldInChain(operand) && operand.Kind == CelExprKind.Select)
                 {
-                    // Nested JSON: build a path and use jsonb_extract_path_text IS NOT NULL
+                    // Nested JSON: build a path and test it with the dialect's path probe
                     var path = new List<string> { field };
                     CelExprNode root = BuildJSONPathInternal(operand, path);
-                    _dialect.WriteJsonExtractPath(_str, path, () => Visit(root));
+                    _dialect.WriteJsonExtractPath(_str, isJSONB, path, () => Visit(root));
                     return;
                 }
                 _dialect.WriteJsonExistence(_str, isJSONB, field, () => Visit(operand));
@@ -770,28 +789,41 @@ internal sealed class Converter
     /// <summary>
     /// Visits a JSON field access, building the appropriate -> or ->> operator chain.
     /// </summary>
-    private void VisitJSONSelect(CelExprNode expr)
-    {
-        _jsonAccessSteps++;
-        CelSelectNode sel = expr.Select();
-        bool isFinal = IsJSONTextExtraction(expr);
+    private void VisitJSONSelect(CelExprNode expr) => VisitJSONSelect(expr, IsJSONTextExtraction(expr));
 
-        if (IsNestedJSONAccess(sel.Operand))
+    /// <summary>
+    /// Writes the JSON field access <paramref name="expr"/>: the keys from the JSON value
+    /// (column, variable or JSON element) down to this field, through
+    /// <see cref="IDialect.WriteJsonPathAccess"/>. Every step but the last yields JSON;
+    /// <paramref name="isFinal"/> asks for the last as text, and false keeps it JSON, as where
+    /// the value is used as a JSON array.
+    /// </summary>
+    private void VisitJSONSelect(CelExprNode expr, bool isFinal)
+    {
+        var path = new List<string>();
+        CelExprNode b = expr;
+        while (b.Kind == CelExprKind.Select && ShouldUseJSONPath(b))
         {
-            // Intermediate JSON access: use ->
-            _dialect.WriteJsonFieldAccess(_str,
-                    () => VisitJSONSelect(sel.Operand),
-                    sel.Field,
-                    isFinal);
+            path.Insert(0, b.Select().Field);
+            b = b.Select().Operand;
         }
-        else
+        CelExprNode root = b;
+        _jsonAccessSteps += path.Count;
+        _dialect.WriteJsonPathAccess(_str, () => Visit(root), path, isFinal);
+    }
+
+    /// <summary>
+    /// Writes a list held in JSON as JSON, not as text (<c>doc-&gt;'labels'</c>), with the
+    /// parentheses of <see cref="WriteJsonAccess"/>; anything else is visited as it is.
+    /// </summary>
+    private void VisitJSONArray(CelExprNode expr, bool asText = false)
+    {
+        if (expr.Kind == CelExprKind.Select && ShouldUseJSONPath(expr))
         {
-            // First level JSON access
-            _dialect.WriteJsonFieldAccess(_str,
-                    () => Visit(sel.Operand),
-                    sel.Field,
-                    isFinal);
+            WriteJsonAccess(expr, () => VisitJSONSelect(expr, asText));
+            return;
         }
+        Visit(expr);
     }
 
     // ========================================================================
@@ -1460,7 +1492,8 @@ internal sealed class Converter
             {
                 bool isJSONB = fieldSchema.IsJsonb;
                 string jsonFunc = GetJSONArrayFunction(isJSONB, true);
-                _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => VisitInElement(elem), () => Visit(collection));
+                // An array inside a JSON column is reached as JSON, not as text.
+                _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => VisitInElement(elem), () => VisitJSONArray(collection));
                 return;
             }
         }
@@ -1674,28 +1707,12 @@ internal sealed class Converter
 
         CelTypeRef? targetType = GetType(target);
 
-        // JSON array size
-        if (ShouldUseJSONPath(target))
+        // JSON array size: a column the schema marks as a repeated JSON column, or a list
+        // inside a JSON column or variable, which is read as JSON, not as text.
+        if ((IsSchemaJSONValue(target) && IsJSONArrayField(target))
+            || (IsListType(targetType) && ShouldUseJSONPath(target)))
         {
-            TableAndField? tf = GetTableAndFieldFromSelectChain(target);
-            if (tf != null)
-            {
-                FieldSchema? fieldSchema = FindFieldSchema(tf.Table, tf.Field);
-                if (fieldSchema != null && (fieldSchema.IsJson || fieldSchema.IsJsonb))
-                {
-                    if (IsJSONArrayField(target))
-                    {
-                        _dialect.WriteJsonArrayLength(_str, () => Visit(target));
-                        return;
-                    }
-                }
-            }
-        }
-
-        // A list held in JSON (a JSON variable or JSON column): its length as a JSON array.
-        if (IsListType(targetType) && ShouldUseJSONPath(target))
-        {
-            _dialect.WriteJsonArrayLength(_str, () => Visit(target));
+            _dialect.WriteJsonArrayLength(_str, () => VisitJSONArray(target));
             return;
         }
 
@@ -2617,18 +2634,21 @@ internal sealed class Converter
             CelComprehensionNode comp = expr.Comprehension();
             ComprehensionKind kind = IdentifyComprehension(comp);
 
-            switch (kind)
+            WithElementMode(comp, () =>
             {
-                case ComprehensionKind.ALL: VisitComprehensionAll(comp); break;
-                case ComprehensionKind.EXISTS: VisitComprehensionExists(comp); break;
-                case ComprehensionKind.EXISTS_ONE: VisitComprehensionExistsOne(comp); break;
-                case ComprehensionKind.MAP: VisitComprehensionMap(comp); break;
-                case ComprehensionKind.FILTER: VisitComprehensionFilter(comp); break;
-                default:
-                    throw ConversionException.Of(
-                        ErrorMessages.UnsupportedComprehension,
-                        "unsupported comprehension pattern");
-            }
+                switch (kind)
+                {
+                    case ComprehensionKind.ALL: VisitComprehensionAll(comp); break;
+                    case ComprehensionKind.EXISTS: VisitComprehensionExists(comp); break;
+                    case ComprehensionKind.EXISTS_ONE: VisitComprehensionExistsOne(comp); break;
+                    case ComprehensionKind.MAP: VisitComprehensionMap(comp); break;
+                    case ComprehensionKind.FILTER: VisitComprehensionFilter(comp); break;
+                    default:
+                        throw ConversionException.Of(
+                            ErrorMessages.UnsupportedComprehension,
+                            "unsupported comprehension pattern");
+                }
+            });
         }
         finally
         {
@@ -2650,6 +2670,115 @@ internal sealed class Converter
             throw ConversionException.Of(
                     ErrorMessages.ComprehensionDepthExceeded,
                     "comprehension nesting depth " + (_comprehensionDepth + 1) + " exceeds maximum of " + MAX_COMPREHENSION_DEPTH);
+        }
+    }
+
+    /// <summary>
+    /// Writes a comprehension with its element variable recorded in <see cref="_jsonElementVars"/>
+    /// when its elements are JSON values, and not recorded otherwise (an outer variable of the
+    /// same name is hidden), then restores what was recorded before.
+    /// </summary>
+    private void WithElementMode(CelComprehensionNode comp, Action body)
+    {
+        string iterVar = comp.IterVar;
+        bool had = _jsonElementVars.TryGetValue(iterVar, out bool before);
+        bool? jsonb = JsonElementsOf(comp);
+        if (jsonb.HasValue)
+        {
+            _jsonElementVars[iterVar] = jsonb.Value;
+        }
+        else
+        {
+            _jsonElementVars.Remove(iterVar);
+        }
+        try
+        {
+            body();
+        }
+        finally
+        {
+            if (had)
+            {
+                _jsonElementVars[iterVar] = before;
+            }
+            else
+            {
+                _jsonElementVars.Remove(iterVar);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the elements of a comprehension are JSON values: it ranges over an array held in
+    /// JSON and reads a field of its element (<c>items.exists(i, has(i.sku.code))</c>), so the
+    /// elements are objects. Returns whether the array is jsonb, or null when the elements are
+    /// not JSON values; elements compared as they are, such as strings, are taken as text.
+    /// </summary>
+    private bool? JsonElementsOf(CelComprehensionNode comp)
+    {
+        CelExprNode range = comp.IterRange;
+        if (!IsJSONArrayRange(range) || !SelectsFieldOf(comp.LoopStep, comp.IterVar))
+        {
+            return null;
+        }
+        return IsJsonbSource(range);
+    }
+
+    /// <summary>Whether <paramref name="expr"/> selects a field of the variable <paramref name="name"/>, <c>name.f</c>, anywhere in it.</summary>
+    private static bool SelectsFieldOf(CelExprNode expr, string name)
+    {
+        switch (expr.Kind)
+        {
+            case CelExprKind.Select:
+            {
+                CelExprNode operand = expr.Select().Operand;
+                if (operand.Kind == CelExprKind.Ident && operand.Ident().Name == name)
+                {
+                    return true;
+                }
+                return SelectsFieldOf(operand, name);
+            }
+            case CelExprKind.Call:
+            {
+                CelCallNode call = expr.Call();
+                if (call.Target != null && SelectsFieldOf(call.Target, name))
+                {
+                    return true;
+                }
+                return call.Args.Any(a => SelectsFieldOf(a, name));
+            }
+            case CelExprKind.List:
+                return expr.List().Elements.Any(e => SelectsFieldOf(e, name));
+            case CelExprKind.Map:
+                return expr.Map().Entries.Any(e => SelectsFieldOf(e.Key, name) || SelectsFieldOf(e.Value, name));
+            case CelExprKind.Comprehension:
+            {
+                CelComprehensionNode c = expr.Comprehension();
+                return SelectsFieldOf(c.IterRange, name) || SelectsFieldOf(c.LoopStep, name)
+                    || SelectsFieldOf(c.LoopCondition, name) || SelectsFieldOf(c.Result, name);
+            }
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Writes the predicate of a comprehension, the condition of the <c>WHERE</c> of its
+    /// subquery, with <paramref name="iterVar"/> in scope. That condition is a whole expression:
+    /// nothing precedes its first token, so on DuckDB a JSON access that begins it is left bare,
+    /// <c>... AS _t(v) WHERE v-&gt;&gt;'color' = 'red'</c>.
+    /// </summary>
+    private void VisitConditionWithElement(string iterVar, CelExprNode predicate)
+    {
+        long savedGroupStart = _groupStartId;
+        _groupStartId = predicate.Id;
+        try
+        {
+            WithIterVar(iterVar, () => Visit(predicate));
+        }
+        finally
+        {
+            _groupStartId = savedGroupStart;
         }
     }
 
@@ -2676,17 +2805,16 @@ internal sealed class Converter
     /// </summary>
     private void WriteComprehensionSource(CelExprNode iterRange, string iterVar)
     {
-        if (ShouldUseJSONPath(iterRange) && (IsListType(GetType(iterRange)) || IsJSONArrayField(iterRange)))
+        if (IsJSONArrayRange(iterRange))
         {
-            _dialect.WriteJsonArrayComprehensionSource(_str, IsJsonbSource(iterRange),
-                    () => Visit(iterRange),
-                    () =>
-                    {
-                        long saved = _jsonTextExtractionId;
-                        _jsonTextExtractionId = iterRange.Id;
-                        try { Visit(iterRange); }
-                        finally { _jsonTextExtractionId = saved; }
-                    },
+            // The array is read as JSON (or as JSON text, where the dialect asks for that), and
+            // its elements as text unless they are JSON values (JsonElementsOf).
+            bool elementsAreJson = _jsonElementVars.TryGetValue(iterVar, out bool elementsJsonb);
+            _dialect.WriteJsonArrayComprehensionSource(_str,
+                    elementsAreJson ? elementsJsonb : IsJsonbSource(iterRange),
+                    asText: !elementsAreJson,
+                    () => VisitJSONArray(iterRange),
+                    () => VisitJSONArray(iterRange, asText: true),
                     iterVar);
             return;
         }
@@ -2701,23 +2829,27 @@ internal sealed class Converter
                 try
                 {
                     // (SELECT <element or transform> AS value FROM <source> [WHERE <predicate>]) AS iterVar
-                    _str.Append("(SELECT ");
-                    if (kind == ComprehensionKind.MAP)
+                    WithElementMode(inner, () =>
                     {
-                        WithIterVar(inner.IterVar, () => Visit(ExtractMapTransform(inner.LoopStep, inner.AccuVar)));
-                    }
-                    else
-                    {
-                        _dialect.WriteComprehensionElement(_str, inner.IterVar);
-                    }
-                    _str.Append(" AS value FROM ");
-                    WriteComprehensionSource(inner.IterRange, inner.IterVar);
-                    if (kind == ComprehensionKind.FILTER)
-                    {
-                        _str.Append(" WHERE ");
-                        WithIterVar(inner.IterVar, () => Visit(ExtractFilterPredicate(inner.LoopStep)));
-                    }
-                    _str.Append(") AS ").Append(iterVar);
+                        _str.Append("(SELECT ");
+                        if (kind == ComprehensionKind.MAP)
+                        {
+                            WithIterVar(inner.IterVar, () => Visit(ExtractMapTransform(inner.LoopStep, inner.AccuVar)));
+                        }
+                        else
+                        {
+                            _dialect.WriteComprehensionElement(_str, inner.IterVar);
+                        }
+                        _str.Append(" AS value FROM ");
+                        WriteComprehensionSource(inner.IterRange, inner.IterVar);
+                        if (kind == ComprehensionKind.FILTER)
+                        {
+                            _str.Append(" WHERE ");
+                            VisitConditionWithElement(inner.IterVar, ExtractFilterPredicate(inner.LoopStep));
+                        }
+                        _str.Append(')');
+                    });
+                    _str.Append(" AS ").Append(iterVar);
                 }
                 finally
                 {
@@ -2735,6 +2867,11 @@ internal sealed class Converter
     /// </summary>
     private bool IsJsonbSource(CelExprNode expr)
     {
+        string? root = GetRootIdentName(expr);
+        if (root != null && IsJSONElementVar(root))
+        {
+            return _jsonElementVars[root];
+        }
         TableAndField? tf = GetTableAndFieldFromSelectChain(expr);
         if (tf != null)
         {
@@ -2873,7 +3010,7 @@ internal sealed class Converter
         {
             WriteComprehensionSource(iterRange, iterVar);
             _str.Append(" WHERE NOT (");
-            WithIterVar(iterVar, () => Visit(predicate));
+            VisitConditionWithElement(iterVar, predicate);
             _str.Append(')');
         });
     }
@@ -2892,7 +3029,7 @@ internal sealed class Converter
         {
             WriteComprehensionSource(iterRange, iterVar);
             _str.Append(" WHERE ");
-            WithIterVar(iterVar, () => Visit(predicate));
+            VisitConditionWithElement(iterVar, predicate);
         });
     }
 
@@ -2909,7 +3046,7 @@ internal sealed class Converter
         _str.Append("(SELECT COUNT(*) FROM ");
         WriteComprehensionSource(iterRange, iterVar);
         _str.Append(" WHERE ");
-        WithIterVar(iterVar, () => Visit(predicate));
+        VisitConditionWithElement(iterVar, predicate);
         _str.Append(") = 1");
     }
 
@@ -2947,7 +3084,7 @@ internal sealed class Converter
         _str.Append(" FROM ");
         WriteComprehensionSource(iterRange, iterVar);
         _str.Append(" WHERE ");
-        WithIterVar(iterVar, () => Visit(predicate));
+        VisitConditionWithElement(iterVar, predicate);
         _str.Append(')');
     }
 
@@ -3069,15 +3206,61 @@ internal sealed class Converter
         {
             return true;
         }
+        // A field of the element of a comprehension whose elements are JSON values.
+        if (root != null && IsJSONElementVar(root))
+        {
+            return true;
+        }
         if (_schemas == null || _schemas.Count == 0) return false;
         if (expr.Kind != CelExprKind.Select) return false;
 
-        // Walk up the chain to find the root field
-        TableAndField? tf = GetTableAndFieldFromSelectChain(expr);
-        if (tf == null) return false;
+        // A step into JSON: the operand is the JSON column itself or a value inside it.
+        // table.column is the column, not a key of a JSON value called table.
+        return IsSchemaJSONValue(expr.Select().Operand);
+    }
 
-        FieldSchema? fieldSchema = FindFieldSchema(tf.Table, tf.Field);
-        return fieldSchema != null && fieldSchema.IsJson;
+    /// <summary>
+    /// True when the expression is a column that the schema marks as JSON
+    /// (<c>table.column</c>), or a field reached through one (<c>table.column.key...</c>).
+    /// </summary>
+    private bool IsSchemaJSONValue(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Select || expr.Select().TestOnly) return false;
+        CelExprNode operand = expr.Select().Operand;
+        if (operand.Kind == CelExprKind.Ident)
+        {
+            FieldSchema? fieldSchema = FindFieldSchema(operand.Ident().Name, expr.Select().Field);
+            return fieldSchema != null && fieldSchema.IsJson;
+        }
+        return IsSchemaJSONValue(operand);
+    }
+
+    /// <summary>Whether <paramref name="name"/> is the element variable of a comprehension whose elements are JSON values.</summary>
+    private bool IsJSONElementVar(string name) =>
+        _jsonElementVars.ContainsKey(name) && _comprehensionVars.Contains(name);
+
+    /// <summary>
+    /// True for a list held in JSON: a JSON column the schema marks as holding an array, or a
+    /// list-typed value inside a JSON column or variable (<c>doc.labels</c>).
+    /// </summary>
+    private bool IsJSONArrayValue(CelExprNode expr)
+    {
+        if (!IsListType(GetType(expr))) return false;
+        return ShouldUseJSONPath(expr) || IsSchemaJSONValue(expr);
+    }
+
+    /// <summary>
+    /// True for the range of a comprehension that is an array held in JSON: a list-typed one
+    /// (<see cref="IsJSONArrayValue"/>), or a value reached through a JSON column or variable
+    /// whose CEL type is <c>dyn</c> (<c>product.metadata.labels</c>). A comprehension can range
+    /// only over a list or a map, and a JSON value is not a map here, so such a value is a list.
+    /// </summary>
+    private bool IsJSONArrayRange(CelExprNode range)
+    {
+        if (IsJSONArrayValue(range)) return true;
+        CelTypeRef? type = GetType(range);
+        return type != null && type.Kind == CelTypeKind.Dyn
+            && range.Kind == CelExprKind.Select && ShouldUseJSONPath(range);
     }
 
     /// <summary>
@@ -3136,7 +3319,6 @@ internal sealed class Converter
         // If this expression's result is used in a comparison or string context, extract as text
         // For now, the default is to extract as text (->>) for the final access
         // A non-final access (intermediate) uses -> to preserve JSON type
-        if (expr.Id == _jsonTextExtractionId) return true;
         CelTypeRef? type = GetType(expr);
         return type != null && type.Kind != CelTypeKind.Map && type.Kind != CelTypeKind.List;
     }
