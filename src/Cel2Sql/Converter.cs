@@ -1815,16 +1815,30 @@ internal sealed class Converter
         }
         else
         {
-            // indexOf(substr, offset)
+            // indexOf(substr, offset) (conformance SPEC.md, "indexOf with an offset"): search
+            // SUBSTRING(s, offset + 1) and add the offset back. A literal offset is folded
+            // into the position, SUBSTRING(s, 4) for 3, as substring() folds a literal start;
+            // long.MaxValue, whose + 1 does not fit, is left to SQL.
             CelExprNode offset = call.Args[1];
             CheckNonNegativeOffset(offset, "indexOf");
+            bool foldOffset = offset.Kind == CelExprKind.Constant
+                    && offset.Constant().Kind == CelConstantKind.Int64Value
+                    && offset.Constant().Int64Value < long.MaxValue;
             void WriteRest()
             {
                 _str.Append("SUBSTRING(");
                 Visit(target);
                 _str.Append(", ");
-                _dialect.WriteSubstringIntArg(_str, () => Visit(offset), grouped: false);
-                _str.Append(" + 1)");
+                if (foldOffset)
+                {
+                    _str.Append(offset.Constant().Int64Value + 1);
+                }
+                else
+                {
+                    _dialect.WriteSubstringIntArg(_str, () => Visit(offset), grouped: false);
+                    _str.Append(" + 1");
+                }
+                _str.Append(')');
             }
             _str.Append("CASE WHEN ");
             _dialect.WriteStringPosition(_str, () => Visit(needle), WriteRest);
