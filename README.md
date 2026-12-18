@@ -18,7 +18,7 @@ A .NET library that converts [CEL (Common Expression Language)](https://cel.dev/
 ## Features
 
 - **6 SQL dialects** &mdash; PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Apache Spark
-- **Parameterized queries** &mdash; safe placeholder-based output to prevent SQL injection
+- **Parameterized queries** &mdash; literal values become bound parameters instead of SQL text
 - **Index analysis** &mdash; dialect-specific index recommendations for your query patterns
 - **JSON/JSONB support** &mdash; field access, existence checks, array operations
 - **Array comprehensions** &mdash; `all`, `exists`, `exists_one`, `map`, `filter`
@@ -28,14 +28,18 @@ A .NET library that converts [CEL (Common Expression Language)](https://cel.dev/
 
 ## Installation
 
+Cel2Sql.NET has not been released to NuGet yet. Until the first tagged release, build it
+from source and add a project reference:
+
 ```bash
-dotnet add package Cel2Sql
+git clone https://github.com/SPANDigital/Cel2Sql.NET.git
+dotnet add <your-project>.csproj reference Cel2Sql.NET/src/Cel2Sql/Cel2Sql.csproj
 ```
 
-Or add a `PackageReference` to your project file:
+Or add a `ProjectReference` to your project file:
 
 ```xml
-<PackageReference Include="Cel2Sql" Version="1.0.0" />
+<ProjectReference Include="path/to/Cel2Sql.NET/src/Cel2Sql/Cel2Sql.csproj" />
 ```
 
 **Requirements:** .NET 8.0 or later.
@@ -90,7 +94,7 @@ string spark  = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new SparkDialec
 
 ### Parameterized Queries
 
-Literal values are replaced with placeholders and returned separately, keeping your queries safe from injection:
+Literal values are replaced with placeholders and returned separately, so they reach the database as bound parameters and never as SQL text:
 
 ```csharp
 using Cel2Sql;
@@ -112,6 +116,15 @@ IReadOnlyList<object?> parameters = result.Parameters;
 ```
 
 Booleans and nulls are always inlined (never parameterized) so the database can plan the query optimally.
+
+A few string constants are written into the SQL text in both modes, because they shape the
+query itself: `matches()` regex patterns, constant `startsWith()` / `endsWith()` patterns,
+`format()` format strings, `duration()` values and JSON field names. They are escaped as
+string literals for the target dialect, including the backslash on MySQL, BigQuery and
+Spark, where it is an escape character inside a quoted string. That escaping assumes each
+database's default settings: `NO_BACKSLASH_ESCAPES` off on MySQL,
+`standard_conforming_strings` on in PostgreSQL, and
+`spark.sql.parser.escapedStringLiterals` off on Spark.
 
 ## Advanced Usage
 
@@ -166,6 +179,54 @@ string sql = Cel2SqlConverter.Convert(ast, o => o
     .WithDialect(new PostgresDialect())
     .WithSchemas(new Dictionary<string, Schema> { ["default"] = schema }));
 ```
+
+### Row-typed variables (object types)
+
+A variable can be typed as a row of a table: declare the table as an object type, one CEL type
+per column, with `AddObjectType`, and the variable with `CelVarType.Object`. A column is then
+typed by the declaration, and a name that is not a column is rejected when the expression is
+compiled. Pass the table's `Schema` under the variable's name to `WithSchemas`, so that the
+columns held as JSON become JSON access:
+
+```csharp
+CelEnvironment env = CelEnvironment.NewBuilder()
+    .AddObjectType("product",
+        ("name", CelVarType.String),
+        ("price", CelVarType.Double),
+        ("metadata", CelVarType.Dyn),                      // a jsonb column
+        ("tags", CelVarType.List(CelVarType.String)),      // a jsonb array
+        ("items", CelVarType.List(CelVarType.Dyn)))        // a jsonb array of objects
+    .AddVariable("product", CelVarType.Object("product"))
+    .Build();
+
+var schemas = new Dictionary<string, Schema>
+{
+    ["product"] = new Schema(new[]
+    {
+        new FieldSchema("name", "text"),
+        new FieldSchema("price", "double precision"),
+        new FieldSchema("metadata", "jsonb", isJson: true, isJsonb: true),
+        new FieldSchema("tags", "jsonb", repeated: true, dimensions: 1, isJson: true, isJsonb: true, elementType: "text"),
+        new FieldSchema("items", "jsonb", repeated: true, dimensions: 1, isJson: true, isJsonb: true, elementType: "jsonb"),
+    }),
+};
+
+CelAst ast = env.Compile(
+    "product.price > 1.5 && product.metadata.specs.color == \"red\" && product.items.exists(i, has(i.sku.code))");
+string sql = Cel2SqlConverter.Convert(ast, o => o.WithSchemas(schemas));
+// product.price > 1.5 AND product.metadata->'specs'->>'color' = 'red'
+//   AND EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE jsonb_extract_path(i, 'sku', 'code') IS NOT NULL)
+
+env.Compile("product.no_such_column == 1");   // throws ConversionException
+```
+
+`product.column` is the qualified column, so the SQL runs where the table (or an alias) is named
+`product`. Only the last step of a nested JSON access is extracted as text; MySQL writes the
+path as one (`product.metadata->>'$.specs.color'`), BigQuery uses `JSON_QUERY` for the inner
+steps. A comprehension over a JSON array gives its elements as text, or as JSON values when it
+reads fields of them (`i.sku.code`). An object type may have a field of another object type
+declared on the same builder; `Build()` throws for an object type that is not declared. The type
+is for type-checking only: an expression is translated, never evaluated.
 
 ### Configuration Options
 
@@ -233,9 +294,83 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Timestamp extraction | `getFullYear`, `getMonth`, `getDate`, `getDayOfMonth`, `getDayOfYear`, `getDayOfWeek`, `getHours`, `getMinutes`, `getSeconds`, `getMilliseconds` |
 | Comprehensions | `all`, `exists`, `exists_one`, `map`, `filter` |
 
+> **Timestamp accessors follow the CEL language definition** &mdash; `getMonth()` is 0 to 11,
+> `getDate()` 1 to 31, `getDayOfMonth()` 0 to 30, `getDayOfWeek()` 0 for Sunday, `getDayOfYear()`
+> counts from 0, `getSeconds()` is a whole number and `getMilliseconds()` 0 to 999. The SQL
+> adjusts where the database counts differently (`EXTRACT(MONTH FROM x) - 1`). With a zone
+> argument, such as `getHours("Asia/Tokyo")`, the value is taken in that zone; SQLite has no
+> time zone data and throws.
+
+> **Functions the CEL standard library does not declare** &mdash; `int(bool)` and `bool(int)` are
+> translated to casts, but CEL itself has no such overloads, so declare them on the environment:
+> `builder.AddFunction("int", "bool_to_int", CelVarType.Int, CelVarType.Bool)`. Member functions
+> such as `format` are declared with `AddMemberFunction`.
+
 > **Note on `format()`** &mdash; supported on PostgreSQL (via `FORMAT()`), BigQuery (via `FORMAT()`),
 > SQLite and DuckDB (via `printf()`). MySQL throws because it has no printf-style FORMAT.
 > Only `%s`, `%d`, `%f` specifiers are accepted; format strings are bounded to 1000 characters.
+
+> **Note on `split()`** &mdash; MySQL and SQLite throw a `ConversionException` ("Unsupported
+> operation"): neither has a function that splits a string into an array.
+
+> **Not on SQLite** &mdash; list concatenation (`a + b` on lists), `reverse()` and `lastIndexOf()`
+> throw a `ConversionException` ("Unsupported operation") on SQLite: its lists are JSON text and it
+> has no function that joins two JSON arrays (`||` would join the texts into something that is
+> not JSON), and it has no `REVERSE` function. `indexOf()` uses `INSTR` there and `STRPOS` on
+> BigQuery, neither of which has `POSITION(... IN ...)`.
+
+> **`indexOf()` and `lastIndexOf()` with an offset, and `substring()`** &mdash;
+> `s.indexOf(sub, offset)` searches `SUBSTRING(s, offset + 1)` and adds the offset back, so a match
+> that starts at the offset counts and an offset at or past the end gives -1; a literal offset is
+> folded into the position, `SUBSTRING(s, 4)` for 3, in the parameterized conversion too.
+> `s.lastIndexOf(sub, offset)` is the
+> last match that starts at or before `offset`, as in CEL: the SQL tests
+> `LENGTH(s) > offset` (an offset at or past the end gives -1) and searches the prefix
+> `SUBSTRING(s, 1, offset + LENGTH(sub))`, so a match that starts at the offset counts. A literal
+> negative offset of `lastIndexOf()` or `indexOf()`, an error in CEL, throws a
+> `ConversionException` ("Invalid function arguments"); before, it converted to SQL. In
+> `s.substring(start, end)` a start that is not a literal is subtracted whole in the length,
+> `LENGTH(name) - (LENGTH(name) - 2)`; on PostgreSQL each bound that is not an integer literal is
+> `CAST(x AS INTEGER)`, since `SUBSTRING` takes only `integer` there.
+
+> **Double literals** &mdash; a CEL double is written with a decimal point or an exponent, in its
+> shortest round-trip form: `2.0` is `2.0` and `50000.50` is `50000.5`, and from 1e17 up or below
+> 1e-4 .NET's exponent form (`1E+17`, `1E-05`). Before, a whole number lost its point (`7.0 / 4.0`
+> was `7 / 4`), which is integer division on PostgreSQL and SQLite and overflows a 32-bit integer
+> in `100000 * 100000` on PostgreSQL and DuckDB (conformance SPEC.md, "Double literals"). A
+> parameterized double is bound as a `double`.
+
+> **JSON numbers** &mdash; a JSON value whose CEL type is a number, such as a value of a
+> `map<string,int>` JSON variable, is made a number wherever it appears: `(x->>'k')::numeric`
+> (PostgreSQL), `(x->>'k')::DOUBLE` (DuckDB), `CAST(JSON_VALUE(x, '$.k') AS FLOAT64)` (BigQuery),
+> `(...) + 0` (MySQL, SQLite, Spark). A JSON value whose CEL type is `dyn` (a field of a JSON
+> column, or of an element of a JSON list in a comprehension) gets the same form when it is
+> compared with a number, is an operand of arithmetic with one, or is negated:
+> `product.items.exists(i, i.qty * 1.5 > 14.5)` is `((i->>'qty')::numeric) * 1.5 > 14.5` on
+> PostgreSQL. As an operand of `*`, `/`, `%` or unary minus the form is in parentheses on every
+> dialect. A list held in JSON is sized and iterated as a JSON array
+> (`jsonb_array_length`, `jsonb_array_elements_text`, `UNNEST(CAST(x AS VARCHAR[]))` on DuckDB,
+> `JSON_VALUE_ARRAY` on BigQuery, `from_json` on Spark).
+
+> **Comprehensions** &mdash; at most three may be nested inside each other; a fourth throws
+> `ConversionException` ("Comprehension nesting exceeds maximum depth"). On MySQL and SQLite the
+> source is `JSON_TABLE(...) AS x` / `json_each(...) AS x` and the element is `x.value`; on MySQL a
+> comprehension over the result of `map()` or `filter()` reads it as a derived table, because a
+> subquery in the argument of `JSON_TABLE` does not see the row's columns.
+
+> **Regex** &mdash; a `(?i)` pattern ignores case on every dialect that supports regex: `~*` on
+> PostgreSQL, `REGEXP_LIKE(x, p, 'i')` on MySQL (whose `REGEXP` follows the column's collation),
+> the `'i'` option of `regexp_matches` on DuckDB, and the flag kept in the pattern on BigQuery and
+> Spark, whose engines read it. A pattern that is not a literal, such as a column
+> (`name.matches(pattern)`), is passed to the engine unchanged with the same operator or function.
+
+> **JSON access on DuckDB** &mdash; before DuckDB 2.0, `->` and `->>` bind more loosely than whatever
+> stands to their left, so `age > 30 AND page->>'title' = 'test'` fails there. On DuckDB a JSON
+> access is written in parentheses wherever something can precede it:
+> `age > 30 AND (page->>'title') = 'test'`, `'test' = (page->>'title')`. It stays bare as the left
+> operand of a comparison that is the whole condition or a whole parenthesised group
+> (`page->>'title' = 'test'`, `NOT (page->>'title' = 'test')`) and as a function argument; a
+> chain of two or more steps is always parenthesised.
 
 ## Supported Dialects
 
@@ -245,8 +380,26 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` |
 | Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) |
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
-| Regex | `~` / `~*` | `REGEXP` | unsupported | `~` / `~*` | `REGEXP_CONTAINS()` | `RLIKE` (Java regex) |
-| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>` | `JSON_VALUE` | `get_json_object` |
+| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept |
+| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` |
+| `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` |
+| `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` |
+| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` |
+| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` |
+| JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` |
+| JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` |
+| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` |
+| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` |
+| Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` |
+| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
+| `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` |
+| `getDayOfWeek` (0 = Sunday) | `EXTRACT(DOW ...)` | `DAYOFWEEK(x) - 1` | `strftime('%w')` | `EXTRACT(DOW ...)` | `(EXTRACT(DAYOFWEEK ...) - 1)` | `(dayofweek(x) - 1)` |
+| `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` |
+| `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `second(x)` |
+| `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) |
+| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` |
+| Negative duration | `INTERVAL '-30 MINUTE'` | `INTERVAL -30 MINUTE` | `'-30 minutes'` modifier | `INTERVAL (-30) MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` |
 | Index advisor | yes | yes | yes | yes | yes | no (storage-specific) |
 
 ## CEL Expression Examples
@@ -275,12 +428,37 @@ Cel2Sql.NET enforces several caps to keep generated SQL safe and bounded:
 | SQL output length | 50 000 chars | `WithMaxOutputLength(int)` | Cap total generated SQL size |
 | Byte literal length (inline mode) | 10 000 bytes | constant | Prevent CWE-400 hex expansion (parameterized mode bypasses this &mdash; bytes go straight to the parameter list) |
 | `format()` string length | 1 000 chars | constant | Bound expansion in formatted SQL |
+| Comprehension nesting | 3 | constant | Each level is a correlated subquery (conformance SPEC.md, "Limits") |
 
 ## Error Handling
 
 Conversion failures throw `ConversionException` (in `Cel2Sql.Errors`), which separates a
 `UserMessage` (safe to surface to end users) from `InternalDetails` (for logs only) &mdash;
 the CWE-209 pattern.
+
+## Conformance Suite
+
+Cel2Sql.NET is checked against the [cel2sql conformance suite](https://github.com/SPANDigital/cel2sql-conformance),
+the test cases it shares with the Go original and the Java and Python ports. Each case is a CEL
+expression, the SQL it must become on each dialect, and the rows that SQL must select on a real
+database.
+
+- `conformance/` holds a pinned copy of the suite (`cases/`, `environments.yaml`, `fixtures/`) at
+  the ref in `conformance/VERSION`. `scripts/sync-conformance.sh [ref]` replaces it.
+- `conformance/gaps.yaml` lists the cases this library is known to fail, each with the reason.
+  A failure that is not listed fails the build, and so does a listed case that passes: close a
+  gap by fixing the library and removing its entry in the same change.
+- The text, parameter and error checks run with the unit tests; the rows checks run with the
+  integration tests on PostgreSQL, MySQL, SQLite and DuckDB.
+
+```bash
+dotnet test test/Cel2Sql.Tests/Cel2Sql.Tests.csproj --filter "FullyQualifiedName~Conformance"
+dotnet test test/Cel2Sql.IntegrationTests/Cel2Sql.IntegrationTests.csproj --filter "FullyQualifiedName~Conformance"
+```
+
+A case the library is known to fail, and a case that is not asserted (the `opensearch` dialect,
+which this library does not implement, or a capability it lacks), is reported as a skipped test
+with the reason. Add `--logger "console;verbosity=detailed"` to see the per-dialect summary.
 
 ## Origin
 

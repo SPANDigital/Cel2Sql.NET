@@ -17,27 +17,25 @@ public class Cel2SqlSparkTest
 {
     private static IDialect Spark => TestDialects.Get(TestDialects.Spark);
 
+    // The Spark forms the conformance suite asserts with the same CEL (active == true,
+    // null_var == null, name.startsWith("a"), [1, 2, 3][0] == 1, size(string_list) and
+    // name in ["a", "b", "c"]) are not repeated here.
     public static IEnumerable<object[]> SparkBasicTests()
     {
         // Comparisons + boolean/null inlining behave the same as other dialects.
         yield return new object[] { "string_eq", "name == \"Alice\"", "name = 'Alice'" };
         yield return new object[] { "int_gt", "age > 21", "age > 21" };
-        yield return new object[] { "bool_true", "active == true", "active IS TRUE" };
-        yield return new object[] { "null_check", "null_var == null", "null_var IS NULL" };
         yield return new object[] { "and_logic", "age > 18 && active", "age > 18 AND active" };
         yield return new object[] { "or_logic", "name == \"a\" || name == \"b\"", "name = 'a' OR name = 'b'" };
 
         // String functions: concat() / RLIKE / LOCATE / LIKE.
         yield return new object[] { "concat", "name + \"_x\"", "concat(name, '_x')" };
         yield return new object[] { "contains", "name.contains(\"li\")", "LOCATE('li', name) > 0" };
-        yield return new object[] { "starts_with", "name.startsWith(\"a\")", "name LIKE 'a%' ESCAPE '\\\\'" };
         yield return new object[] { "ends_with", "name.endsWith(\"e\")", "name LIKE '%e' ESCAPE '\\\\'" };
         yield return new object[] { "regex_match", "name.matches(\"^a.*z$\")", "name RLIKE '^a.*z$'" };
 
         // Arrays: array literal / array_contains / COALESCE(size).
-        yield return new object[] { "array_literal", "[1, 2, 3][0] == 1", "array(1, 2, 3)[0] = 1" };
         yield return new object[] { "array_membership", "\"x\" in tags", "array_contains(tags, 'x')" };
-        yield return new object[] { "array_size", "size(string_list)", "COALESCE(size(string_list), 0)" };
         yield return new object[] { "array_size_method", "string_list.size()", "COALESCE(size(string_list), 0)" };
 
         // Timestamps: EXTRACT(... FROM ts), with the dayofweek -1 adjustment.
@@ -142,12 +140,6 @@ public class Cel2SqlSparkTest
 
     public static IEnumerable<object[]> SparkInListTests()
     {
-        yield return new object[]
-        {
-            "string_in_literal",
-            "name in [\"a\", \"b\", \"c\"]",
-            "array_contains(array('a', 'b', 'c'), name)"
-        };
         yield return new object[]
         {
             "int_in_literal",

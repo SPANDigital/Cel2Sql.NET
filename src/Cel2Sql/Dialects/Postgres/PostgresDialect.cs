@@ -27,6 +27,16 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append('\'');
     }
 
+    /// <summary>
+    /// <c>'\x...'::bytea</c>. An untyped <c>'\x...'</c> is text unless something, such as a
+    /// comparison with a bytea, gives it a type, and <c>LENGTH</c> of it counts characters.
+    /// </summary>
+    public override void WriteTypedBytesLiteral(StringBuilder w, byte[] value)
+    {
+        WriteBytesLiteral(w, value);
+        w.Append("::bytea");
+    }
+
     public override void WriteParamPlaceholder(StringBuilder w, int paramIndex)
     {
         w.Append('$').Append(paramIndex);
@@ -45,8 +55,14 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         {
             w.Append(" ~ ");
         }
-        string escaped = pattern.Replace("'", "''");
-        w.Append('\'').Append(escaped).Append('\'');
+        WriteStringLiteral(w, pattern);
+    }
+
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        writeTarget();
+        w.Append(" ~ ");
+        writePattern();
     }
 
     public override void WriteLikeEscape(StringBuilder w)
@@ -64,9 +80,25 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append("::numeric");
+        w.Append('(');
+        writeValue();
+        w.Append(")::numeric");
+    }
+
+    /// <summary><c>||</c> and <c>-&gt;&gt;</c> have the same precedence, left to right.</summary>
+    public override bool JsonAccessNeedsParenthesesAfterConcat => true;
+
+    /// <summary>
+    /// PostgreSQL casts boolean to integer but has no cast from boolean to bigint
+    /// ("cannot cast type boolean to bigint"), so <c>int(bool)</c> targets INTEGER.
+    /// </summary>
+    public override void WriteBoolToIntCast(StringBuilder w, string celTypeName, SqlWriter writeExpr)
+    {
+        w.Append("CAST(");
+        writeExpr();
+        w.Append(" AS INTEGER)");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -205,13 +237,35 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
-        w.Append("jsonb_extract_path_text(");
+        // Not jsonb_extract_path_text: it gives SQL NULL for a key whose value is JSON null,
+        // and such a key is present. jsonb_extract_path gives the JSON value null.
+        w.Append("jsonb_extract_path(");
         writeRoot();
         foreach (string segment in pathSegments)
         {
             w.Append(", '").Append(EscapeJsonFieldName(segment)).Append('\'');
         }
         w.Append(") IS NOT NULL");
+    }
+
+    /// <summary>
+    /// <c>json</c> has no <c>jsonb_extract_path</c>, so a path in a <c>json</c> value is a chain
+    /// of <c>-&gt;</c>: <c>x-&gt;'a'-&gt;'b' IS NOT NULL</c>, which is the JSON value null, not
+    /// SQL NULL, for a key whose value is JSON null.
+    /// </summary>
+    public override void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
+    {
+        if (isJsonb)
+        {
+            WriteJsonExtractPath(w, pathSegments, writeRoot);
+            return;
+        }
+        writeRoot();
+        foreach (string segment in pathSegments)
+        {
+            w.Append("->'").Append(EscapeJsonFieldName(segment)).Append('\'');
+        }
+        w.Append(" IS NOT NULL");
     }
 
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)
@@ -232,26 +286,83 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     // --- Timestamps ---
 
-    public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
+    /// <summary>
+    /// Writes a PostgreSQL interval literal (<c>INTERVAL '1 HOUR'</c>). PostgreSQL requires
+    /// the quantity and unit to be quoted; the unquoted <c>INTERVAL 1 HOUR</c> that MySQL
+    /// and others accept is a syntax error here.
+    /// </summary>
+    public override void WriteDuration(StringBuilder w, long value, string unit)
     {
-        bool isDow = "DOW".Equals(part, StringComparison.Ordinal);
-        if (isDow)
+        w.Append("INTERVAL '").Append(value).Append(' ').Append(unit).Append('\'');
+    }
+
+    /// <summary>
+    /// Writes a PostgreSQL interval from a quantity and a unit. PostgreSQL has no
+    /// <c>INTERVAL expr UNIT</c> form: a whole-number quantity is written as
+    /// <c>INTERVAL 'n UNIT'</c>; any other expression is multiplied by a one-unit
+    /// interval, <c>(expr) * INTERVAL '1 UNIT'</c>.
+    /// </summary>
+    public override void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
+    {
+        int start = w.Length;
+        writeValue();
+        string quantity = w.ToString(start, w.Length - start);
+        w.Length = start;
+        if (IsIntegerLiteral(quantity))
         {
-            w.Append('(');
+            w.Append("INTERVAL '").Append(quantity).Append(' ').Append(unit).Append('\'');
         }
-        w.Append("EXTRACT(").Append(part).Append(" FROM ");
-        writeExpr();
-        if (writeTz != null)
+        else
         {
-            w.Append(" AT TIME ZONE ");
-            writeTz();
-        }
-        w.Append(')');
-        if (isDow)
-        {
-            w.Append(" + 6) % 7");
+            w.Append('(').Append(quantity).Append(") * INTERVAL '1 ").Append(unit).Append('\'');
         }
     }
+
+    /// <summary>Reports whether <paramref name="s"/> is an optionally signed run of ASCII digits.</summary>
+    private static bool IsIntegerLiteral(string s)
+    {
+        int i = s.StartsWith('-') ? 1 : 0;
+        if (i == s.Length)
+        {
+            return false;
+        }
+        for (; i < s.Length; i++)
+        {
+            if (s[i] < '0' || s[i] > '9')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
+    {
+        switch (part)
+        {
+            case "SECOND":
+                // SECOND includes the fraction of a second (7.123); CEL's getSeconds() is 7.
+                w.Append("FLOOR(EXTRACT(SECOND FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append("))");
+                break;
+            case "MILLISECOND":
+                // MILLISECONDS is the seconds field in milliseconds, fraction included
+                // (7123.456); CEL's getMilliseconds() is the 123 within the second.
+                w.Append("FLOOR(EXTRACT(MILLISECONDS FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(")) % 1000");
+                break;
+            default:
+                // DOW is 0 for Sunday, as in CEL.
+                w.Append("EXTRACT(").Append(part).Append(" FROM ");
+                WriteAtTimeZone(w, writeExpr, writeTz);
+                w.Append(')');
+                break;
+        }
+    }
+
+    public override bool ExtractHasTopLevelOperator(string part) => part == "MILLISECOND";
 
     // --- String Functions ---
 
@@ -262,6 +373,29 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(" IN ");
         writeHaystack();
         w.Append(") > 0");
+    }
+
+    /// <summary>
+    /// Writes a start or a length of <c>SUBSTRING</c>, which PostgreSQL declares only for
+    /// <c>integer</c>: <c>SUBSTRING(text, bigint)</c> does not exist, and bigint does not
+    /// convert to integer implicitly. An integer literal is already an integer and is written as
+    /// it is; anything else (a bound parameter, which the driver sends as bigint, a BIGINT
+    /// column, an expression over either) is cast, <c>CAST(x AS INTEGER)</c>. A value beyond
+    /// the integer range fails with "integer out of range", where CEL would fail on an index
+    /// beyond the string. Either form is one piece, so <paramref name="grouped"/> needs no
+    /// parentheses.
+    /// </summary>
+    public override void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr, bool grouped)
+    {
+        int start = w.Length;
+        writeExpr();
+        string value = w.ToString(start, w.Length - start);
+        if (IsIntegerLiteral(value))
+        {
+            return;
+        }
+        w.Length = start;
+        w.Append("CAST(").Append(value).Append(" AS INTEGER)");
     }
 
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)

@@ -14,9 +14,10 @@ public abstract class DialectBase : IDialect
     public abstract void WriteBytesLiteral(StringBuilder w, byte[] value);
     public abstract void WriteParamPlaceholder(StringBuilder w, int paramIndex);
     public abstract void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive);
+    public abstract void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern);
     public abstract void WriteLikeEscape(StringBuilder w);
     public abstract void WriteArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
-    public abstract void WriteCastToNumeric(StringBuilder w);
+    public abstract void WriteJsonNumber(StringBuilder w, SqlWriter writeValue);
     public abstract void WriteTypeName(StringBuilder w, string celTypeName);
     public abstract void WriteEpochExtract(StringBuilder w, SqlWriter writeExpr);
     public abstract void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr);
@@ -57,12 +58,222 @@ public abstract class DialectBase : IDialect
     // upstreams duplicate them per dialect). Dialects whose syntax differs
     // override the relevant method; everything else inherits the default.
 
-    /// <summary>Default string literal: single-quoted with <c>''</c> escaping. BigQuery overrides (backslash escaping).</summary>
+    /// <summary>
+    /// Default <c>int(bool)</c>: a plain cast to the dialect's integer type. PostgreSQL, which
+    /// casts boolean to integer but not to bigint, overrides this.
+    /// </summary>
+    public virtual void WriteBoolToIntCast(StringBuilder w, string celTypeName, SqlWriter writeExpr)
+    {
+        w.Append("CAST(");
+        writeExpr();
+        w.Append(" AS ");
+        WriteTypeName(w, celTypeName);
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// Default <c>string(bool)</c>: a plain cast to the dialect's string type, which gives
+    /// <c>true</c>/<c>false</c>, and NULL for NULL, on the dialects with a boolean type. MySQL
+    /// and SQLite, where a boolean is the integer 1 or 0, override this.
+    /// </summary>
+    public virtual void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr, bool canBeNull)
+    {
+        w.Append("CAST(");
+        writeExpr();
+        w.Append(" AS ");
+        WriteTypeName(w, "string");
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// The <c>CASE</c> form of <c>string(bool)</c> for dialects without a boolean type. A
+    /// boolean literal cannot be NULL and gets the short form with ELSE. Anything else gets a
+    /// branch for false and no ELSE, so that NULL stays NULL: with <c>ELSE 'false'</c> a NULL
+    /// boolean would become the string <c>false</c>.
+    /// </summary>
+    protected static void WriteBoolNameCase(StringBuilder w, SqlWriter writeExpr, bool canBeNull)
+    {
+        w.Append("CASE WHEN ");
+        writeExpr();
+        if (!canBeNull)
+        {
+            w.Append(" THEN 'true' ELSE 'false' END");
+            return;
+        }
+        w.Append(" THEN 'true' WHEN NOT ");
+        writeExpr();
+        w.Append(" THEN 'false' END");
+    }
+
+    /// <summary>Default: no part is written with a top-level operator.</summary>
+    public virtual bool ExtractHasTopLevelOperator(string part) => false;
+
+    /// <summary>Writes <c>expr</c>, or <c>expr AT TIME ZONE tz</c> when a zone is given.</summary>
+    protected static void WriteAtTimeZone(StringBuilder w, SqlWriter writeExpr, SqlWriter? writeTz)
+    {
+        writeExpr();
+        if (writeTz != null)
+        {
+            w.Append(" AT TIME ZONE ");
+            writeTz();
+        }
+    }
+
+    /// <summary>
+    /// Default byte length: <c>LENGTH(expr)</c>, which counts bytes for a binary value on
+    /// PostgreSQL, MySQL, SQLite, BigQuery and Spark. DuckDB overrides this.
+    /// </summary>
+    public virtual void WriteBytesLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("LENGTH(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// Default typed bytes literal: the same as <see cref="WriteBytesLiteral"/>, for the
+    /// dialects whose bytes literal is binary by itself (MySQL, SQLite and Spark
+    /// <c>X'...'</c>, BigQuery <c>b"..."</c>). PostgreSQL and DuckDB override this.
+    /// </summary>
+    public virtual void WriteTypedBytesLiteral(StringBuilder w, byte[] value)
+    {
+        WriteBytesLiteral(w, value);
+    }
+
+    /// <summary>
+    /// Default string length: <c>LENGTH(expr)</c>, which counts characters on every dialect
+    /// except MySQL, which overrides this.
+    /// </summary>
+    public virtual void WriteStringLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("LENGTH(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// Default string literal: single-quoted with <c>''</c> escaping. Correct for the
+    /// dialects where a backslash inside a quoted string is an ordinary character
+    /// (PostgreSQL with <c>standard_conforming_strings</c>, SQLite, DuckDB). MySQL, Spark
+    /// and BigQuery treat the backslash as an escape character and override this.
+    /// </summary>
     public virtual void WriteStringLiteral(StringBuilder w, string value)
     {
         string escaped = value.Replace("'", "''");
         w.Append('\'').Append(escaped).Append('\'');
     }
+
+    /// <summary>Default remainder: the infix <c>%</c> operator. BigQuery, which has no <c>%</c>, overrides.</summary>
+    public virtual void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(" % ");
+        writeRhs();
+    }
+
+    /// <summary>Default list concat: the <c>||</c> operator on arrays. MySQL, whose lists are JSON, overrides.</summary>
+    public virtual void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(" || ");
+        writeRhs();
+    }
+
+    /// <summary>Default: a JSON access needs no parentheses of its own. DuckDB overrides.</summary>
+    public virtual bool JsonAccessNeedsParentheses => false;
+
+    /// <summary>Default: false. PostgreSQL overrides.</summary>
+    public virtual bool JsonAccessNeedsParenthesesAfterConcat => false;
+
+    /// <summary>Default LIKE pattern concatenation: <c>lhs || rhs</c>. MySQL overrides.</summary>
+    public virtual void WriteLikePatternConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(" || ");
+        writeRhs();
+    }
+
+    /// <summary>Default string position: <c>POSITION(needle IN haystack)</c>. SQLite and BigQuery override.</summary>
+    public virtual void WriteStringPosition(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack)
+    {
+        w.Append("POSITION(");
+        writeNeedle();
+        w.Append(" IN ");
+        writeHaystack();
+        w.Append(')');
+    }
+
+    /// <summary>Default string reverse: <c>REVERSE(x)</c>. SQLite overrides (throws).</summary>
+    public virtual void WriteReverse(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("REVERSE(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// Default SUBSTRING start or length: the expression as it is, in parentheses when
+    /// <paramref name="grouped"/>. PostgreSQL overrides.
+    /// </summary>
+    public virtual void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr, bool grouped)
+    {
+        if (grouped)
+        {
+            w.Append('(');
+        }
+        writeExpr();
+        if (grouped)
+        {
+            w.Append(')');
+        }
+    }
+
+    /// <summary>Default comprehension element: the iteration variable itself. MySQL and SQLite override.</summary>
+    public virtual void WriteComprehensionElement(StringBuilder w, string iterVar)
+    {
+        w.Append(iterVar);
+    }
+
+    /// <summary>Default: false. MySQL overrides.</summary>
+    public virtual bool ComprehensionOverListComprehensionNeedsDerivedTable => false;
+
+    /// <summary>
+    /// Default comprehension source over a JSON array: <see cref="IDialect.WriteJsonArrayElements"/>
+    /// with text or JSON elements, then <c>AS iterVar</c>. MySQL and DuckDB override.
+    /// </summary>
+    public virtual void WriteJsonArrayComprehensionSource(
+        StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar)
+    {
+        WriteJsonArrayElements(w, isJsonb, asText, writeJson);
+        w.Append(" AS ").Append(iterVar);
+    }
+
+    /// <summary>
+    /// Default path access: <see cref="IDialect.WriteJsonFieldAccess"/> once per key, every step
+    /// but the last as JSON. MySQL overrides.
+    /// </summary>
+    public virtual void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        if (path.Count == 0)
+        {
+            throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
+        }
+        WriteJsonPathStep(w, writeBase, path, path.Count, isFinal);
+    }
+
+    private void WriteJsonPathStep(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, int length, bool isFinal)
+    {
+        if (length == 1)
+        {
+            WriteJsonFieldAccess(w, writeBase, path[0], isFinal);
+            return;
+        }
+        WriteJsonFieldAccess(w, () => WriteJsonPathStep(w, writeBase, path, length - 1, false), path[length - 1], isFinal);
+    }
+
+    /// <summary>Default: the presence test ignores whether the value is jsonb. PostgreSQL overrides.</summary>
+    public virtual void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot) =>
+        WriteJsonExtractPath(w, pathSegments, writeRoot);
 
     /// <summary>Default string concat using the SQL <c>||</c> operator. MySQL (CONCAT) and Spark (concat) override.</summary>
     public virtual void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
@@ -72,13 +283,13 @@ public abstract class DialectBase : IDialect
         writeRhs();
     }
 
-    /// <summary>Default duration literal: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. SQLite overrides.</summary>
+    /// <summary>Default duration literal: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. PostgreSQL and SQLite override.</summary>
     public virtual void WriteDuration(StringBuilder w, long value, string unit)
     {
         w.Append("INTERVAL ").Append(value).Append(' ').Append(unit);
     }
 
-    /// <summary>Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. SQLite overrides.</summary>
+    /// <summary>Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. PostgreSQL and SQLite override.</summary>
     public virtual void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
     {
         w.Append("INTERVAL ");

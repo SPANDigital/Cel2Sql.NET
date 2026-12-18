@@ -1,0 +1,4 @@
+# The conformance suite is a verbatim copy and its fixture SQL is read line by line:
+# never convert line endings.
+conformance/** -text
+*.sh text eol=lf

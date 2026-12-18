@@ -39,6 +39,11 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         throw ConversionException.Of("Unsupported operation", "regex matching is not supported in SQLite");
     }
 
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        throw ConversionException.Of("Unsupported operation", "regex matching is not supported in SQLite");
+    }
+
     public override void WriteLikeEscape(StringBuilder w)
     {
         w.Append(" ESCAPE '\\'");
@@ -54,9 +59,21 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
-    public override void WriteCastToNumeric(StringBuilder w)
+    public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append(" + 0");
+        w.Append('(');
+        writeValue();
+        w.Append(") + 0");
+    }
+
+    /// <summary>
+    /// Unsupported: SQLite lists are JSON text and SQLite has no function that joins two JSON
+    /// arrays; <c>a || b</c> joins their texts, <c>[1][2,3]</c>, which is not JSON
+    /// (conformance SPEC.md, "Lists on SQLite").
+    /// </summary>
+    public override void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        throw ConversionException.Of("Unsupported operation", "list concatenation is not supported in SQLite");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -217,8 +234,34 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append("||' ").Append(unit.ToLowerInvariant()).Append("s'");
     }
 
+    /// <summary>
+    /// SQLite has no boolean type: TRUE is the integer 1 and <c>CAST(TRUE AS TEXT)</c> is
+    /// <c>'1'</c>. CEL's <c>string(true)</c> is <c>"true"</c>, so the name is chosen with CASE.
+    /// </summary>
+    public override void WriteBoolToStringCast(StringBuilder w, SqlWriter writeExpr, bool canBeNull) =>
+        WriteBoolNameCase(w, writeExpr, canBeNull);
+
+    /// <summary>
+    /// Extracts a timestamp field with <c>strftime</c>. SQLite has no time zone data, so an
+    /// accessor with a time zone argument is refused: ignoring the zone would silently give
+    /// the UTC value.
+    /// </summary>
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
+        if (writeTz != null)
+        {
+            throw ConversionException.Of("Unsupported operation",
+                "timestamp accessors with a time zone argument are not supported in SQLite");
+        }
+        if (part == "MILLISECOND")
+        {
+            // strftime('%f') is the seconds with their fraction, "SS.SSS"; the milliseconds
+            // within the second are the three digits after the point.
+            w.Append("CAST(substr(strftime('%f', ");
+            writeExpr();
+            w.Append("), 4) AS INTEGER)");
+            return;
+        }
         string format = part switch
         {
             "YEAR" => "%Y",
@@ -229,7 +272,6 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             "SECOND" => "%S",
             "DOY" => "%j",
             "DOW" => "%w",
-            "MILLISECONDS" => "%f",
             _ => throw ConversionException.Of("Unsupported operation",
                 "unsupported extract part: " + part),
         };
@@ -238,21 +280,47 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(") AS INTEGER)");
     }
 
+    /// <summary>
+    /// Writes SQLite timestamp arithmetic using <c>datetime()</c>. SQLite has no interval
+    /// type: a duration is a <c>datetime()</c> modifier such as <c>'+1 hours'</c>, and
+    /// subtracting one means writing the modifier with the opposite sign. Prefixing the
+    /// modifier with another sign does not work, because <c>'-+1 hours'</c> is not a valid
+    /// modifier and makes <c>datetime()</c> return NULL.
+    /// </summary>
     public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)
     {
         w.Append("datetime(");
         writeTs();
         w.Append(", ");
+        int start = w.Length;
+        writeDur();
         if ("-".Equals(op, StringComparison.Ordinal))
         {
-            w.Append("'-'||");
-            writeDur();
-        }
-        else
-        {
-            writeDur();
+            NegateModifier(w, start);
         }
         w.Append(')');
+    }
+
+    /// <summary>
+    /// Flips the sign of the <c>datetime()</c> modifier that begins at offset
+    /// <paramref name="start"/> in <paramref name="w"/>. Modifiers are written by
+    /// <see cref="WriteDuration"/> and <see cref="WriteInterval"/>, which both open with a
+    /// quote followed by an explicit sign.
+    /// </summary>
+    private static void NegateModifier(StringBuilder w, int start)
+    {
+        if (w.Length - start < 2 || w[start] != '\'')
+        {
+            return;
+        }
+        if (w[start + 1] == '+')
+        {
+            w[start + 1] = '-';
+        }
+        else if (w[start + 1] == '-')
+        {
+            w[start + 1] = '+';
+        }
     }
 
     // --- String Functions ---
@@ -264,6 +332,22 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(", ");
         writeNeedle();
         w.Append(") > 0");
+    }
+
+    /// <summary>SQLite has no <c>POSITION(... IN ...)</c>; <c>INSTR(h, n)</c> is the same position.</summary>
+    public override void WriteStringPosition(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack)
+    {
+        w.Append("INSTR(");
+        writeHaystack();
+        w.Append(", ");
+        writeNeedle();
+        w.Append(')');
+    }
+
+    /// <summary>Unsupported: SQLite has no REVERSE function.</summary>
+    public override void WriteReverse(StringBuilder w, SqlWriter writeExpr)
+    {
+        throw ConversionException.Of("Unsupported operation", "string reverse is not supported in SQLite");
     }
 
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
@@ -303,11 +387,13 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
-    public override void WriteComprehensionSource(StringBuilder w, SqlWriter writeSource, string iterVar)
+    /// <summary>
+    /// <c>json_each(...) AS x</c> names a row whose column <c>value</c> is the element, so the
+    /// element is <c>x.value</c>.
+    /// </summary>
+    public override void WriteComprehensionElement(StringBuilder w, string iterVar)
     {
-        w.Append("(SELECT value AS ").Append(iterVar).Append(" FROM ");
-        WriteUnnest(w, writeSource);
-        w.Append(") AS _t");
+        w.Append(iterVar).Append(".value");
     }
 
     public override void WriteArraySubqueryOpen(StringBuilder w)

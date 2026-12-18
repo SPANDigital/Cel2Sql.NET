@@ -44,4 +44,7 @@ public enum CelTypeKind
     Duration,
     Null,
     Dyn,
+
+    /// <summary>An object type (a table row), declared with <c>CelEnvironmentBuilder.AddObjectType</c>.</summary>
+    Struct,
 }

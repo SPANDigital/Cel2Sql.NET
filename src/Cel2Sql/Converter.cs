@@ -143,7 +143,9 @@ internal sealed class Converter
     // Maximum comprehension nesting depth
     // ========================================================================
 
-    private const int MAX_COMPREHENSION_DEPTH = 5;
+    // Conformance SPEC.md, "Limits": at most three comprehensions nested inside each other.
+    // Each level is a correlated subquery, so the limit bounds the cost of the SQL.
+    private const int MAX_COMPREHENSION_DEPTH = 3;
 
     // ========================================================================
     // Instance Fields
@@ -163,6 +165,25 @@ internal sealed class Converter
     private int _depth = 0;
     private int _comprehensionDepth = 0;
     private int _paramCount;
+
+    // Parenthesising JSON accesses for dialects that need it
+    // (IDialect.JsonAccessNeedsParentheses; see WriteJsonAccess).
+    // The expression that begins the current group: the whole condition, or an operand
+    // VisitMaybeNested has put in parentheses.
+    private long _groupStartId;
+    // The operand of a comparison being visited, and whether it may be written bare.
+    private long _comparisonOperandId = -1;
+    private bool _comparisonOperandBare;
+    // Nesting of JSON access steps being written, and the steps the outermost has written.
+    private int _jsonAccessDepth;
+    private int _jsonAccessSteps;
+
+    // The iteration variables of the comprehensions being written, innermost last. A
+    // reference to one is written by IDialect.WriteComprehensionElement.
+    private readonly List<string> _comprehensionVars = new();
+    // The iteration variables whose elements are JSON values (objects inside a JSON array
+    // whose fields the comprehension reads), and whether each array is jsonb.
+    private readonly Dictionary<string, bool> _jsonElementVars = new(StringComparer.Ordinal);
 
     // Maximum length of a byte literal that may be inlined into SQL. Each
     // byte expands to roughly 4 characters (e.g. \xDE), so 10 000 bytes ≈ 40 KB
@@ -197,6 +218,7 @@ internal sealed class Converter
     /// <summary>Converts the AST to a SQL string.</summary>
     internal string Convert()
     {
+        _groupStartId = _ast.Expr.Id;
         Visit(_ast.Expr);
         return _str.ToString();
     }
@@ -561,7 +583,7 @@ internal sealed class Converter
                 }
                 else
                 {
-                    _str.Append(c.DoubleValue.ToString(CultureInfo.InvariantCulture));
+                    _str.Append(FormatDoubleLiteral(c.DoubleValue));
                 }
                 break;
             }
@@ -579,22 +601,7 @@ internal sealed class Converter
             }
             case CelConstantKind.BytesValue:
             {
-                byte[] bytes = c.BytesValue;
-                if (_parameterize)
-                {
-                    WriteParam(bytes);
-                }
-                else
-                {
-                    if (bytes.Length > MAX_BYTE_ARRAY_LENGTH)
-                    {
-                        throw ConversionException.Of(
-                                ErrorMessages.ConversionFailed,
-                                "byte literal length " + bytes.Length
-                                        + " exceeds maximum of " + MAX_BYTE_ARRAY_LENGTH);
-                    }
-                    _dialect.WriteBytesLiteral(_str, bytes);
-                }
+                WriteBytesConstant(c.BytesValue, typed: false);
                 break;
             }
             default:
@@ -604,7 +611,61 @@ internal sealed class Converter
         }
     }
 
+    /// <summary>
+    /// Writes a bytes constant: a bound parameter in parameterized mode, which the driver
+    /// sends as a binary value, and otherwise a literal. <paramref name="typed"/> asks for a
+    /// literal that is binary by itself (<see cref="IDialect.WriteTypedBytesLiteral"/>), for
+    /// a place where nothing else gives it a type; elsewhere, as in a comparison with a
+    /// bytes column, the plain literal takes its type from the other operand.
+    /// </summary>
+    private void WriteBytesConstant(byte[] bytes, bool typed)
+    {
+        if (_parameterize)
+        {
+            WriteParam(bytes);
+            return;
+        }
+        if (bytes.Length > MAX_BYTE_ARRAY_LENGTH)
+        {
+            throw ConversionException.Of(
+                    ErrorMessages.ConversionFailed,
+                    "byte literal length " + bytes.Length
+                            + " exceeds maximum of " + MAX_BYTE_ARRAY_LENGTH);
+        }
+        if (typed)
+        {
+            _dialect.WriteTypedBytesLiteral(_str, bytes);
+        }
+        else
+        {
+            _dialect.WriteBytesLiteral(_str, bytes);
+        }
+    }
+
     /// <summary>Writes a parameter placeholder and records the value.</summary>
+    /// <summary>
+    /// Writes a double as an SQL literal (conformance SPEC.md, "Double literals"): the shortest
+    /// text that reads back as the same double, with a decimal point or an exponent, so that
+    /// every engine reads a fraction. A whole number keeps its point (<c>2.0</c>, <c>-1.0</c>,
+    /// <c>10000000000.0</c>): written as <c>2</c> it is an integer, and <c>7 / 4</c> is integer
+    /// division on PostgreSQL and SQLite and <c>100000 * 100000</c> overflows INT32 on
+    /// PostgreSQL and DuckDB. From 1e17 up and below 1e-4 .NET writes an exponent
+    /// (<c>1E+17</c>, <c>1E-05</c>), which needs no point.
+    /// </summary>
+    internal static string FormatDoubleLiteral(double value)
+    {
+        // "R" is the shortest round-trippable form on .NET Core 3.0 and later.
+        string s = value.ToString("R", CultureInfo.InvariantCulture);
+        foreach (char ch in s)
+        {
+            if (ch != '-' && !char.IsAsciiDigit(ch))
+            {
+                return s;
+            }
+        }
+        return s + ".0";
+    }
+
     private void WriteParam(object? value)
     {
         _paramCount++;
@@ -624,6 +685,13 @@ internal sealed class Converter
     private void VisitIdent(CelExprNode expr)
     {
         string name = expr.Ident().Name;
+        if (_comprehensionVars.Contains(name))
+        {
+            // The element of an enclosing comprehension, which shadows any column of that name.
+            _dialect.ValidateFieldName(name);
+            _dialect.WriteComprehensionElement(_str, name);
+            return;
+        }
         if (_columnAliases.TryGetValue(name, out var alias) && alias != null)
         {
             _dialect.ValidateFieldName(alias);
@@ -658,7 +726,7 @@ internal sealed class Converter
         // Check for JSON path access
         if (ShouldUseJSONPath(expr))
         {
-            VisitJSONSelect(expr);
+            WriteJsonValue(expr, () => VisitJSONSelect(expr));
             return;
         }
 
@@ -693,6 +761,25 @@ internal sealed class Converter
         CelExprNode operand = sel.Operand;
         string field = sel.Field;
 
+        // A path under the element of a comprehension whose elements are JSON values is tested
+        // as on a JSON column, with the element in place of the column.
+        string? rootName = GetRootIdentName(operand);
+        if (rootName != null && IsJSONElementVar(rootName))
+        {
+            bool elementIsJsonb = _jsonElementVars[rootName];
+            if (operand.Kind == CelExprKind.Select)
+            {
+                var path = new List<string> { field };
+                CelExprNode root = BuildJSONPathInternal(operand, path);
+                _dialect.WriteJsonExtractPath(_str, elementIsJsonb, path, () => Visit(root));
+            }
+            else
+            {
+                _dialect.WriteJsonExistence(_str, elementIsJsonb, field, () => Visit(operand));
+            }
+            return;
+        }
+
         // Check if this is a JSON field
         TableAndField? tf = GetTableAndFieldFromSelectChain(operand);
         if (tf != null)
@@ -704,10 +791,10 @@ internal sealed class Converter
                 // Check for nested JSON path
                 if (HasJSONFieldInChain(operand) && operand.Kind == CelExprKind.Select)
                 {
-                    // Nested JSON: build a path and use jsonb_extract_path_text IS NOT NULL
+                    // Nested JSON: build a path and test it with the dialect's path probe
                     var path = new List<string> { field };
                     CelExprNode root = BuildJSONPathInternal(operand, path);
-                    _dialect.WriteJsonExtractPath(_str, path, () => Visit(root));
+                    _dialect.WriteJsonExtractPath(_str, isJSONB, path, () => Visit(root));
                     return;
                 }
                 _dialect.WriteJsonExistence(_str, isJSONB, field, () => Visit(operand));
@@ -725,27 +812,41 @@ internal sealed class Converter
     /// <summary>
     /// Visits a JSON field access, building the appropriate -> or ->> operator chain.
     /// </summary>
-    private void VisitJSONSelect(CelExprNode expr)
-    {
-        CelSelectNode sel = expr.Select();
-        bool isFinal = IsJSONTextExtraction(expr);
+    private void VisitJSONSelect(CelExprNode expr) => VisitJSONSelect(expr, IsJSONTextExtraction(expr));
 
-        if (IsNestedJSONAccess(sel.Operand))
+    /// <summary>
+    /// Writes the JSON field access <paramref name="expr"/>: the keys from the JSON value
+    /// (column, variable or JSON element) down to this field, through
+    /// <see cref="IDialect.WriteJsonPathAccess"/>. Every step but the last yields JSON;
+    /// <paramref name="isFinal"/> asks for the last as text, and false keeps it JSON, as where
+    /// the value is used as a JSON array.
+    /// </summary>
+    private void VisitJSONSelect(CelExprNode expr, bool isFinal)
+    {
+        var path = new List<string>();
+        CelExprNode b = expr;
+        while (b.Kind == CelExprKind.Select && ShouldUseJSONPath(b))
         {
-            // Intermediate JSON access: use ->
-            _dialect.WriteJsonFieldAccess(_str,
-                    () => VisitJSONSelect(sel.Operand),
-                    sel.Field,
-                    isFinal);
+            path.Insert(0, b.Select().Field);
+            b = b.Select().Operand;
         }
-        else
+        CelExprNode root = b;
+        _jsonAccessSteps += path.Count;
+        _dialect.WriteJsonPathAccess(_str, () => Visit(root), path, isFinal);
+    }
+
+    /// <summary>
+    /// Writes a list held in JSON as JSON, not as text (<c>doc-&gt;'labels'</c>), with the
+    /// parentheses of <see cref="WriteJsonAccess"/>; anything else is visited as it is.
+    /// </summary>
+    private void VisitJSONArray(CelExprNode expr, bool asText = false)
+    {
+        if (expr.Kind == CelExprKind.Select && ShouldUseJSONPath(expr))
         {
-            // First level JSON access
-            _dialect.WriteJsonFieldAccess(_str,
-                    () => Visit(sel.Operand),
-                    sel.Field,
-                    isFinal);
+            WriteJsonAccess(expr, () => VisitJSONSelect(expr, asText));
+            return;
         }
+        Visit(expr);
     }
 
     // ========================================================================
@@ -825,10 +926,53 @@ internal sealed class Converter
             }
         }
 
-        VisitMaybeNested(expr, lhs);
+        if (fun == MODULO)
+        {
+            _dialect.WriteModulo(_str, () => VisitArithmeticOperand(expr, lhs, rhs), () => VisitArithmeticOperand(expr, rhs, lhs));
+            return;
+        }
+
+        if (fun == LOGICAL_AND || fun == LOGICAL_OR)
+        {
+            VisitMaybeNested(expr, lhs);
+            _str.Append(' ').Append(sqlOp).Append(' ');
+            VisitMaybeNested(expr, rhs);
+            return;
+        }
+
+        VisitArithmeticOperand(expr, lhs, rhs);
         _str.Append(' ').Append(sqlOp).Append(' ');
-        VisitMaybeNested(expr, rhs);
+        VisitArithmeticOperand(expr, rhs, lhs);
     }
+
+    /// <summary>
+    /// Visits an operand of arithmetic (<c>+</c>, <c>-</c>, <c>*</c>, <c>/</c>, <c>%</c>). A JSON
+    /// value whose CEL type is dyn is written as a number when the other operand is a number
+    /// (<see cref="IsDynJsonNumber"/>; conformance SPEC.md, "JSON numbers"), in parentheses as
+    /// an operand of <c>*</c>, <c>/</c> or <c>%</c>, as <see cref="VisitMaybeNested"/> writes a
+    /// JSON number whose CEL type is a number: <c>((i-&gt;&gt;'qty')::numeric) * 1.5</c>.
+    /// </summary>
+    private void VisitArithmeticOperand(CelExprNode parent, CelExprNode operand, CelExprNode other)
+    {
+        if (!IsDynJsonNumber(operand, other))
+        {
+            VisitMaybeNested(parent, operand);
+            return;
+        }
+        bool tight = IsMultiplicativeOrNegate(parent);
+        if (tight) _str.Append('(');
+        WriteAsJsonNumber(operand);
+        if (tight) _str.Append(')');
+    }
+
+    /// <summary>
+    /// True for a JSON value whose CEL type is not a number (dyn), such as a field of an element
+    /// of a JSON list, whose other operand in arithmetic is a number: the number says that it
+    /// is one (conformance SPEC.md, "JSON numbers"). A comparison does the same in
+    /// <see cref="IsJSONFieldRequiringCast"/>.
+    /// </summary>
+    private bool IsDynJsonNumber(CelExprNode json, CelExprNode other) =>
+        IsJsonValueAccess(json) && !IsJsonNumber(json) && IsNumericType(GetType(other));
 
     // ========================================================================
     // Equality Operators (==, !=) with IS NULL / IS TRUE / IS FALSE handling
@@ -925,20 +1069,22 @@ internal sealed class Converter
     private bool IsJSONFieldRequiringCast(CelExprNode field, CelExprNode other)
     {
         if (!ShouldUseJSONPath(field)) return false;
+        // A JSON number is written as a number by WriteJsonValue wherever it appears.
+        if (IsJsonNumber(field)) return false;
         CelTypeRef? otherType = GetType(other);
         return IsNumericType(otherType);
     }
 
-    /// <summary>Writes a JSON comparison with a ::numeric cast on the JSON extraction side.</summary>
+    /// <summary>
+    /// Writes a comparison of a JSON value whose CEL type is not a number (dyn) with a number,
+    /// with the JSON side in the dialect's numeric form (<see cref="IDialect.WriteJsonNumber"/>).
+    /// </summary>
     private void VisitJSONComparisonWithCast(CelExprNode parent, CelExprNode lhs, CelExprNode rhs, string op)
     {
         bool lhsIsJSON = ShouldUseJSONPath(lhs);
         if (lhsIsJSON)
         {
-            _str.Append('(');
-            VisitMaybeNested(parent, lhs);
-            _str.Append(')');
-            _dialect.WriteCastToNumeric(_str);
+            WriteAsJsonNumber(lhs);
         }
         else
         {
@@ -947,15 +1093,130 @@ internal sealed class Converter
         _str.Append(' ').Append(op).Append(' ');
         if (!lhsIsJSON && ShouldUseJSONPath(rhs))
         {
-            _str.Append('(');
-            VisitMaybeNested(parent, rhs);
-            _str.Append(')');
-            _dialect.WriteCastToNumeric(_str);
+            WriteAsJsonNumber(rhs);
         }
         else
         {
             VisitMaybeNested(parent, rhs);
         }
+    }
+
+    /// <summary>
+    /// Writes a JSON value in the dialect's numeric form. Inside the form the access begins a
+    /// group of its own, so it is written bare: the comparison-operand marking is cleared.
+    /// </summary>
+    private void WriteAsJsonNumber(CelExprNode json)
+    {
+        long savedId = _comparisonOperandId;
+        _comparisonOperandId = -1;
+        try
+        {
+            _dialect.WriteJsonNumber(_str, () => Visit(json));
+        }
+        finally
+        {
+            _comparisonOperandId = savedId;
+        }
+    }
+
+    /// <summary>
+    /// True for a JSON access (field or map key) whose CEL type is a number, such as a value of
+    /// a <c>map&lt;string,int&gt;</c> JSON variable (conformance SPEC.md, "JSON numbers").
+    /// </summary>
+    private bool IsJsonNumber(CelExprNode expr)
+    {
+        if (!IsJsonValueAccess(expr)) return false;
+        return IsNumericType(GetType(expr));
+    }
+
+    /// <summary>True for a JSON field access or JSON map-key access (not has()).</summary>
+    private bool IsJsonValueAccess(CelExprNode expr)
+    {
+        if (expr.Kind == CelExprKind.Select)
+        {
+            return !expr.Select().TestOnly && ShouldUseJSONPath(expr);
+        }
+        if (expr.Kind == CelExprKind.Call && expr.Call().Function == INDEX && expr.Call().Args.Count == 2)
+        {
+            CelExprNode operand = expr.Call().Args[0];
+            return IsMapType(GetType(operand)) && IsStringLiteral(expr.Call().Args[1]) && ShouldUseJSONPath(operand);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Writes a JSON access through <see cref="WriteJsonAccess"/>, in the dialect's numeric
+    /// form when its CEL type is a number.
+    /// </summary>
+    private void WriteJsonValue(CelExprNode expr, Action write)
+    {
+        if (_jsonAccessDepth == 0 && IsNumericType(GetType(expr)))
+        {
+            long savedId = _comparisonOperandId;
+            _comparisonOperandId = -1;
+            try
+            {
+                _dialect.WriteJsonNumber(_str, () => WriteJsonAccess(expr, write));
+            }
+            finally
+            {
+                _comparisonOperandId = savedId;
+            }
+            return;
+        }
+        WriteJsonAccess(expr, write);
+    }
+
+    /// <summary>
+    /// Visits the element of a membership test (<c>in</c>). On DuckDB a JSON access there is
+    /// parenthesised (<c>(page-&gt;&gt;'title') = ANY([...])</c>), as an operand of string
+    /// concatenation is; anything else is visited as it is.
+    /// </summary>
+    private void VisitInElement(CelExprNode elem)
+    {
+        if (_dialect.JsonAccessNeedsParentheses && IsJsonValueAccess(elem) && !IsJsonNumber(elem))
+        {
+            VisitJsonOperand(elem, elem, rightOfConcat: false);
+            return;
+        }
+        Visit(elem);
+    }
+
+    /// <summary>
+    /// Visits an operand of string concatenation or of membership, parenthesising a JSON
+    /// access where the dialect needs it: on either side on DuckDB
+    /// (<see cref="IDialect.JsonAccessNeedsParentheses"/>), and on the right of <c>||</c> on
+    /// PostgreSQL (<see cref="IDialect.JsonAccessNeedsParenthesesAfterConcat"/>).
+    /// </summary>
+    private void VisitJsonOperand(CelExprNode parent, CelExprNode child, bool rightOfConcat)
+    {
+        if (!IsJsonValueAccess(child) || IsJsonNumber(child))
+        {
+            VisitMaybeNested(parent, child);
+            return;
+        }
+        if (_dialect.JsonAccessNeedsParentheses)
+        {
+            long savedId = _comparisonOperandId;
+            bool savedBare = _comparisonOperandBare;
+            _comparisonOperandId = child.Id;
+            _comparisonOperandBare = false;
+            try { Visit(child); }
+            finally
+            {
+                _comparisonOperandId = savedId;
+                _comparisonOperandBare = savedBare;
+            }
+            return;
+        }
+        if (rightOfConcat && _dialect.JsonAccessNeedsParenthesesAfterConcat)
+        {
+            _str.Append('(');
+            Visit(child);
+            _str.Append(')');
+            return;
+        }
+        VisitMaybeNested(parent, child);
     }
 
     // ========================================================================
@@ -976,8 +1237,8 @@ internal sealed class Converter
         if (IsStringType(lhsType) && IsStringType(rhsType))
         {
             _dialect.WriteStringConcat(_str,
-                    () => VisitMaybeNested(expr, lhs),
-                    () => VisitMaybeNested(expr, rhs));
+                    () => VisitJsonOperand(expr, lhs, rightOfConcat: false),
+                    () => VisitJsonOperand(expr, rhs, rightOfConcat: true));
             return;
         }
 
@@ -995,12 +1256,12 @@ internal sealed class Converter
             return;
         }
 
-        // List concatenation: use || for arrays
+        // List concatenation: || on arrays, JSON_MERGE_PRESERVE on MySQL
         if (IsListType(lhsType) && IsListType(rhsType))
         {
-            VisitMaybeNested(expr, lhs);
-            _str.Append(" || ");
-            VisitMaybeNested(expr, rhs);
+            _dialect.WriteListConcat(_str,
+                    () => VisitMaybeNested(expr, lhs),
+                    () => VisitMaybeNested(expr, rhs));
             return;
         }
 
@@ -1069,6 +1330,14 @@ internal sealed class Converter
         CelCallNode call = expr.Call();
         CelExprNode arg = call.Args[0];
         _str.Append('-');
+        if (IsJsonValueAccess(arg) && !IsJsonNumber(arg))
+        {
+            // A JSON value whose CEL type is dyn: CEL negates only a number, so it is one.
+            _str.Append('(');
+            WriteAsJsonNumber(arg);
+            _str.Append(')');
+            return;
+        }
         VisitMaybeNested(expr, arg);
     }
 
@@ -1090,7 +1359,7 @@ internal sealed class Converter
 
         if (IsListType(operandType))
         {
-            VisitCallListIndex(operand, index);
+            VisitCallListIndex(expr, operand, index);
         }
         else if (IsMapType(operandType))
         {
@@ -1102,21 +1371,22 @@ internal sealed class Converter
             if (ShouldUseJSONPath(operand))
             {
                 // JSON array: operand->index
-                Visit(operand);
-                _str.Append("->");
-                Visit(index);
+                CheckConstantListIndex(index);
+                WriteJsonAccess(expr, () => WriteJsonArrayIndex(operand, index));
                 return;
             }
             // Default: treat as list index
-            VisitCallListIndex(operand, index);
+            VisitCallListIndex(expr, operand, index);
         }
     }
 
     /// <summary>
     /// Writes a list (array) index expression. Uses dialect-specific 0-to-1 index conversion.
     /// </summary>
-    private void VisitCallListIndex(CelExprNode operand, CelExprNode index)
+    private void VisitCallListIndex(CelExprNode expr, CelExprNode operand, CelExprNode index)
     {
+        CheckConstantListIndex(index);
+
         // Check for JSON array field
         TableAndField? tf = GetTableAndFieldFromSelectChain(operand);
         if (tf != null)
@@ -1125,9 +1395,7 @@ internal sealed class Converter
             if (fieldSchema != null && (fieldSchema.IsJson || fieldSchema.IsJsonb))
             {
                 // JSON array index: operand->index
-                Visit(operand);
-                _str.Append("->");
-                Visit(index);
+                WriteJsonAccess(expr, () => WriteJsonArrayIndex(operand, index));
                 return;
             }
         }
@@ -1144,6 +1412,31 @@ internal sealed class Converter
         }
     }
 
+    /// <summary>
+    /// Rejects a constant list index that no list can satisfy. CEL fails on a negative index,
+    /// and SQL would not: PostgreSQL and DuckDB would read element 0 or -1+1, JSON operators count
+    /// from the end. <see cref="long.MaxValue"/> is past the end of every list, and on the 1-based
+    /// dialects adding 1 to it overflows to <see cref="long.MinValue"/>.
+    /// </summary>
+    private static void CheckConstantListIndex(CelExprNode index)
+    {
+        if (index.Kind != CelExprKind.Constant || index.Constant().Kind != CelConstantKind.Int64Value)
+        {
+            return;
+        }
+        long idx = index.Constant().Int64Value;
+        if (idx < 0)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "negative list index " + idx.ToString(CultureInfo.InvariantCulture) + " is not supported");
+        }
+        if (idx == long.MaxValue)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "list index overflow: " + idx.ToString(CultureInfo.InvariantCulture) + " cannot be converted to a 1-based index");
+        }
+    }
+
     /// <summary>Writes a map index expression, converting to JSON field access if needed.</summary>
     private void VisitCallMapIndex(CelExprNode expr, CelExprNode operand, CelExprNode index)
     {
@@ -1156,7 +1449,11 @@ internal sealed class Converter
             if (ShouldUseJSONPath(operand))
             {
                 bool isFinal = IsJSONTextExtraction(expr);
-                _dialect.WriteJsonFieldAccess(_str, () => Visit(operand), key, isFinal);
+                WriteJsonValue(expr, () =>
+                {
+                    _jsonAccessSteps++;
+                    _dialect.WriteJsonFieldAccess(_str, () => Visit(operand), key, isFinal);
+                });
                 return;
             }
         }
@@ -1207,7 +1504,7 @@ internal sealed class Converter
 
             // Regular array: elem = ANY(array)
             _dialect.WriteArrayMembership(_str,
-                    () => Visit(elem),
+                    () => VisitInElement(elem),
                     () => Visit(collection));
             return;
         }
@@ -1233,7 +1530,7 @@ internal sealed class Converter
                 _str.Append("FALSE");
                 return;
             }
-            Visit(elem);
+            VisitInElement(elem);
             _str.Append(" IN (");
             for (int i = 0; i < elements.Count; i++)
             {
@@ -1246,7 +1543,7 @@ internal sealed class Converter
 
         // Default: use = ANY()
         _dialect.WriteArrayMembership(_str,
-                () => Visit(elem),
+                () => VisitInElement(elem),
                 () => Visit(collection));
     }
 
@@ -1263,7 +1560,8 @@ internal sealed class Converter
             {
                 bool isJSONB = fieldSchema.IsJsonb;
                 string jsonFunc = GetJSONArrayFunction(isJSONB, true);
-                _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => Visit(elem), () => Visit(collection));
+                // An array inside a JSON column is reached as JSON, not as text.
+                _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => VisitInElement(elem), () => VisitJSONArray(collection));
                 return;
             }
         }
@@ -1271,13 +1569,13 @@ internal sealed class Converter
         // If no schema found, try nested JSON access
         if (IsNestedJSONAccess(collection))
         {
-            _dialect.WriteNestedJsonArrayMembership(_str, () => Visit(elem), () => Visit(collection));
+            _dialect.WriteNestedJsonArrayMembership(_str, () => VisitInElement(elem), () => Visit(collection));
             return;
         }
 
         // Fallback to standard array membership
         _dialect.WriteArrayMembership(_str,
-                () => Visit(elem),
+                () => VisitInElement(elem),
                 () => Visit(collection));
     }
 
@@ -1364,17 +1662,19 @@ internal sealed class Converter
         {
             string pattern = EscapeLikePattern(prefix.Constant().StringValue);
             Visit(target);
-            _str.Append(" LIKE '").Append(pattern).Append("%'");
+            _str.Append(" LIKE ");
+            _dialect.WriteStringLiteral(_str, pattern + "%");
             _dialect.WriteLikeEscape(_str);
         }
         else
         {
-            // Dynamic pattern: use POSITION
-            _str.Append("POSITION(");
-            Visit(prefix);
-            _str.Append(" IN ");
+            // A prefix that is not a literal: its wildcards are escaped in SQL.
             Visit(target);
-            _str.Append(") = 1");
+            _str.Append(" LIKE ");
+            _dialect.WriteLikePatternConcat(_str,
+                    () => WriteEscapedLikeValue(prefix),
+                    () => _dialect.WriteStringLiteral(_str, "%"));
+            _dialect.WriteLikeEscape(_str);
         }
     }
 
@@ -1390,18 +1690,40 @@ internal sealed class Converter
         {
             string pattern = EscapeLikePattern(suffix.Constant().StringValue);
             Visit(target);
-            _str.Append(" LIKE '%").Append(pattern).Append("'");
+            _str.Append(" LIKE ");
+            _dialect.WriteStringLiteral(_str, "%" + pattern);
             _dialect.WriteLikeEscape(_str);
         }
         else
         {
-            // Dynamic pattern: use RIGHT() comparison
-            _str.Append("RIGHT(");
+            // A suffix that is not a literal: its wildcards are escaped in SQL, as for
+            // startsWith(). (RIGHT() does not exist on SQLite.)
             Visit(target);
-            _str.Append(", LENGTH(");
-            Visit(suffix);
-            _str.Append(")) = ");
-            Visit(suffix);
+            _str.Append(" LIKE ");
+            _dialect.WriteLikePatternConcat(_str,
+                    () => _dialect.WriteStringLiteral(_str, "%"),
+                    () => WriteEscapedLikeValue(suffix));
+            _dialect.WriteLikeEscape(_str);
+        }
+    }
+
+    /// <summary>
+    /// Writes a string expression with the LIKE wildcards in its value escaped, in SQL:
+    /// <c>REPLACE(REPLACE(REPLACE(x, '\', '\\'), '%', '\%'), '_', '\_')</c>, each literal
+    /// written by the dialect. The counterpart of <see cref="EscapeLikePattern"/> for a value
+    /// that is not a literal.
+    /// </summary>
+    private void WriteEscapedLikeValue(CelExprNode value)
+    {
+        _str.Append("REPLACE(REPLACE(REPLACE(");
+        Visit(value);
+        foreach ((string from, string to) in new[] { ("\\", "\\\\"), ("%", "\\%"), ("_", "\\_") })
+        {
+            _str.Append(", ");
+            _dialect.WriteStringLiteral(_str, from);
+            _str.Append(", ");
+            _dialect.WriteStringLiteral(_str, to);
+            _str.Append(')');
         }
     }
 
@@ -1428,10 +1750,8 @@ internal sealed class Converter
         }
         else
         {
-            // Dynamic regex: use ~ operator directly
-            Visit(target);
-            _str.Append(" ~ ");
-            Visit(pattern);
+            // A pattern that is not a literal (a column, say) goes to the engine unchanged.
+            _dialect.WriteRegexMatchDynamic(_str, () => Visit(target), () => Visit(pattern));
         }
     }
 
@@ -1455,22 +1775,13 @@ internal sealed class Converter
 
         CelTypeRef? targetType = GetType(target);
 
-        // JSON array size
-        if (ShouldUseJSONPath(target))
+        // JSON array size: a column the schema marks as a repeated JSON column, or a list
+        // inside a JSON column or variable, which is read as JSON, not as text.
+        if ((IsSchemaJSONValue(target) && IsJSONArrayField(target))
+            || (IsListType(targetType) && ShouldUseJSONPath(target)))
         {
-            TableAndField? tf = GetTableAndFieldFromSelectChain(target);
-            if (tf != null)
-            {
-                FieldSchema? fieldSchema = FindFieldSchema(tf.Table, tf.Field);
-                if (fieldSchema != null && (fieldSchema.IsJson || fieldSchema.IsJsonb))
-                {
-                    if (IsJSONArrayField(target))
-                    {
-                        _dialect.WriteJsonArrayLength(_str, () => Visit(target));
-                        return;
-                    }
-                }
-            }
+            _dialect.WriteJsonArrayLength(_str, () => VisitJSONArray(target));
+            return;
         }
 
         // Array size
@@ -1491,10 +1802,24 @@ internal sealed class Converter
             return;
         }
 
-        // String length
-        _str.Append("LENGTH(");
-        Visit(target);
-        _str.Append(')');
+        // Byte length, chosen by the checked type. A bytes literal here has nothing else to
+        // give it a type, so it is written as a binary value by itself.
+        if (targetType != null && targetType.Kind == CelTypeKind.Bytes)
+        {
+            if (target.Kind == CelExprKind.Constant && target.Constant().Kind == CelConstantKind.BytesValue)
+            {
+                byte[] bytes = target.Constant().BytesValue;
+                _dialect.WriteBytesLength(_str, () => WriteBytesConstant(bytes, typed: true));
+            }
+            else
+            {
+                _dialect.WriteBytesLength(_str, () => Visit(target));
+            }
+            return;
+        }
+
+        // String length, in characters
+        _dialect.WriteStringLength(_str, () => Visit(target));
     }
 
     /// <summary>Converts str.lowerAscii() to LOWER(str).</summary>
@@ -1547,7 +1872,7 @@ internal sealed class Converter
         }
         else
         {
-            Visit(index);
+            _dialect.WriteSubstringIntArg(_str, () => Visit(index), grouped: false);
             _str.Append(" + 1");
         }
         _str.Append(", 1)");
@@ -1567,39 +1892,67 @@ internal sealed class Converter
         if (call.Args.Count == 1)
         {
             // indexOf(substr) with no offset
-            _str.Append("CASE WHEN POSITION(");
-            Visit(needle);
-            _str.Append(" IN ");
-            Visit(target);
-            _str.Append(") > 0 THEN POSITION(");
-            Visit(needle);
-            _str.Append(" IN ");
-            Visit(target);
-            _str.Append(") - 1 ELSE -1 END");
+            _str.Append("CASE WHEN ");
+            _dialect.WriteStringPosition(_str, () => Visit(needle), () => Visit(target));
+            _str.Append(" > 0 THEN ");
+            _dialect.WriteStringPosition(_str, () => Visit(needle), () => Visit(target));
+            _str.Append(" - 1 ELSE -1 END");
         }
         else
         {
-            // indexOf(substr, offset)
+            // indexOf(substr, offset) (conformance SPEC.md, "indexOf with an offset"): search
+            // SUBSTRING(s, offset + 1) and add the offset back. A literal offset is folded
+            // into the position, SUBSTRING(s, 4) for 3, as substring() folds a literal start;
+            // long.MaxValue, whose + 1 does not fit, is left to SQL.
             CelExprNode offset = call.Args[1];
-            _str.Append("CASE WHEN POSITION(");
-            Visit(needle);
-            _str.Append(" IN SUBSTRING(");
-            Visit(target);
-            _str.Append(", ");
-            Visit(offset);
-            _str.Append(" + 1)) > 0 THEN POSITION(");
-            Visit(needle);
-            _str.Append(" IN SUBSTRING(");
-            Visit(target);
-            _str.Append(", ");
-            Visit(offset);
-            _str.Append(" + 1)) + ");
+            CheckNonNegativeOffset(offset, "indexOf");
+            bool foldOffset = offset.Kind == CelExprKind.Constant
+                    && offset.Constant().Kind == CelConstantKind.Int64Value
+                    && offset.Constant().Int64Value < long.MaxValue;
+            void WriteRest()
+            {
+                _str.Append("SUBSTRING(");
+                Visit(target);
+                _str.Append(", ");
+                if (foldOffset)
+                {
+                    _str.Append(offset.Constant().Int64Value + 1);
+                }
+                else
+                {
+                    _dialect.WriteSubstringIntArg(_str, () => Visit(offset), grouped: false);
+                    _str.Append(" + 1");
+                }
+                _str.Append(')');
+            }
+            _str.Append("CASE WHEN ");
+            _dialect.WriteStringPosition(_str, () => Visit(needle), WriteRest);
+            _str.Append(" > 0 THEN ");
+            _dialect.WriteStringPosition(_str, () => Visit(needle), WriteRest);
+            _str.Append(" + ");
             Visit(offset);
             _str.Append(" - 1 ELSE -1 END");
         }
     }
 
-    /// <summary>Converts str.lastIndexOf(substr) using REVERSE and POSITION.</summary>
+    /// <summary>
+    /// Converts str.lastIndexOf(substr) and str.lastIndexOf(substr, offset) using REVERSE and
+    /// POSITION: the position of the reversed substring in the reversed string, counted back
+    /// from the end.
+    /// </summary>
+    /// <remarks>
+    /// With an offset the result is the last match that <em>starts</em> at or before the
+    /// offset (conformance SPEC.md, "<c>lastIndexOf</c> with an offset"). That is the last
+    /// match in the prefix that ends where a match starting at the offset would end,
+    /// <c>p = SUBSTRING(s, 1, offset + LENGTH(sub))</c>, so a match that starts at the offset
+    /// and runs past it counts; an offset at or past the end of the string gives -1 (the
+    /// <c>LENGTH(s) &gt; offset</c> test), and a literal negative offset, which CEL rejects,
+    /// fails to convert:
+    /// <code>
+    /// CASE WHEN LENGTH(s) &gt; offset AND POSITION(REVERSE(sub) IN REVERSE(p)) &gt; 0
+    ///   THEN LENGTH(p) - POSITION(REVERSE(sub) IN REVERSE(p)) - LENGTH(sub) + 1 ELSE -1 END
+    /// </code>
+    /// </remarks>
     private void CallLastIndexOf(CelExprNode expr)
     {
         CelCallNode call = expr.Call();
@@ -1610,41 +1963,64 @@ internal sealed class Converter
         if (call.Args.Count == 1)
         {
             // lastIndexOf(substr) with no offset
-            _str.Append("CASE WHEN POSITION(REVERSE(");
-            Visit(needle);
-            _str.Append(") IN REVERSE(");
-            Visit(target);
-            _str.Append(")) > 0 THEN LENGTH(");
-            Visit(target);
-            _str.Append(") - POSITION(REVERSE(");
-            Visit(needle);
-            _str.Append(") IN REVERSE(");
-            Visit(target);
-            _str.Append(")) - LENGTH(");
-            Visit(needle);
-            _str.Append(") + 1 ELSE -1 END");
+            void WritePos() => _dialect.WriteStringPosition(_str,
+                    () => _dialect.WriteReverse(_str, () => Visit(needle)),
+                    () => _dialect.WriteReverse(_str, () => Visit(target)));
+            _str.Append("CASE WHEN ");
+            WritePos();
+            _str.Append(" > 0 THEN ");
+            _dialect.WriteStringLength(_str, () => Visit(target));
+            _str.Append(" - ");
+            WritePos();
+            _str.Append(" - ");
+            _dialect.WriteStringLength(_str, () => Visit(needle));
+            _str.Append(" + 1 ELSE -1 END");
         }
         else
         {
-            // lastIndexOf(substr, offset) - search only in target[0:offset]
             CelExprNode offset = call.Args[1];
-            _str.Append("CASE WHEN POSITION(REVERSE(");
-            Visit(needle);
-            _str.Append(") IN REVERSE(SUBSTRING(");
-            Visit(target);
-            _str.Append(", 1, ");
+            CheckNonNegativeOffset(offset, "lastIndexOf");
+            void WritePrefix()
+            {
+                _str.Append("SUBSTRING(");
+                Visit(target);
+                _str.Append(", 1, ");
+                _dialect.WriteSubstringIntArg(_str, () => Visit(offset), grouped: false);
+                _str.Append(" + ");
+                _dialect.WriteStringLength(_str, () => Visit(needle));
+                _str.Append(')');
+            }
+            void WritePos() => _dialect.WriteStringPosition(_str,
+                    () => _dialect.WriteReverse(_str, () => Visit(needle)),
+                    () => _dialect.WriteReverse(_str, WritePrefix));
+            _str.Append("CASE WHEN ");
+            _dialect.WriteStringLength(_str, () => Visit(target));
+            _str.Append(" > ");
             Visit(offset);
-            _str.Append("))) > 0 THEN ");
-            Visit(offset);
-            _str.Append(" - POSITION(REVERSE(");
-            Visit(needle);
-            _str.Append(") IN REVERSE(SUBSTRING(");
-            Visit(target);
-            _str.Append(", 1, ");
-            Visit(offset);
-            _str.Append("))) - LENGTH(");
-            Visit(needle);
-            _str.Append(") + 1 ELSE -1 END");
+            _str.Append(" AND ");
+            WritePos();
+            _str.Append(" > 0 THEN ");
+            _dialect.WriteStringLength(_str, WritePrefix);
+            _str.Append(" - ");
+            WritePos();
+            _str.Append(" - ");
+            _dialect.WriteStringLength(_str, () => Visit(needle));
+            _str.Append(" + 1 ELSE -1 END");
+        }
+    }
+
+    /// <summary>
+    /// Rejects a literal negative offset of <c>indexOf()</c> or <c>lastIndexOf()</c>, on which
+    /// CEL fails ("index out of range"), with <see cref="ErrorMessages.InvalidArguments"/>
+    /// rather than emitting SQL that selects rows.
+    /// </summary>
+    private static void CheckNonNegativeOffset(CelExprNode offset, string function)
+    {
+        if (offset.Kind == CelExprKind.Constant && offset.Constant().Kind == CelConstantKind.Int64Value
+                && offset.Constant().Int64Value < 0)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    $"{function}() offset {offset.Constant().Int64Value} is negative");
         }
     }
 
@@ -1669,7 +2045,7 @@ internal sealed class Converter
         }
         else
         {
-            Visit(start);
+            _dialect.WriteSubstringIntArg(_str, () => Visit(start), grouped: false);
             _str.Append(" + 1");
         }
 
@@ -1677,17 +2053,26 @@ internal sealed class Converter
         {
             CelExprNode end = call.Args[1];
             _str.Append(", ");
-            // Length = end - start
-            if (start.Kind == CelExprKind.Constant && start.Constant().Kind == CelConstantKind.Int64Value
-                    && end.Kind == CelExprKind.Constant && end.Constant().Kind == CelConstantKind.Int64Value)
+            // Length = end - start (conformance SPEC.md, "SUBSTRING arguments"). Two literals
+            // are folded; a literal start is subtracted as a number; any other start is
+            // subtracted whole, LENGTH(name) - (LENGTH(name) - 2), not LENGTH(name) - LENGTH(name) - 2.
+            bool startLiteral = start.Kind == CelExprKind.Constant && start.Constant().Kind == CelConstantKind.Int64Value;
+            if (startLiteral && end.Kind == CelExprKind.Constant && end.Constant().Kind == CelConstantKind.Int64Value)
             {
                 _str.Append(end.Constant().Int64Value - start.Constant().Int64Value);
             }
             else
             {
-                Visit(end);
+                _dialect.WriteSubstringIntArg(_str, () => Visit(end), grouped: false);
                 _str.Append(" - ");
-                Visit(start);
+                if (startLiteral)
+                {
+                    _str.Append(start.Constant().Int64Value);
+                }
+                else
+                {
+                    _dialect.WriteSubstringIntArg(_str, () => Visit(start), grouped: true);
+                }
             }
         }
 
@@ -1758,9 +2143,7 @@ internal sealed class Converter
             throw ConversionException.Of(ErrorMessages.InvalidArguments, "reverse() requires a target");
         }
 
-        _str.Append("REVERSE(");
-        Visit(target);
-        _str.Append(')');
+        _dialect.WriteReverse(_str, () => Visit(target));
     }
 
     /// <summary>
@@ -1917,7 +2300,9 @@ internal sealed class Converter
 
     /// <summary>
     /// Converts int(x), string(x), double(x), etc. to CAST(x AS TYPE).
-    /// Special handling for int(timestamp) -> EXTRACT(EPOCH FROM x).
+    /// Special handling, chosen by the checked type of the argument:
+    /// int(timestamp) -> EXTRACT(EPOCH FROM x); int(bool) and string(bool) -> the dialect's
+    /// boolean conversions, because a plain cast is rejected or gives '1'/'0' on some dialects.
     /// </summary>
     private void CallCasting(CelExprNode expr)
     {
@@ -1925,15 +2310,40 @@ internal sealed class Converter
         string fun = call.Function;
         CelExprNode arg = call.Args[0];
 
-        // Special case: int(timestamp) -> extract epoch
+        CelTypeRef? argType = GetType(arg);
+        bool argIsBool = argType != null && argType.Kind == CelTypeKind.Bool;
+
         if (TYPE_CONVERT_INT == fun || TYPE_CONVERT_UINT == fun)
         {
-            CelTypeRef? argType = GetType(arg);
+            // Special case: int(timestamp) -> extract epoch
             if (IsTimestampType(argType))
             {
                 _dialect.WriteEpochExtract(_str, () => Visit(arg));
                 return;
             }
+            if (argIsBool)
+            {
+                _dialect.WriteBoolToIntCast(_str, fun, () => Visit(arg));
+                return;
+            }
+        }
+        if (TYPE_CONVERT_STRING == fun && argIsBool)
+        {
+            // A boolean literal cannot be NULL; anything else can. The argument may be written
+            // twice (WHEN x ... WHEN NOT x), so a logical AND or OR is parenthesised:
+            // NOT a OR b is not NOT (a OR b). NOT binds looser than a comparison.
+            bool wrap = arg.Kind == CelExprKind.Call
+                && arg.Call().Function is LOGICAL_AND or LOGICAL_OR;
+            _dialect.WriteBoolToStringCast(
+                _str,
+                () =>
+                {
+                    if (wrap) _str.Append('(');
+                    Visit(arg);
+                    if (wrap) _str.Append(')');
+                },
+                canBeNull: !IsBoolLiteral(arg));
+            return;
         }
 
         _str.Append("CAST(");
@@ -2091,6 +2501,53 @@ internal sealed class Converter
         {
             _dialect.WriteExtract(_str, part, () => Visit(target), null!);
         }
+
+        // CEL counts months, days of the month (getDayOfMonth, not getDate) and days of the
+        // year from zero; SQL counts them from one.
+        if (IsZeroBasedTimeFunction(fun))
+        {
+            _str.Append(" - 1");
+        }
+    }
+
+    /// <summary>The accessors whose CEL result is one less than the SQL field.</summary>
+    private static bool IsZeroBasedTimeFunction(string fun) =>
+        fun is TIME_GET_MONTH or TIME_GET_DAY_OF_MONTH or TIME_GET_DAY_OF_YEAR;
+
+    /// <summary>
+    /// True when <paramref name="expr"/> is a timestamp accessor that is written with an
+    /// operator at its top level (<c>EXTRACT(MONTH FROM x) - 1</c>), so that it must be
+    /// parenthesised where it is an operand of arithmetic.
+    /// </summary>
+    private bool IsTimeAccessorWithTopLevelOperator(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call) return false;
+        CelCallNode call = expr.Call();
+        if (call.Target == null) return false;
+        switch (call.Function)
+        {
+            case TIME_GET_FULL_YEAR:
+            case TIME_GET_MONTH:
+            case TIME_GET_DATE:
+            case TIME_GET_HOURS:
+            case TIME_GET_MINUTES:
+            case TIME_GET_SECONDS:
+            case TIME_GET_MILLISECONDS:
+            case TIME_GET_DAY_OF_YEAR:
+            case TIME_GET_DAY_OF_MONTH:
+            case TIME_GET_DAY_OF_WEEK:
+                return IsZeroBasedTimeFunction(call.Function)
+                    || _dialect.ExtractHasTopLevelOperator(MapTimeFunctionToPart(call.Function));
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>True for the arithmetic operators, binary and unary.</summary>
+    private static bool IsArithmeticOperator(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call) return false;
+        return expr.Call().Function is ADD or SUBTRACT or MULTIPLY or DIVIDE or MODULO or NEGATE;
     }
 
     /// <summary>Maps CEL time function names to SQL EXTRACT parts.</summary>
@@ -2239,37 +2696,257 @@ internal sealed class Converter
     /// </summary>
     private void VisitComprehension(CelExprNode expr)
     {
+        EnterComprehension();
+        try
+        {
+            CelComprehensionNode comp = expr.Comprehension();
+            ComprehensionKind kind = IdentifyComprehension(comp);
+
+            WithElementMode(comp, () =>
+            {
+                switch (kind)
+                {
+                    case ComprehensionKind.ALL: VisitComprehensionAll(comp); break;
+                    case ComprehensionKind.EXISTS: VisitComprehensionExists(comp); break;
+                    case ComprehensionKind.EXISTS_ONE: VisitComprehensionExistsOne(comp); break;
+                    case ComprehensionKind.MAP: VisitComprehensionMap(comp); break;
+                    case ComprehensionKind.FILTER: VisitComprehensionFilter(comp); break;
+                    default:
+                        throw ConversionException.Of(
+                            ErrorMessages.UnsupportedComprehension,
+                            "unsupported comprehension pattern");
+                }
+            });
+        }
+        finally
+        {
+            _comprehensionDepth--;
+        }
+    }
+
+    /// <summary>
+    /// Counts one more level of comprehension nesting, and fails with
+    /// <see cref="ErrorMessages.ComprehensionDepthExceeded"/> beyond
+    /// <see cref="MAX_COMPREHENSION_DEPTH"/>. The caller decrements when it leaves the level.
+    /// </summary>
+    private void EnterComprehension()
+    {
         _comprehensionDepth++;
         if (_comprehensionDepth > MAX_COMPREHENSION_DEPTH)
         {
             _comprehensionDepth--;
             throw ConversionException.Of(
                     ErrorMessages.ComprehensionDepthExceeded,
-                    "comprehension nesting depth " + _comprehensionDepth + " exceeds maximum of " + MAX_COMPREHENSION_DEPTH);
+                    "comprehension nesting depth " + (_comprehensionDepth + 1) + " exceeds maximum of " + MAX_COMPREHENSION_DEPTH);
         }
+    }
 
+    /// <summary>
+    /// Writes a comprehension with its element variable recorded in <see cref="_jsonElementVars"/>
+    /// when its elements are JSON values, and not recorded otherwise (an outer variable of the
+    /// same name is hidden), then restores what was recorded before.
+    /// </summary>
+    private void WithElementMode(CelComprehensionNode comp, Action body)
+    {
+        string iterVar = comp.IterVar;
+        bool had = _jsonElementVars.TryGetValue(iterVar, out bool before);
+        bool? jsonb = JsonElementsOf(comp);
+        if (jsonb.HasValue)
+        {
+            _jsonElementVars[iterVar] = jsonb.Value;
+        }
+        else
+        {
+            _jsonElementVars.Remove(iterVar);
+        }
         try
         {
-            CelComprehensionNode comp = expr.Comprehension();
-            ComprehensionKind kind = IdentifyComprehension(comp);
-
-            switch (kind)
-            {
-                case ComprehensionKind.ALL: VisitComprehensionAll(comp); break;
-                case ComprehensionKind.EXISTS: VisitComprehensionExists(comp); break;
-                case ComprehensionKind.EXISTS_ONE: VisitComprehensionExistsOne(comp); break;
-                case ComprehensionKind.MAP: VisitComprehensionMap(comp); break;
-                case ComprehensionKind.FILTER: VisitComprehensionFilter(comp); break;
-                default:
-                    throw ConversionException.Of(
-                        ErrorMessages.UnsupportedComprehension,
-                        "unsupported comprehension pattern");
-            }
+            body();
         }
         finally
         {
-            _comprehensionDepth--;
+            if (had)
+            {
+                _jsonElementVars[iterVar] = before;
+            }
+            else
+            {
+                _jsonElementVars.Remove(iterVar);
+            }
         }
+    }
+
+    /// <summary>
+    /// Whether the elements of a comprehension are JSON values: it ranges over an array held in
+    /// JSON and reads a field of its element (<c>items.exists(i, has(i.sku.code))</c>), so the
+    /// elements are objects. Returns whether the array is jsonb, or null when the elements are
+    /// not JSON values; elements compared as they are, such as strings, are taken as text.
+    /// </summary>
+    private bool? JsonElementsOf(CelComprehensionNode comp)
+    {
+        CelExprNode range = comp.IterRange;
+        if (!IsJSONArrayRange(range) || !SelectsFieldOf(comp.LoopStep, comp.IterVar))
+        {
+            return null;
+        }
+        return IsJsonbSource(range);
+    }
+
+    /// <summary>Whether <paramref name="expr"/> selects a field of the variable <paramref name="name"/>, <c>name.f</c>, anywhere in it.</summary>
+    private static bool SelectsFieldOf(CelExprNode expr, string name)
+    {
+        switch (expr.Kind)
+        {
+            case CelExprKind.Select:
+            {
+                CelExprNode operand = expr.Select().Operand;
+                if (operand.Kind == CelExprKind.Ident && operand.Ident().Name == name)
+                {
+                    return true;
+                }
+                return SelectsFieldOf(operand, name);
+            }
+            case CelExprKind.Call:
+            {
+                CelCallNode call = expr.Call();
+                if (call.Target != null && SelectsFieldOf(call.Target, name))
+                {
+                    return true;
+                }
+                return call.Args.Any(a => SelectsFieldOf(a, name));
+            }
+            case CelExprKind.List:
+                return expr.List().Elements.Any(e => SelectsFieldOf(e, name));
+            case CelExprKind.Map:
+                return expr.Map().Entries.Any(e => SelectsFieldOf(e.Key, name) || SelectsFieldOf(e.Value, name));
+            case CelExprKind.Comprehension:
+            {
+                CelComprehensionNode c = expr.Comprehension();
+                return SelectsFieldOf(c.IterRange, name) || SelectsFieldOf(c.LoopStep, name)
+                    || SelectsFieldOf(c.LoopCondition, name) || SelectsFieldOf(c.Result, name);
+            }
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Writes the predicate of a comprehension, the condition of the <c>WHERE</c> of its
+    /// subquery, with <paramref name="iterVar"/> in scope. That condition is a whole expression:
+    /// nothing precedes its first token, so on DuckDB a JSON access that begins it is left bare,
+    /// <c>... AS _t(v) WHERE v-&gt;&gt;'color' = 'red'</c>.
+    /// </summary>
+    private void VisitConditionWithElement(string iterVar, CelExprNode predicate)
+    {
+        long savedGroupStart = _groupStartId;
+        _groupStartId = predicate.Id;
+        try
+        {
+            WithIterVar(iterVar, () => Visit(predicate));
+        }
+        finally
+        {
+            _groupStartId = savedGroupStart;
+        }
+    }
+
+    /// <summary>Visits <paramref name="body"/> with <paramref name="iterVar"/> in scope as a comprehension element.</summary>
+    private void WithIterVar(string iterVar, Action body)
+    {
+        _comprehensionVars.Add(iterVar);
+        try
+        {
+            body();
+        }
+        finally
+        {
+            _comprehensionVars.RemoveAt(_comprehensionVars.Count - 1);
+        }
+    }
+
+    /// <summary>
+    /// Writes the source of a comprehension with its alias. A list held in JSON is unnested as
+    /// a JSON array (<see cref="IDialect.WriteJsonArrayComprehensionSource"/>); the result of
+    /// map() or filter() is a derived table where the dialect needs one
+    /// (<see cref="IDialect.ComprehensionOverListComprehensionNeedsDerivedTable"/>); anything
+    /// else goes to <see cref="IDialect.WriteComprehensionSource"/>.
+    /// </summary>
+    private void WriteComprehensionSource(CelExprNode iterRange, string iterVar)
+    {
+        if (IsJSONArrayRange(iterRange))
+        {
+            // The array is read as JSON (or as JSON text, where the dialect asks for that), and
+            // its elements as text unless they are JSON values (JsonElementsOf).
+            bool elementsAreJson = _jsonElementVars.TryGetValue(iterVar, out bool elementsJsonb);
+            _dialect.WriteJsonArrayComprehensionSource(_str,
+                    elementsAreJson ? elementsJsonb : IsJsonbSource(iterRange),
+                    asText: !elementsAreJson,
+                    () => VisitJSONArray(iterRange),
+                    () => VisitJSONArray(iterRange, asText: true),
+                    iterVar);
+            return;
+        }
+        if (_dialect.ComprehensionOverListComprehensionNeedsDerivedTable
+            && iterRange.Kind == CelExprKind.Comprehension)
+        {
+            CelComprehensionNode inner = iterRange.Comprehension();
+            ComprehensionKind kind = IdentifyComprehension(inner);
+            if (kind == ComprehensionKind.MAP || kind == ComprehensionKind.FILTER)
+            {
+                EnterComprehension();
+                try
+                {
+                    // (SELECT <element or transform> AS value FROM <source> [WHERE <predicate>]) AS iterVar
+                    WithElementMode(inner, () =>
+                    {
+                        _str.Append("(SELECT ");
+                        if (kind == ComprehensionKind.MAP)
+                        {
+                            WithIterVar(inner.IterVar, () => Visit(ExtractMapTransform(inner.LoopStep, inner.AccuVar)));
+                        }
+                        else
+                        {
+                            _dialect.WriteComprehensionElement(_str, inner.IterVar);
+                        }
+                        _str.Append(" AS value FROM ");
+                        WriteComprehensionSource(inner.IterRange, inner.IterVar);
+                        if (kind == ComprehensionKind.FILTER)
+                        {
+                            _str.Append(" WHERE ");
+                            VisitConditionWithElement(inner.IterVar, ExtractFilterPredicate(inner.LoopStep));
+                        }
+                        _str.Append(')');
+                    });
+                    _str.Append(" AS ").Append(iterVar);
+                }
+                finally
+                {
+                    _comprehensionDepth--;
+                }
+                return;
+            }
+        }
+        _dialect.WriteComprehensionSource(_str, () => Visit(iterRange), iterVar);
+    }
+
+    /// <summary>
+    /// Whether a JSON array source is jsonb on PostgreSQL: a JSON variable is
+    /// (<see cref="ConvertOptions.WithJsonVariables"/>), a schema field as declared.
+    /// </summary>
+    private bool IsJsonbSource(CelExprNode expr)
+    {
+        string? root = GetRootIdentName(expr);
+        if (root != null && IsJSONElementVar(root))
+        {
+            return _jsonElementVars[root];
+        }
+        TableAndField? tf = GetTableAndFieldFromSelectChain(expr);
+        if (tf != null)
+        {
+            FieldSchema? fieldSchema = FindFieldSchema(tf.Table, tf.Field);
+            if (fieldSchema != null) return fieldSchema.IsJsonb;
+        }
+        return true;
     }
 
     /// <summary>Enumeration of comprehension kinds.</summary>
@@ -2399,9 +3076,9 @@ internal sealed class Converter
 
         _dialect.WriteComprehensionNotExists(_str, () =>
         {
-            _dialect.WriteComprehensionSource(_str, () => Visit(iterRange), iterVar);
+            WriteComprehensionSource(iterRange, iterVar);
             _str.Append(" WHERE NOT (");
-            Visit(predicate);
+            VisitConditionWithElement(iterVar, predicate);
             _str.Append(')');
         });
     }
@@ -2418,9 +3095,9 @@ internal sealed class Converter
 
         _dialect.WriteComprehensionExists(_str, () =>
         {
-            _dialect.WriteComprehensionSource(_str, () => Visit(iterRange), iterVar);
+            WriteComprehensionSource(iterRange, iterVar);
             _str.Append(" WHERE ");
-            Visit(predicate);
+            VisitConditionWithElement(iterVar, predicate);
         });
     }
 
@@ -2435,9 +3112,9 @@ internal sealed class Converter
         CelExprNode predicate = ExtractExistsOnePredicate(comp.LoopStep);
 
         _str.Append("(SELECT COUNT(*) FROM ");
-        _dialect.WriteComprehensionSource(_str, () => Visit(iterRange), iterVar);
+        WriteComprehensionSource(iterRange, iterVar);
         _str.Append(" WHERE ");
-        Visit(predicate);
+        VisitConditionWithElement(iterVar, predicate);
         _str.Append(") = 1");
     }
 
@@ -2452,10 +3129,10 @@ internal sealed class Converter
         CelExprNode transform = ExtractMapTransform(comp.LoopStep, comp.AccuVar);
 
         _dialect.WriteArraySubqueryOpen(_str);
-        Visit(transform);
+        WithIterVar(iterVar, () => Visit(transform));
         _dialect.WriteArraySubqueryExprClose(_str);
         _str.Append(" FROM ");
-        _dialect.WriteComprehensionSource(_str, () => Visit(iterRange), iterVar);
+        WriteComprehensionSource(iterRange, iterVar);
         _str.Append(')');
     }
 
@@ -2470,12 +3147,12 @@ internal sealed class Converter
         CelExprNode predicate = ExtractFilterPredicate(comp.LoopStep);
 
         _dialect.WriteArraySubqueryOpen(_str);
-        _str.Append(iterVar);
+        _dialect.WriteComprehensionElement(_str, iterVar);
         _dialect.WriteArraySubqueryExprClose(_str);
         _str.Append(" FROM ");
-        _dialect.WriteComprehensionSource(_str, () => Visit(iterRange), iterVar);
+        WriteComprehensionSource(iterRange, iterVar);
         _str.Append(" WHERE ");
-        Visit(predicate);
+        VisitConditionWithElement(iterVar, predicate);
         _str.Append(')');
     }
 
@@ -2597,15 +3274,61 @@ internal sealed class Converter
         {
             return true;
         }
+        // A field of the element of a comprehension whose elements are JSON values.
+        if (root != null && IsJSONElementVar(root))
+        {
+            return true;
+        }
         if (_schemas == null || _schemas.Count == 0) return false;
         if (expr.Kind != CelExprKind.Select) return false;
 
-        // Walk up the chain to find the root field
-        TableAndField? tf = GetTableAndFieldFromSelectChain(expr);
-        if (tf == null) return false;
+        // A step into JSON: the operand is the JSON column itself or a value inside it.
+        // table.column is the column, not a key of a JSON value called table.
+        return IsSchemaJSONValue(expr.Select().Operand);
+    }
 
-        FieldSchema? fieldSchema = FindFieldSchema(tf.Table, tf.Field);
-        return fieldSchema != null && fieldSchema.IsJson;
+    /// <summary>
+    /// True when the expression is a column that the schema marks as JSON
+    /// (<c>table.column</c>), or a field reached through one (<c>table.column.key...</c>).
+    /// </summary>
+    private bool IsSchemaJSONValue(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Select || expr.Select().TestOnly) return false;
+        CelExprNode operand = expr.Select().Operand;
+        if (operand.Kind == CelExprKind.Ident)
+        {
+            FieldSchema? fieldSchema = FindFieldSchema(operand.Ident().Name, expr.Select().Field);
+            return fieldSchema != null && fieldSchema.IsJson;
+        }
+        return IsSchemaJSONValue(operand);
+    }
+
+    /// <summary>Whether <paramref name="name"/> is the element variable of a comprehension whose elements are JSON values.</summary>
+    private bool IsJSONElementVar(string name) =>
+        _jsonElementVars.ContainsKey(name) && _comprehensionVars.Contains(name);
+
+    /// <summary>
+    /// True for a list held in JSON: a JSON column the schema marks as holding an array, or a
+    /// list-typed value inside a JSON column or variable (<c>doc.labels</c>).
+    /// </summary>
+    private bool IsJSONArrayValue(CelExprNode expr)
+    {
+        if (!IsListType(GetType(expr))) return false;
+        return ShouldUseJSONPath(expr) || IsSchemaJSONValue(expr);
+    }
+
+    /// <summary>
+    /// True for the range of a comprehension that is an array held in JSON: a list-typed one
+    /// (<see cref="IsJSONArrayValue"/>), or a value reached through a JSON column or variable
+    /// whose CEL type is <c>dyn</c> (<c>product.metadata.labels</c>). A comprehension can range
+    /// only over a list or a map, and a JSON value is not a map here, so such a value is a list.
+    /// </summary>
+    private bool IsJSONArrayRange(CelExprNode range)
+    {
+        if (IsJSONArrayValue(range)) return true;
+        CelTypeRef? type = GetType(range);
+        return type != null && type.Kind == CelTypeKind.Dyn
+            && range.Kind == CelExprKind.Select && ShouldUseJSONPath(range);
     }
 
     /// <summary>
@@ -2808,7 +3531,13 @@ internal sealed class Converter
     // Utility Helpers
     // ========================================================================
 
-    /// <summary>Escapes special characters in a LIKE pattern (%, _, \).</summary>
+    /// <summary>
+    /// Escapes the characters that are special inside a LIKE pattern: % (any sequence),
+    /// _ (any single character) and \ (the escape). Returns the pattern's value, not SQL
+    /// text: quoting it as a string literal is the dialect's job
+    /// (<see cref="IDialect.WriteStringLiteral"/>), because the rules for quotes and
+    /// backslashes inside a literal differ between databases.
+    /// </summary>
     private static string EscapeLikePattern(string value)
     {
         var sb = new StringBuilder(value.Length);
@@ -2820,7 +3549,6 @@ internal sealed class Converter
                 case '%': sb.Append("\\%"); break;
                 case '_': sb.Append("\\_"); break;
                 case '\\': sb.Append("\\\\"); break;
-                case '\'': sb.Append("''"); break;
                 default: sb.Append(c); break;
             }
         }
@@ -2847,16 +3575,138 @@ internal sealed class Converter
     /// </summary>
     private void VisitMaybeNested(CelExprNode parent, CelExprNode child)
     {
-        bool needsParens = IsComplexOperatorWithRespectTo(parent, child);
-        if (needsParens)
+        bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
+            || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child))
+            || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child));
+        if (!needsParens)
         {
-            _str.Append('(');
+            VisitOperand(parent, child);
+            return;
         }
-        Visit(child);
-        if (needsParens)
+        _str.Append('(');
+        long savedGroupStart = _groupStartId;
+        _groupStartId = child.Id;
+        VisitOperand(parent, child);
+        _groupStartId = savedGroupStart;
+        _str.Append(')');
+    }
+
+    /// <summary>
+    /// Visits an operand of an operator. For a comparison on a dialect whose JSON accesses
+    /// need parentheses, it records whether the operand may be written bare, for
+    /// <see cref="WriteJsonAccess"/>: only the left operand of a comparison that is the whole
+    /// condition or the whole of a parenthesised group may (SPEC.md, "JSON access on DuckDB").
+    /// </summary>
+    private void VisitOperand(CelExprNode parent, CelExprNode child)
+    {
+        if (!_dialect.JsonAccessNeedsParentheses || !IsComparisonOperator(parent))
         {
+            Visit(child);
+            return;
+        }
+        long savedId = _comparisonOperandId;
+        bool savedBare = _comparisonOperandBare;
+        _comparisonOperandId = child.Id;
+        _comparisonOperandBare = parent.Id == _groupStartId && parent.Call().Args[0].Id == child.Id;
+        Visit(child);
+        _comparisonOperandId = savedId;
+        _comparisonOperandBare = savedBare;
+    }
+
+    /// <summary>
+    /// True for <c>*</c>, <c>/</c>, <c>%</c> and unary minus, whose JSON number operands are
+    /// parenthesised on every dialect (conformance SPEC.md, "JSON numbers"): they bind more
+    /// tightly than the <c>+ 0</c> of the form on MySQL, SQLite and Spark.
+    /// </summary>
+    private static bool IsMultiplicativeOrNegate(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call) return false;
+        string fn = expr.Call().Function;
+        return fn == MULTIPLY || fn == DIVIDE || fn == MODULO || fn == NEGATE;
+    }
+
+    /// <summary>True for <c>==</c>, <c>!=</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c> and <c>&gt;=</c>.</summary>
+    private static bool IsComparisonOperator(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call) return false;
+        string fn = expr.Call().Function;
+        return fn == EQUALS || fn == NOT_EQUALS || fn == LESS || fn == LESS_EQUALS
+            || fn == GREATER || fn == GREATER_EQUALS;
+    }
+
+    /// <summary>
+    /// Writes a JSON access (<c>-&gt;</c>/<c>-&gt;&gt;</c>, one or more steps) through
+    /// <paramref name="write"/>, in parentheses where the dialect needs them
+    /// (<see cref="IDialect.JsonAccessNeedsParentheses"/>, DuckDB). There, as SPEC.md
+    /// ("JSON access on DuckDB") requires:
+    /// <list type="bullet">
+    /// <item>a chain of two or more steps is always parenthesised;</item>
+    /// <item>a single step that is an operand of a comparison is bare only as the left
+    /// operand of a comparison that is the whole condition or a whole parenthesised group
+    /// (<c>page-&gt;&gt;'title' = 'test'</c>, <c>NOT (page-&gt;&gt;'title' = 'test')</c>);</item>
+    /// <item>anywhere else a single step is bare only where it begins an expression, after
+    /// <c>(</c> or <c>,</c> or at the start, as a function argument does
+    /// (<c>json_each(doc-&gt;'labels')</c>), and parenthesised where anything precedes it.</item>
+    /// </list>
+    /// Inner steps of a chain are written by the outermost call and never parenthesised.
+    /// </summary>
+    private void WriteJsonAccess(CelExprNode expr, Action write)
+    {
+        if (!_dialect.JsonAccessNeedsParentheses || _jsonAccessDepth > 0)
+        {
+            _jsonAccessDepth++;
+            try { write(); }
+            finally { _jsonAccessDepth--; }
+            return;
+        }
+
+        bool atExpressionStart = IsAtExpressionStart();
+        int start = _str.Length;
+        int savedSteps = _jsonAccessSteps;
+        _jsonAccessSteps = 0;
+        _jsonAccessDepth++;
+        try
+        {
+            write();
+        }
+        finally
+        {
+            _jsonAccessDepth--;
+        }
+        int steps = _jsonAccessSteps;
+        _jsonAccessSteps = savedSteps;
+
+        bool bare = steps <= 1
+            && (expr.Id == _comparisonOperandId ? _comparisonOperandBare : atExpressionStart);
+        if (!bare)
+        {
+            _str.Insert(start, '(');
             _str.Append(')');
         }
+    }
+
+    /// <summary>
+    /// True when nothing of the current expression precedes the write position: the output is
+    /// empty, or its last character other than a space is <c>(</c> or <c>,</c>.
+    /// </summary>
+    private bool IsAtExpressionStart()
+    {
+        for (int i = _str.Length - 1; i >= 0; i--)
+        {
+            char c = _str[i];
+            if (c == ' ') continue;
+            return c == '(' || c == ',';
+        }
+        return true;
+    }
+
+    /// <summary>Writes a JSON array element access, <c>operand-&gt;index</c>.</summary>
+    private void WriteJsonArrayIndex(CelExprNode operand, CelExprNode index)
+    {
+        _jsonAccessSteps++;
+        Visit(operand);
+        _str.Append("->");
+        Visit(index);
     }
 
     /// <summary>
