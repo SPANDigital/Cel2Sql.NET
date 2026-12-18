@@ -1787,7 +1787,7 @@ internal sealed class Converter
         }
         else
         {
-            _dialect.WriteSubstringIntArg(_str, () => Visit(index));
+            _dialect.WriteSubstringIntArg(_str, () => Visit(index), grouped: false);
             _str.Append(" + 1");
         }
         _str.Append(", 1)");
@@ -1817,12 +1817,13 @@ internal sealed class Converter
         {
             // indexOf(substr, offset)
             CelExprNode offset = call.Args[1];
+            CheckNonNegativeOffset(offset, "indexOf");
             void WriteRest()
             {
                 _str.Append("SUBSTRING(");
                 Visit(target);
                 _str.Append(", ");
-                _dialect.WriteSubstringIntArg(_str, () => Visit(offset));
+                _dialect.WriteSubstringIntArg(_str, () => Visit(offset), grouped: false);
                 _str.Append(" + 1)");
             }
             _str.Append("CASE WHEN ");
@@ -1835,7 +1836,24 @@ internal sealed class Converter
         }
     }
 
-    /// <summary>Converts str.lastIndexOf(substr) using REVERSE and POSITION.</summary>
+    /// <summary>
+    /// Converts str.lastIndexOf(substr) and str.lastIndexOf(substr, offset) using REVERSE and
+    /// POSITION: the position of the reversed substring in the reversed string, counted back
+    /// from the end.
+    /// </summary>
+    /// <remarks>
+    /// With an offset the result is the last match that <em>starts</em> at or before the
+    /// offset (conformance SPEC.md, "<c>lastIndexOf</c> with an offset"). That is the last
+    /// match in the prefix that ends where a match starting at the offset would end,
+    /// <c>p = SUBSTRING(s, 1, offset + LENGTH(sub))</c>, so a match that starts at the offset
+    /// and runs past it counts; an offset at or past the end of the string gives -1 (the
+    /// <c>LENGTH(s) &gt; offset</c> test), and a literal negative offset, which CEL rejects,
+    /// fails to convert:
+    /// <code>
+    /// CASE WHEN LENGTH(s) &gt; offset AND POSITION(REVERSE(sub) IN REVERSE(p)) &gt; 0
+    ///   THEN LENGTH(p) - POSITION(REVERSE(sub) IN REVERSE(p)) - LENGTH(sub) + 1 ELSE -1 END
+    /// </code>
+    /// </remarks>
     private void CallLastIndexOf(CelExprNode expr)
     {
         CelCallNode call = expr.Call();
@@ -1861,27 +1879,49 @@ internal sealed class Converter
         }
         else
         {
-            // lastIndexOf(substr, offset) - search only in target[0:offset]
             CelExprNode offset = call.Args[1];
+            CheckNonNegativeOffset(offset, "lastIndexOf");
+            void WritePrefix()
+            {
+                _str.Append("SUBSTRING(");
+                Visit(target);
+                _str.Append(", 1, ");
+                _dialect.WriteSubstringIntArg(_str, () => Visit(offset), grouped: false);
+                _str.Append(" + ");
+                _dialect.WriteStringLength(_str, () => Visit(needle));
+                _str.Append(')');
+            }
             void WritePos() => _dialect.WriteStringPosition(_str,
                     () => _dialect.WriteReverse(_str, () => Visit(needle)),
-                    () => _dialect.WriteReverse(_str, () =>
-                    {
-                        _str.Append("SUBSTRING(");
-                        Visit(target);
-                        _str.Append(", 1, ");
-                        _dialect.WriteSubstringIntArg(_str, () => Visit(offset));
-                        _str.Append(')');
-                    }));
+                    () => _dialect.WriteReverse(_str, WritePrefix));
             _str.Append("CASE WHEN ");
+            _dialect.WriteStringLength(_str, () => Visit(target));
+            _str.Append(" > ");
+            Visit(offset);
+            _str.Append(" AND ");
             WritePos();
             _str.Append(" > 0 THEN ");
-            Visit(offset);
+            _dialect.WriteStringLength(_str, WritePrefix);
             _str.Append(" - ");
             WritePos();
             _str.Append(" - ");
             _dialect.WriteStringLength(_str, () => Visit(needle));
             _str.Append(" + 1 ELSE -1 END");
+        }
+    }
+
+    /// <summary>
+    /// Rejects a literal negative offset of <c>indexOf()</c> or <c>lastIndexOf()</c>, on which
+    /// CEL fails ("index out of range"), with <see cref="ErrorMessages.InvalidArguments"/>
+    /// rather than emitting SQL that selects rows.
+    /// </summary>
+    private static void CheckNonNegativeOffset(CelExprNode offset, string function)
+    {
+        if (offset.Kind == CelExprKind.Constant && offset.Constant().Kind == CelConstantKind.Int64Value
+                && offset.Constant().Int64Value < 0)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    $"{function}() offset {offset.Constant().Int64Value} is negative");
         }
     }
 
@@ -1906,7 +1946,7 @@ internal sealed class Converter
         }
         else
         {
-            _dialect.WriteSubstringIntArg(_str, () => Visit(start));
+            _dialect.WriteSubstringIntArg(_str, () => Visit(start), grouped: false);
             _str.Append(" + 1");
         }
 
@@ -1914,17 +1954,26 @@ internal sealed class Converter
         {
             CelExprNode end = call.Args[1];
             _str.Append(", ");
-            // Length = end - start
-            if (start.Kind == CelExprKind.Constant && start.Constant().Kind == CelConstantKind.Int64Value
-                    && end.Kind == CelExprKind.Constant && end.Constant().Kind == CelConstantKind.Int64Value)
+            // Length = end - start (conformance SPEC.md, "SUBSTRING arguments"). Two literals
+            // are folded; a literal start is subtracted as a number; any other start is
+            // subtracted whole, LENGTH(name) - (LENGTH(name) - 2), not LENGTH(name) - LENGTH(name) - 2.
+            bool startLiteral = start.Kind == CelExprKind.Constant && start.Constant().Kind == CelConstantKind.Int64Value;
+            if (startLiteral && end.Kind == CelExprKind.Constant && end.Constant().Kind == CelConstantKind.Int64Value)
             {
                 _str.Append(end.Constant().Int64Value - start.Constant().Int64Value);
             }
             else
             {
-                _dialect.WriteSubstringIntArg(_str, () => Visit(end));
+                _dialect.WriteSubstringIntArg(_str, () => Visit(end), grouped: false);
                 _str.Append(" - ");
-                _dialect.WriteSubstringIntArg(_str, () => Visit(start));
+                if (startLiteral)
+                {
+                    _str.Append(start.Constant().Int64Value);
+                }
+                else
+                {
+                    _dialect.WriteSubstringIntArg(_str, () => Visit(start), grouped: true);
+                }
             }
         }
 

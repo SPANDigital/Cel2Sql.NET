@@ -16,8 +16,10 @@ namespace Cel2Sql.IntegrationTests;
 /// pattern from a column, and <c>split()</c>, which MySQL cannot do; and the forms v0.5.0 found
 /// wrong where the suite has no case of their own: JSON numbers under <c>*</c>, <c>%</c> and unary
 /// minus, <c>endsWith()</c> with a suffix that is not a literal, <c>indexOf()</c> with an offset
-/// and <c>lastIndexOf()</c>, and <c>all()</c> over the result of <c>filter()</c>. Each check runs
-/// with inline SQL and with bound parameters.
+/// and <c>lastIndexOf()</c>, and <c>all()</c> over the result of <c>filter()</c>; and the forms
+/// v0.6.0 found wrong, with offsets and starts that are not literals, which its cases do not
+/// have: <c>lastIndexOf()</c> with an offset and <c>substring()</c> with an expression for a
+/// start. Each check runs with inline SQL and with bound parameters.
 ///
 /// The table <c>form_probe</c> has five rows:
 /// <list type="table">
@@ -192,6 +194,29 @@ public abstract class OperatorFormsTestBase
 
     protected void AssertLastIndexOf() => AssertSelects("name.lastIndexOf(\"o\") == 1", 5);
 
+    /// <summary>
+    /// lastIndexOf() with an offset finds the last match that starts at or before it, searching
+    /// SUBSTRING(name, 1, offset + LENGTH(sub)) behind LENGTH(name) &gt; offset; age % 7 is 3 for
+    /// Carol and Bob (and alice), so Carol's o at 3 is found and Bob's offset is past his name.
+    /// </summary>
+    protected void AssertLastIndexOfOffset()
+    {
+        AssertSelects("name.lastIndexOf(\"o\", 3) == 3", 3);
+        AssertSelects("name.lastIndexOf(\"ol\", 3) == 3", 3);
+        AssertSelects("name.lastIndexOf(\"o\", 2) == 1", 5);
+        AssertSelects("name.lastIndexOf(\"o\", age % 7) == 3", 3);
+        AssertSelects("name.lastIndexOf(\"o\", size(name) - 2) == 10", 4);
+        AssertUnsupported("name.lastIndexOf(\"o\", -1) == -1");
+        AssertUnsupported("name.indexOf(\"o\", -1) == -1");
+    }
+
+    /// <summary>A substring() start that is an expression is subtracted whole in the length.</summary>
+    protected void AssertSubstringExpressionStart()
+    {
+        AssertSelects("name.substring(size(name) - 2, size(name)) == \"ob\"", 5);
+        AssertSelects("name.substring(age % 7, size(name)) == \"ol\"", 3);
+    }
+
     protected void AssertLastIndexOfUnsupported() => AssertUnsupported("name.lastIndexOf(\"o\") == 1");
 
     /// <summary>
@@ -234,6 +259,8 @@ public sealed class PostgresOperatorFormsTest : OperatorFormsTestBase, IClassFix
     [Fact] public void LastIndexOf() => AssertLastIndexOf();
     /// <summary>CAST(x AS INTEGER) for a start or length that is not an integer literal.</summary>
     [Fact] public void SubstringIntArgs() => AssertSubstringIntArgs();
+    [Fact] public void LastIndexOfOffset() => AssertLastIndexOfOffset();
+    [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
 }
 
 public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixture<MySqlFixture>
@@ -260,6 +287,8 @@ public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixtur
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
     [Fact] public void LastIndexOf() => AssertLastIndexOf();
+    [Fact] public void LastIndexOfOffset() => AssertLastIndexOfOffset();
+    [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
 }
 
 public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixture<SqliteFixture>
@@ -287,6 +316,7 @@ public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
     /// <summary>INSTR for the position; lastIndexOf() needs REVERSE, which SQLite does not have.</summary>
     [Fact] public void LastIndexOfUnsupported() => AssertLastIndexOfUnsupported();
+    [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
 }
 
 public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixture<DuckDbFixture>
@@ -314,4 +344,6 @@ public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     [Fact] public void IndexOfOffset() => AssertIndexOfOffset();
     [Fact] public void ComprehensionOverFilter() => AssertComprehensionOverFilter();
     [Fact] public void LastIndexOf() => AssertLastIndexOf();
+    [Fact] public void LastIndexOfOffset() => AssertLastIndexOfOffset();
+    [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
 }

@@ -7,7 +7,7 @@
 # Each entry: id, dialects, reason, and optionally issue. One case on one dialect is one
 # unit: its text, parameter and rows checks are covered together.
 #
-# Every entry outside the part headed "Defects found by v0.6.0" is a text-only difference:
+# Every entry outside a part headed "Defects found by vX.Y.Z" is a text-only difference:
 # the SQL differs from the suite's text, but it is valid and selects the suite's rows on
 # every engine version SPEC.md lists ("Tested engines"). The rows were checked by running the library's SQL against the suite fixtures
 # on PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and 8.4.13, SQLite 3.49.1
@@ -73,60 +73,3 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
-
-# --- Found by v0.6.0, text-only ----------------------------------------------------------
-
-- id: strings/last_index_of_offset_no_match
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Text-only. lastIndexOf(sub, offset) searches SUBSTRING(name, 1, offset) with no test of
-    the length (PostgreSQL: CASE WHEN POSITION(REVERSE('z') IN REVERSE(SUBSTRING(name, 1, 3)))
-    > 0 THEN 3 - ... ELSE -1 END); the suite expects the prefix SUBSTRING(name, 1, 3 +
-    LENGTH('z')) behind LENGTH(name) > 3. With no match both give -1, and the rows match on
-    PostgreSQL, MySQL and DuckDB. Same form as the defects below.
-
-- id: strings/last_index_of_offset_skips_later_match
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Text-only. The SUBSTRING(name, 1, 2) form of strings/last_index_of_offset_no_match; no
-    selected name has an o at index 2 or before, so it gives -1 as the suite's form does, and
-    the rows match on PostgreSQL, MySQL and DuckDB.
-
-# === Defects found by v0.6.0 =============================================================
-
-- id: strings/last_index_of_offset_at_match
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. lastIndexOf(sub, offset) searches SUBSTRING(name, 1, offset), which drops a
-    match that starts at the offset, and returns offset - POSITION(...) - LENGTH(sub) + 1:
-    CASE WHEN POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 3))) > 0 THEN 3 - ... ELSE
-    -1 END = 3 selects [] on PostgreSQL, MySQL and DuckDB; the suite wants [3, 26].
-
-- id: strings/last_index_of_offset_match_spans_offset
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect, as strings/last_index_of_offset_at_match: a match that starts at the offset
-    and ends after it is not in SUBSTRING(name, 1, 3). Selects [] on PostgreSQL, MySQL and
-    DuckDB; the suite wants [3].
-
-- id: strings/last_index_of_offset_beyond_length
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. An offset at or past the end of the string must give -1; with no LENGTH(name)
-    > offset test the SUBSTRING(name, 1, 5) form finds the o of the short names. Selects [17]
-    on PostgreSQL, MySQL and DuckDB; the suite wants [2, 3, 14, 17, 22, 26].
-
-- id: strings/last_index_of_negative_offset
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. A literal negative offset converts, to SUBSTRING(name, 1, -1) (PostgreSQL:
-    CASE WHEN POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, -1))) > 0 THEN -1 - ... ELSE
-    -1 END = -1), where CEL fails and the suite expects invalid-arguments.
-
-- id: strings/substring_expression_start
-  dialects: [mysql, sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. A start of more than one term is subtracted unparenthesised in the length:
-    SUBSTRING(name, LENGTH(name) - 2 + 1, LENGTH(name) - LENGTH(name) - 2) = 'ob', a length of
-    -2, selects [] on MySQL (CHAR_LENGTH), SQLite and DuckDB; the suite wants [2] with
-    LENGTH(name) - (LENGTH(name) - 2). PostgreSQL, which writes CAST(x AS INTEGER), passes.

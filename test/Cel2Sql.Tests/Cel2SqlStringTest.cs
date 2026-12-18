@@ -125,9 +125,11 @@ public class Cel2SqlStringTest
     [InlineData("name.indexOf(\"o\", 2) == 3",
         "CASE WHEN POSITION($1 IN SUBSTRING(name, CAST($2 AS INTEGER) + 1)) > 0 THEN POSITION($3 IN SUBSTRING(name, CAST($4 AS INTEGER) + 1)) + $5 - 1 ELSE -1 END = $6")]
     [InlineData("name.lastIndexOf(\"o\", 2) == 1",
-        "CASE WHEN POSITION(REVERSE($1) IN REVERSE(SUBSTRING(name, 1, CAST($2 AS INTEGER)))) > 0 THEN $3 - POSITION(REVERSE($4) IN REVERSE(SUBSTRING(name, 1, CAST($5 AS INTEGER)))) - LENGTH($6) + 1 ELSE -1 END = $7")]
+        "CASE WHEN LENGTH(name) > $1 AND POSITION(REVERSE($2) IN REVERSE(SUBSTRING(name, 1, CAST($3 AS INTEGER) + LENGTH($4)))) > 0 THEN LENGTH(SUBSTRING(name, 1, CAST($5 AS INTEGER) + LENGTH($6))) - POSITION(REVERSE($7) IN REVERSE(SUBSTRING(name, 1, CAST($8 AS INTEGER) + LENGTH($9)))) - LENGTH($10) + 1 ELSE -1 END = $11")]
     [InlineData("name.substring(1, size(name)) == \"ob\"",
-        "SUBSTRING(name, 2, CAST(LENGTH(name) AS INTEGER) - CAST($1 AS INTEGER)) = $2")]
+        "SUBSTRING(name, 2, CAST(LENGTH(name) AS INTEGER) - 1) = $1")]
+    [InlineData("name.substring(size(name) - 2, size(name)) == \"ob\"",
+        "SUBSTRING(name, CAST(LENGTH(name) - $1 AS INTEGER) + 1, CAST(LENGTH(name) AS INTEGER) - CAST(LENGTH(name) - $2 AS INTEGER)) = $3")]
     [InlineData("name.substring(age - 44) == \"ob\"",
         "SUBSTRING(name, CAST(age - $1 AS INTEGER) + 1) = $2")]
     [InlineData("name.charAt(age - 44) == \"o\"",
@@ -145,7 +147,9 @@ public class Cel2SqlStringTest
     [InlineData("name.indexOf(\"o\", 2) == 3",
         "CASE WHEN POSITION('o' IN SUBSTRING(name, 2 + 1)) > 0 THEN POSITION('o' IN SUBSTRING(name, 2 + 1)) + 2 - 1 ELSE -1 END = 3")]
     [InlineData("name.lastIndexOf(\"o\", 2) == 1",
-        "CASE WHEN POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2))) > 0 THEN 2 - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2))) - LENGTH('o') + 1 ELSE -1 END = 1")]
+        "CASE WHEN LENGTH(name) > 2 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 2 + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = 1")]
+    [InlineData("name.lastIndexOf(\"o\", age % 7) == 3",
+        "CASE WHEN LENGTH(name) > age % 7 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, CAST(age % 7 AS INTEGER) + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, CAST(age % 7 AS INTEGER) + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, CAST(age % 7 AS INTEGER) + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = 3")]
     [InlineData("name.charAt(age) == \"o\"", "SUBSTRING(name, CAST(age AS INTEGER) + 1, 1) = 'o'")]
     public void PostgresInlineSubstringArguments(string cel, string expected) =>
         ExtSql(cel, TestDialects.PostgreSql).Should().Be(expected);
@@ -157,6 +161,58 @@ public class Cel2SqlStringTest
     public void OtherDialectsKeepBoundSubstringArguments(string dialect, string expected) =>
         Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile("name.indexOf(\"o\", 2) == 3"), o => o.WithDialect(TestDialects.Get(dialect)))
             .Sql.Should().Be(expected);
+
+    /// <summary>
+    /// A substring() start that is not a literal is subtracted whole in the length, end - start:
+    /// in parentheses, or on PostgreSQL inside its CAST (strings/substring_expression_start in the
+    /// suite covers an expression with literals only). A literal start is subtracted as a
+    /// number, in the parameterized conversion too.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.MySql, "name.substring(size(name) - 2, size(name)) == \"ob\"",
+        "SUBSTRING(name, CHAR_LENGTH(name) - ? + 1, CHAR_LENGTH(name) - (CHAR_LENGTH(name) - ?)) = ?")]
+    [InlineData(TestDialects.DuckDb, "name.substring(size(name) - 2, size(name)) == \"ob\"",
+        "SUBSTRING(name, LENGTH(name) - $1 + 1, LENGTH(name) - (LENGTH(name) - $2)) = $3")]
+    [InlineData(TestDialects.Sqlite, "name.substring(age, 5) == \"ob\"",
+        "SUBSTRING(name, age + 1, ? - (age)) = ?")]
+    [InlineData(TestDialects.BigQuery, "name.substring(1, size(name)) == \"ob\"",
+        "SUBSTRING(name, 2, LENGTH(name) - 1) = @p1")]
+    public void SubstringSubtractsANonLiteralStartWhole(string dialect, string cel, string expected) =>
+        Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile(cel), o => o.WithDialect(TestDialects.Get(dialect)))
+            .Sql.Should().Be(expected);
+
+    /// <summary>
+    /// lastIndexOf() with an offset that is not a literal: the length test and the prefix take
+    /// it as it is (strings/last_index_of_offset_* in the suite cover literal offsets only).
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.MySql,
+        "CASE WHEN CHAR_LENGTH(name) > age % 7 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, age % 7 + CHAR_LENGTH('o')))) > 0 THEN CHAR_LENGTH(SUBSTRING(name, 1, age % 7 + CHAR_LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, age % 7 + CHAR_LENGTH('o')))) - CHAR_LENGTH('o') + 1 ELSE -1 END = 3")]
+    [InlineData(TestDialects.BigQuery,
+        "CASE WHEN LENGTH(name) > MOD(age, 7) AND STRPOS(REVERSE(SUBSTRING(name, 1, MOD(age, 7) + LENGTH('o'))), REVERSE('o')) > 0 THEN LENGTH(SUBSTRING(name, 1, MOD(age, 7) + LENGTH('o'))) - STRPOS(REVERSE(SUBSTRING(name, 1, MOD(age, 7) + LENGTH('o'))), REVERSE('o')) - LENGTH('o') + 1 ELSE -1 END = 3")]
+    public void LastIndexOfWithAnExpressionOffset(string dialect, string expected) =>
+        ExtSql("name.lastIndexOf(\"o\", age % 7) == 3", dialect).Should().Be(expected);
+
+    /// <summary>
+    /// A literal negative offset of indexOf() or lastIndexOf() is an error in CEL, so conversion
+    /// fails on every dialect rather than emit SQL that selects rows
+    /// (strings/last_index_of_negative_offset in the suite covers lastIndexOf on five dialects).
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "name.indexOf(\"o\", -1) == -1")]
+    [InlineData(TestDialects.MySql, "name.indexOf(\"o\", -1) == -1")]
+    [InlineData(TestDialects.Sqlite, "name.indexOf(\"o\", -1) == -1")]
+    [InlineData(TestDialects.DuckDb, "name.indexOf(\"o\", -1) == -1")]
+    [InlineData(TestDialects.BigQuery, "name.indexOf(\"o\", -1) == -1")]
+    [InlineData(TestDialects.Spark, "name.indexOf(\"o\", -1) == -1")]
+    [InlineData(TestDialects.Sqlite, "name.lastIndexOf(\"o\", -1) == -1")]
+    public void NegativeLiteralOffsetIsRejected(string dialect, string cel)
+    {
+        var inline = () => ExtSql(cel, dialect);
+        inline.Should().Throw<Cel2Sql.Errors.ConversionException>();
+        var parameterized = () => Cel2SqlConverter.ConvertParameterized(ExtEnv.Compile(cel), o => o.WithDialect(TestDialects.Get(dialect)));
+        parameterized.Should().Throw<Cel2Sql.Errors.ConversionException>();
+    }
 
     /// <summary>SQLite has no REVERSE function, so lastIndexOf(), which needs it, is refused like reverse().</summary>
     [Theory]

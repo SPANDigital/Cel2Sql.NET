@@ -271,6 +271,16 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > not JSON), and it has no `REVERSE` function. `indexOf()` uses `INSTR` there and `STRPOS` on
 > BigQuery, neither of which has `POSITION(... IN ...)`.
 
+> **`lastIndexOf()` with an offset and `substring()`** &mdash; `s.lastIndexOf(sub, offset)` is the
+> last match that starts at or before `offset`, as in CEL: the SQL tests
+> `LENGTH(s) > offset` (an offset at or past the end gives -1) and searches the prefix
+> `SUBSTRING(s, 1, offset + LENGTH(sub))`, so a match that starts at the offset counts. A literal
+> negative offset of `lastIndexOf()` or `indexOf()`, an error in CEL, throws a
+> `ConversionException` ("Invalid function arguments"); before, it converted to SQL. In
+> `s.substring(start, end)` a start that is not a literal is subtracted whole in the length,
+> `LENGTH(name) - (LENGTH(name) - 2)`; on PostgreSQL each bound that is not an integer literal is
+> `CAST(x AS INTEGER)`, since `SUBSTRING` takes only `integer` there.
+
 > **JSON numbers** &mdash; a JSON value whose CEL type is a number, such as a value of a
 > `map<string,int>` JSON variable, is made a number wherever it appears: `(x->>'k')::numeric`
 > (PostgreSQL), `(x->>'k')::DOUBLE` (DuckDB), `CAST(JSON_VALUE(x, '$.k') AS FLOAT64)` (BigQuery),

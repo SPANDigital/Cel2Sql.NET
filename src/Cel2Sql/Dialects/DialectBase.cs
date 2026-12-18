@@ -214,10 +214,21 @@ public abstract class DialectBase : IDialect
         w.Append(')');
     }
 
-    /// <summary>Default SUBSTRING start or length: the expression as it is. PostgreSQL overrides.</summary>
-    public virtual void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr)
+    /// <summary>
+    /// Default SUBSTRING start or length: the expression as it is, in parentheses when
+    /// <paramref name="grouped"/>. PostgreSQL overrides.
+    /// </summary>
+    public virtual void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr, bool grouped)
     {
+        if (grouped)
+        {
+            w.Append('(');
+        }
         writeExpr();
+        if (grouped)
+        {
+            w.Append(')');
+        }
     }
 
     /// <summary>Default comprehension element: the iteration variable itself. MySQL and SQLite override.</summary>
