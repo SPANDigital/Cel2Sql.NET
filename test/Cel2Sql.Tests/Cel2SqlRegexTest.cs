@@ -24,6 +24,22 @@ public class Cel2SqlRegexTest
         // DuckDB, which has no ~* before 2.0.
         yield return Case("case_insensitive", "name.matches(\"(?i)^ali\")", TestDialects.PostgreSql, "name ~* '^ali'");
         yield return Case("case_insensitive", "name.matches(\"(?i)^ali\")", TestDialects.DuckDb, "regexp_matches(name, '^ali', 'i')");
+        // MySQL's REGEXP follows the column's collation, so the flag becomes REGEXP_LIKE's 'i'
+        // match type. BigQuery's RE2 and Spark's Java regex read (?i) themselves, so it stays in
+        // the pattern. The flag is never dropped.
+        yield return Case("case_insensitive", "name.matches(\"(?i)^ali\")", TestDialects.MySql, "REGEXP_LIKE(name, '^ali', 'i')");
+        yield return Case("case_insensitive", "name.matches(\"(?i)^ali\")", TestDialects.BigQuery, "REGEXP_CONTAINS(name, '(?i)^ali')");
+        yield return Case("case_insensitive", "name.matches(\"(?i)^ali\")", TestDialects.Spark, "name RLIKE '(?i)^ali'");
+        yield return Case("case_insensitive_and", "age > 1 && name.matches(\"(?i)^ali\")", TestDialects.MySql,
+            "age > 1 AND REGEXP_LIKE(name, '^ali', 'i')");
+
+        // pattern_from_column: a pattern that is not a literal goes to the engine unchanged, with
+        // the operator or function the dialect uses for a literal pattern.
+        yield return Case("pattern_from_column", "name.matches(email)", TestDialects.PostgreSql, "name ~ email");
+        yield return Case("pattern_from_column", "name.matches(email)", TestDialects.MySql, "name REGEXP email");
+        yield return Case("pattern_from_column", "name.matches(email)", TestDialects.DuckDb, "regexp_matches(name, email)");
+        yield return Case("pattern_from_column", "name.matches(email)", TestDialects.BigQuery, "REGEXP_CONTAINS(name, email)");
+        yield return Case("pattern_from_column", "name.matches(email)", TestDialects.Spark, "name RLIKE email");
 
         // word_boundary: PG converts \b to \y, others keep \b. MySQL and BigQuery treat a backslash
         // inside a string literal as an escape character, so it is doubled in the SQL text.
@@ -49,5 +65,15 @@ public class Cel2SqlRegexTest
         var ast = CelTestEnv.Compile(celExpr);
         var sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)));
         sql.Should().Be(expectedSql, "{0}: CEL '{1}' [{2}]", name, celExpr, dialectName);
+    }
+
+    [Theory]
+    [InlineData("name.matches(\"a+\")")]
+    [InlineData("name.matches(email)")]
+    public void Sqlite_RegexIsUnsupported(string celExpr)
+    {
+        var ast = CelTestEnv.Compile(celExpr);
+        var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)));
+        convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
     }
 }

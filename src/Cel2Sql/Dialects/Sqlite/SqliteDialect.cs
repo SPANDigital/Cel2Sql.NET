@@ -39,6 +39,11 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         throw ConversionException.Of("Unsupported operation", "regex matching is not supported in SQLite");
     }
 
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        throw ConversionException.Of("Unsupported operation", "regex matching is not supported in SQLite");
+    }
+
     public override void WriteLikeEscape(StringBuilder w)
     {
         w.Append(" ESCAPE '\\'");

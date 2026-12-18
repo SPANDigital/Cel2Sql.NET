@@ -76,6 +76,15 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        w.Append("regexp_matches(");
+        writeTarget();
+        w.Append(", ");
+        writePattern();
+        w.Append(')');
+    }
+
     public override void WriteLikeEscape(StringBuilder w)
     {
         w.Append(" ESCAPE '\\'");
@@ -227,23 +236,38 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append("')");
     }
 
+    /// <summary>
+    /// <c>EXISTS (SELECT 1 FROM json_each(arr) WHERE json_extract_string(value, '$') = elem)</c>.
+    /// The <c>value</c> column of <c>json_each</c> is JSON, and comparing it with a string
+    /// parses the string as JSON, which fails ("Malformed JSON"); <c>json_extract_string</c>
+    /// gives the element as text.
+    /// </summary>
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)
+    {
+        WriteJsonEachMembership(w, writeElem, writeArray);
+    }
+
+    /// <summary>As <see cref="WriteJsonArrayMembership"/>.</summary>
+    public override void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
+    {
+        WriteJsonEachMembership(w, writeElem, writeArray);
+    }
+
+    private static void WriteJsonEachMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
     {
         w.Append("EXISTS (SELECT 1 FROM json_each(");
         writeArray();
-        w.Append(") WHERE value = ");
+        w.Append(") WHERE json_extract_string(value, '$') = ");
         writeElem();
         w.Append(')');
     }
 
-    public override void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
-    {
-        w.Append("EXISTS (SELECT 1 FROM json_each(");
-        writeArray();
-        w.Append(") WHERE value = ");
-        writeElem();
-        w.Append(')');
-    }
+    /// <summary>
+    /// True: before DuckDB 2.0, <c>-&gt;</c> and <c>-&gt;&gt;</c> bind more loosely than whatever
+    /// stands to their left, and 2.0 misreads a chain of them followed by a comparison. See
+    /// <see cref="IDialect.JsonAccessNeedsParentheses"/>.
+    /// </summary>
+    public override bool JsonAccessNeedsParentheses => true;
 
     // --- Timestamps ---
 

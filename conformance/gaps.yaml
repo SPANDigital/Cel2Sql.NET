@@ -7,20 +7,14 @@
 # Each entry: id, dialects, reason, and optionally issue. One case on one dialect is one
 # unit: its text, parameter and rows checks are covered together.
 #
-# Two kinds of entry, each in its own part of this file:
-#
-# - Text-only differences (the entries up to and including operators/modulo): the SQL
-#   differs from the suite's text, but it is valid and selects the suite's rows on every
-#   engine version SPEC.md lists ("Tested engines"). The rows were checked by running the
-#   library's SQL against the suite fixtures on PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and
-#   8.4.13, SQLite 3.49.1 (Microsoft.Data.Sqlite) and 3.51.0, and DuckDB 1.4.5, 1.5.3, 1.5.6
-#   and 2.0.0. BigQuery and Spark cannot be run; their entries were checked against the
-#   vendor's documentation.
-# - Real defects found by suite v0.4.0 (the part headed "Defects found by v0.4.0"): the SQL is
-#   an error or selects the wrong rows. Each reason quotes the SQL and what the integration
-#   tests observed: PostgreSQL 16 (postgres:16-alpine), MySQL 8.0 (mysql:8.0), SQLite
-#   (Microsoft.Data.Sqlite 10.0.9) and DuckDB 1.5.3 (DuckDB.NET 1.5.3). BigQuery and Spark
-#   entries rest on the vendor's documentation.
+# Every entry is a text-only difference: the SQL differs from the suite's text, but it is
+# valid and selects the suite's rows on every engine version SPEC.md lists ("Tested
+# engines"). The rows were checked by running the library's SQL against the suite fixtures
+# on PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and 8.4.13, SQLite 3.49.1
+# (Microsoft.Data.Sqlite) and 3.51.0, and DuckDB 1.4.5, 1.5.3, 1.5.6 and 2.0.0. BigQuery and
+# Spark cannot be run; their entries were checked against the vendor's documentation. A
+# real defect (an error or wrong rows) that is still open goes in a part of its own, with
+# the observed SQL and database error as its reason.
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
@@ -124,112 +118,3 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
-
-# === Defects found by v0.4.0 =============================================================
-#
-# Real defects: each is an error or wrong rows, not a text difference. Close one by fixing
-# the library and removing its entry in the same change.
-
-# --- JSON -------------------------------------------------------------------------------
-
-- id: json/json_access_right_of_and
-  dialects: [duckdb]
-  reason: >-
-    Real defect on DuckDB before 2.0. Emits age > 30 AND page->>'title' = 'test'; the suite
-    expects age > 30 AND (page->>'title') = 'test' (SPEC.md, "JSON access on DuckDB"). DuckDB
-    1.5.3 reads age > 30 AND page as the left operand of ->> and the query fails: "Conversion
-    Error: Failed to cast value to numerical: {} when casting from source column page". Want
-    [17]. Valid on DuckDB 2.0, which SPEC.md also lists.
-
-- id: json/json_access_in_or
-  dialects: [duckdb]
-  reason: >-
-    Real defect on DuckDB before 2.0, as json/json_access_right_of_and. Emits
-    page->>'title' = 'test' OR page->>'title' = 'about'; the suite expects
-    (page->>'title') = 'test' OR (page->>'title') = 'about'. DuckDB 1.5.3 fails: "Conversion
-    Error: Failed to cast value to numerical: {} when casting from source column page".
-    Want [3, 17].
-
-- id: json/json_access_right_of_equals
-  dialects: [duckdb]
-  reason: >-
-    Real defect on DuckDB before 2.0. Emits 'test' = page->>'title'; the suite expects
-    'test' = (page->>'title'). DuckDB 1.5.3 reads ('test' = page)->>'title' and fails:
-    "Conversion Error: Malformed JSON at byte 0 of input: invalid literal. Input: "test"".
-    Want [17].
-
-- id: json/json_list_membership
-  dialects: [duckdb]
-  reason: >-
-    Real defect. Emits EXISTS (SELECT 1 FROM json_each(doc->'labels') WHERE value = 'x'); the
-    suite expects ... WHERE json_extract_string(value, '$') = 'x'. The value column of
-    json_each is JSON, so DuckDB 1.5.3 casts 'x' to JSON and fails: "Conversion Error:
-    Malformed JSON at byte 0 of input: unexpected character. Input: "x"". Want [1].
-
-# --- Operators --------------------------------------------------------------------------
-
-- id: operators/list_concat_in
-  dialects: [mysql]
-  reason: >-
-    Real defect. Emits JSON_OVERLAPS(JSON_ARRAY(1), JSON_ARRAY(1) || JSON_ARRAY(2, 3)); the
-    suite expects JSON_MERGE_PRESERVE(JSON_ARRAY(1), JSON_ARRAY(2, 3)) as the second argument.
-    On MySQL || is logical OR, and MySQL 8.0 fails: "Invalid data type for JSON data in
-    argument 2 to function json_overlaps; a JSON string or JSON type is required." Want all
-    26 rows.
-
-- id: operators/list_concat_literals_membership
-  dialects: [mysql]
-  reason: >-
-    Real defect, as operators/list_concat_in. Emits JSON_OVERLAPS(JSON_ARRAY(age),
-    JSON_ARRAY(17) || JSON_ARRAY(45)); the suite expects JSON_MERGE_PRESERVE(JSON_ARRAY(17),
-    JSON_ARRAY(45)). MySQL 8.0 fails: "Invalid data type for JSON data in argument 2 to
-    function json_overlaps". Want [2, 3].
-
-- id: operators/list_concat_columns_in
-  dialects: [mysql]
-  reason: >-
-    Real defect, as operators/list_concat_in. Emits JSON_OVERLAPS(JSON_ARRAY('unique'), tags
-    || string_list); the suite expects JSON_MERGE_PRESERVE(tags, string_list). MySQL 8.0
-    fails: "Invalid data type for JSON data in argument 2 to function json_overlaps". Want
-    [3, 16].
-
-# --- Regex ------------------------------------------------------------------------------
-
-- id: regex/case_insensitive_flag
-  dialects: [mysql, bigquery]
-  reason: >-
-    Real defect: the (?i) flag is dropped, so the match is case-sensitive. MySQL: emits name
-    REGEXP '^alice$', the suite expects REGEXP_LIKE(name, '^alice$', 'i'); on MySQL 8.0 with
-    the fixture's case-sensitive collation it selects [], want [1]. BigQuery: emits
-    REGEXP_CONTAINS(name, '^alice$'), the suite expects REGEXP_CONTAINS(name, '(?i)^alice$');
-    REGEXP_CONTAINS uses RE2, which reads (?i) itself, so without it Alice does not match. Not
-    executed on BigQuery: it cannot be run.
-
-- id: regex/pattern_from_column
-  dialects: [mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect: a non-literal pattern is written name ~ pattern on every dialect, the
-    PostgreSQL operator, instead of the dialect's own (the suite expects name REGEXP pattern,
-    regexp_matches(name, pattern), REGEXP_CONTAINS(name, pattern) and name RLIKE pattern).
-    MySQL 8.0 fails: "You have an error in your SQL syntax; ... near '~ pattern'". DuckDB
-    1.5.3: ~ matches the whole string before 2.0 and selects [], want [1, 3]. BigQuery has no
-    ~ binary operator (GoogleSQL operators) and Spark's ~ is unary bitwise NOT (Spark SQL
-    built-in functions), so both are syntax errors there; not executed.
-
-# --- Strings ----------------------------------------------------------------------------
-
-- id: strings/split_size
-  dialects: [mysql]
-  reason: >-
-    Real defect: the suite expects an unsupported-dialect-feature error; the library emits
-    COALESCE(JSON_LENGTH(JSON_ARRAY(name)), 0) = 3 (parameterized: ... = ?). JSON_ARRAY(name)
-    ignores the delimiter and is always one element, so the condition selects nothing, where
-    CEL selects [17, 21].
-
-- id: strings/split_literal_size
-  dialects: [mysql]
-  reason: >-
-    Real defect, as strings/split_size. The suite expects an unsupported-dialect-feature
-    error; the library emits COALESCE(JSON_LENGTH(JSON_ARRAY('a,b,c')), 0) = 3
-    (parameterized: COALESCE(JSON_LENGTH(JSON_ARRAY(?)), 0) = ?), which is always false, where
-    CEL is true on all 26 rows.
