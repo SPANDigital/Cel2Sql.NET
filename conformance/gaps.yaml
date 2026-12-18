@@ -62,6 +62,26 @@
     ARRAY_LENGTH(string_list) = CAST(...). They differ only for a NULL array, which BigQuery
     stores as an empty one (see arrays/size_list). Not executed: BigQuery cannot be run.
 
+- id: json/json_number_divided_by_whole_double
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. A double literal that is a whole number is written without its decimal point
+    (SPEC.md, "Double literals"): ((product.metadata->>'delta')::numeric) / 2 < -1 on
+    PostgreSQL, where the suite expects / 2.0 < -1.0, and the same on the other dialects.
+    numeric / 2 keeps the fraction on PostgreSQL, and / gives a fraction for two integers on
+    MySQL and DuckDB: [1] on PostgreSQL 16, MySQL 8.0 and DuckDB 1.5.3 (the integration
+    tests' engines; not run on the other versions). BigQuery's / returns FLOAT64 for INT64
+    and Spark's / always divides in floating point (vendor documentation). The SQLite unit
+    is a real defect, listed under "Defects found by v0.9.0".
+
+- id: json/json_array_objects_number_divided_by_whole_double
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Text-only, as json/json_number_divided_by_whole_double: ((i->>'qty')::numeric) / 4 > 2
+    on PostgreSQL, where the suite expects / 4.0 > 2.0. [1, 5] on PostgreSQL 16, MySQL 8.0
+    and DuckDB 1.5.3. The SQLite unit is a real defect, listed under "Defects found by
+    v0.9.0".
+
 # --- Operators --------------------------------------------------------------------------
 
 - id: operators/modulo
@@ -73,3 +93,65 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
+
+- id: operators/double_literal_whole_number_division
+  dialects: [mysql, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. Emits height > 7 / 4; the suite expects height > 7.0 / 4.0 (SPEC.md, "Double
+    literals"). MySQL's and DuckDB's / give 1.75 for 7 / 4: [2] on MySQL 8.0 and DuckDB
+    1.5.3 (the integration tests' engines; not run on the other versions). BigQuery's /
+    returns FLOAT64 for INT64 and Spark's / always divides in floating point (vendor
+    documentation). The PostgreSQL and SQLite units are real defects, listed under "Defects
+    found by v0.9.0".
+
+- id: operators/double_literal_whole_number_product
+  dialects: [mysql, sqlite, bigquery]
+  reason: >-
+    Text-only. Emits salary < 100000 * 100000; the suite expects salary < 100000.0 *
+    100000.0 (SPEC.md, "Double literals"). The product of two integer literals is a 64-bit
+    integer on MySQL, SQLite and BigQuery (INT64), 1e10 either way: all 26 rows on MySQL 8.0
+    and SQLite. The PostgreSQL, DuckDB and Spark units are real defects, listed under
+    "Defects found by v0.9.0".
+
+# === Defects found by v0.9.0 =============================================================
+#
+# Real defects: each is an error or wrong rows, not a text difference. Close one by fixing
+# the library and removing its entry in the same change. All are one bug: a double literal
+# that is a whole number is written as an integer (2.0 as 2), so SQL computes with integers
+# (SPEC.md, "Double literals"). Observed by the integration tests on PostgreSQL 16
+# (postgres:16-alpine), SQLite (Microsoft.Data.Sqlite) and DuckDB 1.5.3 (DuckDB.NET 1.5.3).
+
+# --- JSON -------------------------------------------------------------------------------
+
+- id: json/json_number_divided_by_whole_double
+  dialects: [sqlite]
+  reason: >-
+    Real defect. Emits ((json_extract(product.metadata, '$.delta')) + 0) / 2 < -1; the suite
+    expects / 2.0 < -1.0. json_extract gives an integer for a whole JSON number, so / 2 is
+    integer division (-3 / 2 is -1, not less than -1): SQLite selects [], want [1].
+
+- id: json/json_array_objects_number_divided_by_whole_double
+  dialects: [sqlite]
+  reason: >-
+    Real defect, as json/json_number_divided_by_whole_double. Emits EXISTS (SELECT 1 FROM
+    json_each(product.items) AS i WHERE ((json_extract(i.value, '$.qty')) + 0) / 4 > 2); the
+    suite expects / 4.0 > 2.0. 10 / 4 and 9 / 4 are 2: SQLite selects [], want [1, 5].
+
+# --- Operators --------------------------------------------------------------------------
+
+- id: operators/double_literal_whole_number_division
+  dialects: [postgresql, sqlite]
+  reason: >-
+    Real defect. Emits height > 7 / 4; the suite expects height > 7.0 / 4.0. 7 / 4 is
+    integer division, 1: PostgreSQL 16 and SQLite select all 26 rows, want [2].
+
+- id: operators/double_literal_whole_number_product
+  dialects: [postgresql, duckdb, spark]
+  reason: >-
+    Real defect. Emits salary < 100000 * 100000; the suite expects salary < 100000.0 *
+    100000.0. Both literals are 32-bit integers and the product overflows: PostgreSQL 16
+    fails with "22003: integer out of range", DuckDB 1.5.3 with "Out of Range Error:
+    Overflow in multiplication of INT32 (100000 * 100000)!". Spark is not run: an integral
+    literal that fits is an INT there, INT * INT is an INT, and the overflow is an error in
+    ANSI mode (the default since Spark 4.0) and wraps around without it (Spark SQL
+    documentation, "Literals" and "ANSI compliance").
