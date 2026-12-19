@@ -179,6 +179,15 @@ public abstract class DialectBase : IDialect
         writeRhs();
     }
 
+    /// <summary>Default boolean column predicate: the column bare. OpenSearch overrides.</summary>
+    public virtual void WriteBooleanFieldPredicate(StringBuilder w, SqlWriter writeField)
+    {
+        writeField();
+    }
+
+    /// <summary>Default: a subquery may be a value expression. OpenSearch overrides.</summary>
+    public virtual bool SupportsSubqueryExpressions => true;
+
     /// <summary>Default: a JSON access needs no parentheses of its own. DuckDB overrides.</summary>
     public virtual bool JsonAccessNeedsParentheses => false;
 

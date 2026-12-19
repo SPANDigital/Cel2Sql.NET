@@ -59,6 +59,16 @@ public interface IDialect
     /// </summary>
     void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern);
 
+    /// <summary>
+    /// Writes a boolean column (an identifier or a field selection whose CEL type is
+    /// <c>bool</c>) that is used directly as a predicate: the whole condition, an operand of
+    /// <c>AND</c>/<c>OR</c>/<c>NOT</c>, the condition of a conditional, or a comprehension's
+    /// predicate. The default (<see cref="DialectBase"/>) writes the column bare, which every
+    /// engine but OpenSearch accepts. OpenSearch ignores a bare boolean column and rejects
+    /// <c>NOT column</c>, so it writes <c>column = true</c>.
+    /// </summary>
+    void WriteBooleanFieldPredicate(StringBuilder w, SqlWriter writeField);
+
     /// <summary>Writes the LIKE escape clause.</summary>
     void WriteLikeEscape(StringBuilder w);
 
@@ -398,4 +408,15 @@ public interface IDialect
 
     /// <summary>Whether index analysis is supported.</summary>
     bool SupportsIndexAnalysis { get; }
+
+    /// <summary>
+    /// Whether a subquery may appear as a value expression: <c>ARRAY(SELECT ...)</c>,
+    /// <c>(SELECT collect_list(...))</c> or <c>(SELECT COUNT(*) ...) = 1</c>. The
+    /// <c>filter()</c>, <c>map()</c> and <c>exists_one()</c> comprehensions are written in that
+    /// form, so the converter rejects them with
+    /// <see cref="Cel2Sql.Errors.ErrorMessages.UnsupportedDialectFeature"/> for a dialect that
+    /// answers false. The default (<see cref="DialectBase"/>) is true; OpenSearch, which allows
+    /// a subquery only inside an <c>EXISTS</c> or <c>IN</c> predicate, answers false.
+    /// </summary>
+    bool SupportsSubqueryExpressions { get; }
 }
