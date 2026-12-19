@@ -3,8 +3,8 @@
   <PropertyGroup>
     <PackageId>Cel2Sql</PackageId>
     <Title>Cel2Sql</Title>
-    <Description>Converts CEL (Common Expression Language) expressions into SQL WHERE clauses across PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, and Spark. A C# port of cel2sql4j.</Description>
-    <PackageTags>cel;sql;query;postgresql;mysql;sqlite;duckdb;bigquery;spark;where</PackageTags>
+    <Description>Converts CEL (Common Expression Language) expressions into SQL WHERE clauses across PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch SQL. A C# port of cel2sql4j.</Description>
+    <PackageTags>cel;sql;query;postgresql;mysql;sqlite;duckdb;bigquery;spark;opensearch;where</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>

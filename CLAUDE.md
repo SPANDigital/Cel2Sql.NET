@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-Cel2Sql.NET is a C# library that converts CEL (Common Expression Language) expressions into SQL WHERE clauses across six SQL dialects. It is a faithful port of the Java library `cel2sql4j`, which is itself a port of the Go library `github.com/spandigital/cel2sql`.
+Cel2Sql.NET is a C# library that converts CEL (Common Expression Language) expressions into SQL WHERE clauses across seven SQL dialects. It is a faithful port of the Java library `cel2sql4j`, which is itself a port of the Go library `github.com/spandigital/cel2sql`.
 
 Reference sources:
 - Java port (the direct upstream for this port): `/Users/richardwooding/Code/SPAN/cel2sql4j`
@@ -73,38 +73,38 @@ The dialect name lives in the `DialectName` enum. Each dialect lives in `Cel2Sql
 - `XxxValidation.cs` &mdash; field name validation, reserved keyword set.
 - `XxxRegex.cs` &mdash; RE2 -> dialect-native regex conversion with ReDoS protection (except SQLite, which doesn't support regex).
 
-Six dialects: `Postgres`, `MySql`, `Sqlite`, `DuckDb`, `BigQuery`, `Spark`. Default is PostgreSQL.
+Seven dialects: `Postgres`, `MySql`, `Sqlite`, `DuckDb`, `BigQuery`, `Spark`, `OpenSearch`. Default is PostgreSQL.
 
 Key dialect differences to be aware of:
 
-| Feature | PostgreSQL | MySQL | SQLite | DuckDB | BigQuery | Spark |
-|---|---|---|---|---|---|---|
-| Param style | `$N` | `?` | `?` | `$N` | `@pN` | `?` |
-| String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` |
-| Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) |
-| Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
-| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept |
-| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` |
-| String position (`indexOf`) | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` |
-| `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` |
-| JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` |
-| Comprehension source / element | `UNNEST(a) AS x` / `x` | `JSON_TABLE(a, ...) AS x` / `x.value` | `json_each(a) AS x` / `x.value` | `UNNEST(a) AS _t(x)` / `x` | `UNNEST(a) AS x` / `x` | `EXPLODE(a) AS x` / `x` |
-| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` |
-| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` |
-| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it | `JSON_VALUE` | `get_json_object` |
-| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
-| Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` |
-| Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` |
-| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
-| `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` |
-| `getDayOfWeek` (0 = Sunday) | `EXTRACT(DOW ...)` | `DAYOFWEEK(x) - 1` | `strftime('%w')` | `EXTRACT(DOW ...)` | `(EXTRACT(DAYOFWEEK ...) - 1)` | `(dayofweek(x) - 1)` |
-| `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` |
-| `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `second(x)` |
-| `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) |
-| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` |
-| String literal escaping | `'` -> `''` | `\` -> `\\`, `'` -> `''` | `'` -> `''` | `'` -> `''` | `\` -> `\\`, `'` -> `\'`, newline -> `\n` | `\` -> `\\`, `'` -> `\'` |
-| Duration | `INTERVAL '1 HOUR'` | `INTERVAL 1 HOUR` | `'+1 hours'` modifier | `INTERVAL 1 HOUR`, negative `INTERVAL (-1) HOUR` | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` |
-| Index advisor | yes | yes | yes | yes | yes | n/a (storage-specific) |
+| Feature | PostgreSQL | MySQL | SQLite | DuckDB | BigQuery | Spark | OpenSearch |
+|---|---|---|---|---|---|---| --- |
+| Param style | `$N` | `?` | `?` | `$N` | `@pN` | `?` | `?` |
+| String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` | `CONCAT()` |
+| Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) | none (literal `IN (...)` lists) |
+| Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` | `LOCATE()` |
+| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept | `(x REGEXP p) = 1`, `(?i)` kept |
+| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` | unsupported (throws) |
+| String position (`indexOf`) | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` | `POSITION(n IN s)` |
+| `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
+| JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
+| Comprehension source / element | `UNNEST(a) AS x` / `x` | `JSON_TABLE(a, ...) AS x` / `x.value` | `json_each(a) AS x` / `x.value` | `UNNEST(a) AS _t(x)` / `x` | `UNNEST(a) AS x` / `x` | `EXPLODE(a) AS x` / `x` | `a AS x` / `x`, in `EXISTS (SELECT * FROM ...)` |
+| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
+| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` | `MOD(a, b)` |
+| JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
+| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` | unsupported (throws) |
+| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
+| `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` | `CAST(x AS LONG)` |
+| `getDayOfWeek` (0 = Sunday) | `EXTRACT(DOW ...)` | `DAYOFWEEK(x) - 1` | `strftime('%w')` | `EXTRACT(DOW ...)` | `(EXTRACT(DAYOFWEEK ...) - 1)` | `(dayofweek(x) - 1)` | `DAYOFWEEK(x) - 1` |
+| `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` |
+| `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `second(x)` | `EXTRACT(SECOND ...)` |
+| `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) | `FLOOR(MICROSECOND(x) / 1000)` |
+| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` | unsupported (throws) |
+| String literal escaping | `'` -> `''` | `\` -> `\\`, `'` -> `''` | `'` -> `''` | `'` -> `''` | `\` -> `\\`, `'` -> `\'`, newline -> `\n` | `\` -> `\\`, `'` -> `\'` | `\` -> `\\`, `'` -> `''` |
+| Duration | `INTERVAL '1 HOUR'` | `INTERVAL 1 HOUR` | `'+1 hours'` modifier | `INTERVAL 1 HOUR`, negative `INTERVAL (-1) HOUR` | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` | `INTERVAL 1 HOUR` (milliseconds as `MICROSECOND`) |
+| Index advisor | yes | yes | yes | yes | yes | n/a (storage-specific) | n/a (OpenSearch indexes every field) |
 
 DuckDB writes `matches()` as `regexp_matches`, never `~`: before DuckDB 2.0 `~` matches the whole string (CEL's `matches()` searches) and `~*` does not exist. A constant list index that is negative or `long.MaxValue` is rejected with `ErrorMessages.InvalidArguments` on every dialect (`Converter.CheckConstantListIndex`), because CEL fails on it and SQL would not. A `(?i)` pattern must never lose its flag: `IDialect.WriteRegexMatch` receives it as `caseInsensitive` (MySQL `REGEXP_LIKE(x, p, 'i')`, BigQuery puts `(?i)` back into the pattern). A non-literal pattern goes through `IDialect.WriteRegexMatchDynamic`, with the dialect's own operator or function. List concatenation goes through `IDialect.WriteListConcat` (MySQL `JSON_MERGE_PRESERVE`, because `||` is a logical OR there; SQLite throws, because it has no function that joins two JSON arrays and `||` joins their texts: conformance SPEC.md, "Lists on SQLite"). MySQL and SQLite throw for `split()`; SQLite throws for `reverse()` and `lastIndexOf()` (`IDialect.WriteReverse`; it has no `REVERSE`). String positions (`indexOf`, `lastIndexOf`) go through `IDialect.WriteStringPosition` (SQLite `INSTR`, BigQuery `STRPOS`). `indexOf(sub, offset)` follows conformance SPEC.md, "`indexOf` with an offset": `CASE WHEN POSITION(sub IN SUBSTRING(s, offset + 1)) > 0 THEN POSITION(...) + offset - 1 ELSE -1 END`, a literal offset folded into the position (`SUBSTRING(s, 4)` for 3, in both APIs; `long.MaxValue` is not folded) and written as it is in the sum. `lastIndexOf(sub, offset)` follows conformance SPEC.md, "`lastIndexOf` with an offset": `CASE WHEN LENGTH(s) > offset AND POSITION(REVERSE(sub) IN REVERSE(p)) > 0 THEN LENGTH(p) - POSITION(...) - LENGTH(sub) + 1 ELSE -1 END` with `p = SUBSTRING(s, 1, offset + LENGTH(sub))`; a literal negative offset of `indexOf()` or `lastIndexOf()` throws `ErrorMessages.InvalidArguments` (`Converter.CheckNonNegativeOffset`). Every int that becomes a start or length of `SUBSTRING` goes through `IDialect.WriteSubstringIntArg` (PostgreSQL `CAST(x AS INTEGER)` unless an integer literal); `grouped: true` marks a non-literal `substring()` start subtracted in the length `end - start`, which the other dialects parenthesise (SPEC.md, "`SUBSTRING` arguments"), and a literal start is subtracted as a number. `startsWith`/`endsWith` with an argument that is not a literal escape its LIKE wildcards in SQL with `REPLACE(REPLACE(REPLACE(x, '\', '\\'), '%', '\%'), '_', '\_')` and join it to `'%'` with `IDialect.WriteLikePatternConcat` (MySQL `CONCAT`).
 
@@ -123,6 +123,10 @@ Casts are chosen by the checked type of the argument (`Converter.CallCasting`): 
 Timestamp accessors follow the CEL language definition: `getMonth` 0-11, `getDate` 1-31, `getDayOfMonth` 0-30, `getDayOfWeek` 0 = Sunday, `getDayOfYear` from 0, `getSeconds` a whole number, `getMilliseconds` 0-999. `Converter.CallExtractFromTimestamp` appends ` - 1` for the three zero-based ones; `IDialect.WriteExtract` receives the parts `YEAR`, `MONTH`, `DAY`, `DOY`, `DOW`, `HOUR`, `MINUTE`, `SECOND`, `MILLISECOND` with the meanings documented on the interface, and throws where a dialect cannot give one (Spark `MILLISECOND`). Spark writes `SECOND` as `second(x)`, because its `EXTRACT(SECOND ...)` keeps the fraction of a second. A form with a top-level operator (`... - 1`, `... % 1000`; see `IDialect.ExtractHasTopLevelOperator`) is parenthesised only where it is an operand of arithmetic.
 
 Spark notes: array length uses `COALESCE(size(arr), 0)` so `size(null)` is 0; `getDayOfWeek` emits `(dayofweek(...) - 1)` to convert Spark's 1=Sunday convention to CEL's 0=Sunday convention; `getMilliseconds` throws, because Spark's `EXTRACT` has no millisecond field; string concat uses `concat()`. Index analysis is intentionally a no-op on Spark &mdash; `AnalyzeQuery` returns an empty recommendations list because indexing on Spark is storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not portable.
+
+OpenSearch notes (`Dialects/OpenSearch/`, ported from Go's `dialect/opensearch`, conformance text only): MySQL-flavoured SQL for the SQL plugin (`POST _plugins/_sql`). Object fields and fields of a JSON (flat_object) value are dot paths (`WriteJsonFieldAccess`, `has()` is `x.a IS NOT NULL`); a comprehension over a nested field is `EXISTS (SELECT * FROM parent.nested AS n WHERE ...)` (`WriteUnnest` and `WriteJsonArrayElements` write the source bare). Regex is `(x REGEXP p) = 1` (the plugin's `REGEXP` returns an integer); `(?i)` stays in the pattern. Two `IDialect` hooks exist for it, with defaults in `DialectBase` that leave every other dialect unchanged: `WriteBooleanFieldPredicate` writes a boolean column used as a condition (the whole condition, an operand of `AND`/`OR`/`NOT`, a conditional's condition, a comprehension's predicate; `Converter.VisitPredicate`/`VisitPredicateOperand`/`IsBooleanField`) as `x = true` on OpenSearch, which ignores a bare one; `SupportsSubqueryExpressions` false makes `Converter.VisitComprehension` refuse `exists_one`, `map` and `filter`. `all()` throws in `WriteComprehensionNotExists` (the plugin rejects `NOT` inside a nested subquery). Everything OpenSearch SQL cannot express throws `ConversionException` with `ErrorMessages.UnsupportedDialectFeature`: bytes literals, `split`/`join`, list index, length and `+`, `format()`, membership in anything but a literal list (`WriteArrayMembership` checks that the written array is one parenthesised group), time zones. Identifiers: bare-identifier regex, Go's OpenSearch reserved keywords, no length limit.
+
+`OpenSearchTypeProvider` (`src/Cel2Sql/OpenSearch/`, ported from Go's `opensearch/provider.go`) turns `GET /<index>/_mapping` JSON (`System.Text.Json`; a string or a `JsonElement`, or `LoadTableSchemaAsync` over an `HttpClient`) into a `Schema` per index: scalars by `CelType`, `object` fields (or `properties` without a type) nested schemas, `nested` fields repeated nested schemas (`elementType` `nested`), `flat_object` a JSON field; properties in name order, multi-fields ignored, nesting capped at 32, errors `InvalidSchemaException` with Go's messages. `DeclareTypes(builder)` declares the index and each object/nested field as an object type named by its dotted path (`products.dims`) through `AddObjectType`; `FindType`/`FindFields`/`TypeNames` expose them. `Schemas` is for `WithSchemas`, keyed by index name (re-key under the variable's name).
 
 ### Error Handling
 
@@ -143,7 +147,7 @@ JSON columns of a row-typed variable (conformance environment `product`): in `pr
 - **Public API takes a `CelAst` wrapper**, not a Cel.NET proto type, insulating consumers from the underlying proto/AST types. Power users with their own Cel.NET `Ast` use `CelAst.FromCelNet(ast)`.
 - **C# idioms.** Records (`ConvertResult`, `AnalyzeResult`, `IndexRecommendation`, `FieldSchema`), nullable reference types, `params Action<ConvertOptions>[]` instead of Java varargs `Consumer`, and `IDialect` + abstract `DialectBase` instead of an interface-with-default-methods.
 - **Targets net8.0.**
-- Like cel2sql4j: **no name-based numeric cast heuristic** (explicit `int(x)`/`double(x)` required); a **single `ConversionException`** instead of upstream Go's 16 sentinel errors; **no JDBC/ADO schema loaders** (users construct `Schema` directly); **`format()` is dialect-restricted** (PostgreSQL/BigQuery `FORMAT()`, SQLite/DuckDB `printf()`, MySQL throws; only `%s`/`%d`/`%f`).
+- Like cel2sql4j: **no name-based numeric cast heuristic** (explicit `int(x)`/`double(x)` required); a **single `ConversionException`** instead of upstream Go's 16 sentinel errors; **no JDBC/ADO schema loaders** (users construct `Schema` directly); **`format()` is dialect-restricted** (PostgreSQL/BigQuery `FORMAT()`, SQLite/DuckDB `printf()`, MySQL and OpenSearch throw; only `%s`/`%d`/`%f`).
 
 ## Test Patterns
 
@@ -162,7 +166,7 @@ Integration tests (`test/Cel2Sql.IntegrationTests/`) execute generated SQL again
 - The runner is `test/Cel2Sql.Tests/Conformance/` (`ConformanceSuite.cs` model and YAML loader, `ConformanceEnvironments.cs` environment building and the capability list, `ConformanceRunner.cs` checks and the gaps rule, `ConformanceTest.cs` the xUnit tests). `Cel2Sql.IntegrationTests` links the first three files and adds `Conformance/ConformanceRowsTest.cs`, which runs the rows checks on the four engines. Both projects copy `conformance/` next to the test assembly.
 - One case on one dialect is one unit and one test. A failure not in `gaps.yaml` fails; a unit in `gaps.yaml` that passes fails as a stale gap; a listed unit that fails is a skipped test marked "expected failure". Skips use `Xunit.SkippableFact` because xUnit 2 cannot skip a running test.
 - When a fix closes a gap, remove its entry from `gaps.yaml` in the same change. When a change makes a case fail, fix it; add a gap only for a known difference, with the observed SQL or database error as the reason.
-- `opensearch` is not implemented and is skipped, not listed. Capabilities are declared in `ConformanceCapabilities`; each has a probe that must agree with the claim. Claimed: `regex`, `format`, `strings-ext`, `native-arrays`, `json`, `object-types`, `type-check`; not claimed: `matches-function`, `sql-date-types`.
+- All seven suite dialects are implemented; `opensearch` is checked as text only (the suite has no OpenSearch engine for rows). Capabilities are declared in `ConformanceCapabilities`; each has a probe that must agree with the claim. Claimed: `regex`, `format`, `strings-ext`, `native-arrays`, `json`, `object-types`, `type-check`; not claimed: `matches-function`, `sql-date-types`.
 - Row-typed variables (SPEC.md, "Row-typed variables"): `ConformanceEnvironments.Build` declares each table under an environment's `schemas` with `AddObjectType` (column types `text` -> string, `double precision` -> double, `json`/`jsonb` -> dyn, `repeated` -> list), an `object<name>` variable with `CelVarType.Object`, and `ConformanceEnvironments.Schemas` passes the same tables to `WithSchemas` (`json`, `jsonb`, `repeated` with one dimension, `element_type` or none). `ConformanceEnvironments.Options` is the one place the runner and the probes build a case's options.
 - The functions an environment lists (`bool(int)`, `int(bool)`) are declared with `CelEnvironmentBuilder.AddFunction`. The function form `matches(string, string)` is the unclaimed capability `matches-function`: Cel.NET does not declare it and the converter accepts only the member form, so `regex/function_style` is skipped.
 - Every `map<K,V>` variable of an environment is passed to `WithJsonVariables`, and its `schemas` to `WithSchemas`, as SPEC.md requires; all other options are the defaults.
