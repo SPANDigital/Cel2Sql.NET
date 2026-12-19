@@ -14,10 +14,11 @@ A .NET library that converts [CEL (Common Expression Language)](https://cel.dev/
 [![DuckDB](https://img.shields.io/badge/DuckDB-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
 [![BigQuery](https://img.shields.io/badge/BigQuery-669DF6?logo=googlebigquery&logoColor=white)](https://cloud.google.com/bigquery)
 [![Spark](https://img.shields.io/badge/Apache%20Spark-E25A1C?logo=apachespark&logoColor=white)](https://spark.apache.org/)
+[![OpenSearch](https://img.shields.io/badge/OpenSearch-005EB8?logo=opensearch&logoColor=white)](https://opensearch.org/)
 
 ## Features
 
-- **6 SQL dialects** &mdash; PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Apache Spark
+- **7 SQL dialects** &mdash; PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Apache Spark, OpenSearch SQL
 - **Parameterized queries** &mdash; literal values become bound parameters instead of SQL text
 - **Index analysis** &mdash; dialect-specific index recommendations for your query patterns
 - **JSON/JSONB support** &mdash; field access, existence checks, array operations
@@ -77,6 +78,7 @@ using Cel2Sql.Dialects.Sqlite;
 using Cel2Sql.Dialects.DuckDb;
 using Cel2Sql.Dialects.BigQuery;
 using Cel2Sql.Dialects.Spark;
+using Cel2Sql.Dialects.OpenSearch;
 
 var env = CelEnvironment.NewBuilder()
     .AddVariable("age", CelVarType.Int)
@@ -90,6 +92,7 @@ string sqlite = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new SqliteDiale
 string duckdb = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new DuckDbDialect()));
 string bq     = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new BigQueryDialect()));
 string spark  = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new SparkDialect()));
+string os     = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new OpenSearchDialect())); // the SQL plugin, POST _plugins/_sql
 ```
 
 ### Parameterized Queries
@@ -158,7 +161,7 @@ foreach (IndexRecommendation rec in result.Recommendations)
 }
 ```
 
-> Index analysis is a no-op on Spark &mdash; `AnalyzeQuery` returns an empty `Recommendations` list because indexing on Spark is storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not portable.
+> Index analysis is a no-op on Spark and OpenSearch (which indexes every mapped field itself) &mdash; `AnalyzeQuery` returns an empty `Recommendations` list because indexing on Spark is storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not portable.
 
 ### JSON/JSONB Field Schemas
 
@@ -227,6 +230,44 @@ steps. A comprehension over a JSON array gives its elements as text, or as JSON 
 reads fields of them (`i.sku.code`). An object type may have a field of another object type
 declared on the same builder; `Build()` throws for an object type that is not declared. The type
 is for type-checking only: an expression is translated, never evaluated.
+
+### OpenSearch Index Mappings
+
+OpenSearch is a search engine, not a relational database: its SQL has no arrays, no JSON
+functions and no subqueries as values. Object fields are addressed by dot path and `nested`
+fields are queried with `EXISTS (SELECT * FROM parent.nested AS n WHERE ...)`. Bytes literals,
+`split()`/`join()`, list indexing, `size()` of a list, list `+`, `format()`, `all()`,
+`exists_one()`, `map()`, `filter()`, membership in anything but a literal list, and timestamp
+accessors with a time zone throw `ConversionException` with the user message
+`ErrorMessages.UnsupportedDialectFeature` ("Unsupported dialect feature"). A boolean field used
+as a condition is written `active = true`, since the SQL plugin ignores a bare one.
+
+`OpenSearchTypeProvider` (in `Cel2Sql.OpenSearch`) builds schemas from an index mapping (the
+body of `GET /<index>/_mapping`, read with `System.Text.Json`) and declares them as object types:
+
+```csharp
+using Cel2Sql.OpenSearch;
+
+var provider = new OpenSearchTypeProvider();
+provider.LoadTableSchema("products", mappingResponseJson);   // throws InvalidSchemaException
+// or: await provider.LoadTableSchemaAsync(httpClient, "products");  // GET products/_mapping
+
+CelEnvironment env = provider.DeclareTypes(CelEnvironment.NewBuilder())
+    .AddVariable("p", provider.FindType("products")!)
+    .Build();
+
+CelAst ast = env.Compile("p.dims.width > 10.0 && p.variants.exists(v, v.sku == \"A\")");
+string sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new OpenSearchDialect()));
+// p.dims.width > 10.0 AND EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')
+```
+
+Keyword and text fields are `string`, integer types `int`, floating-point types `double`,
+`boolean` `bool`, `binary` `bytes`, `date` and `date_nanos` `timestamp`, and anything else
+`dyn`. An `object` field (or one with `properties` and no type) is an object type named by its
+path (`products.dims`); a `nested` field is a list of such objects; a `flat_object` is a JSON
+field. `provider.Schemas` holds the schemas by index name; pass one under the variable's name to
+`WithSchemas` (`["p"] = provider.Schemas["products"]`). `OpenSearchTypeProvider.ParseMapping(json)`
+turns just the `"mappings"` object into field schemas.
 
 ### Configuration Options
 
@@ -307,7 +348,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > such as `format` are declared with `AddMemberFunction`.
 
 > **Note on `format()`** &mdash; supported on PostgreSQL (via `FORMAT()`), BigQuery (via `FORMAT()`),
-> SQLite and DuckDB (via `printf()`). MySQL throws because it has no printf-style FORMAT.
+> SQLite and DuckDB (via `printf()`). MySQL and OpenSearch throw because they have no printf-style FORMAT.
 > Only `%s`, `%d`, `%f` specifiers are accepted; format strings are bounded to 1000 characters.
 
 > **Note on `split()`** &mdash; MySQL and SQLite throw a `ConversionException` ("Unsupported
@@ -378,33 +419,33 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 
 ## Supported Dialects
 
-| Feature | PostgreSQL | MySQL | SQLite | DuckDB | BigQuery | Spark |
-|---|---|---|---|---|---|---|
-| Param style | `$N` | `?` | `?` | `$N` | `@pN` | `?` |
-| String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` |
-| Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) |
-| Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` |
-| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept |
-| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` |
-| `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` |
-| `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` |
-| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` |
-| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` |
-| JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` |
-| JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` |
-| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` |
-| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
-| Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` |
-| Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` |
-| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
-| `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` |
-| `getDayOfWeek` (0 = Sunday) | `EXTRACT(DOW ...)` | `DAYOFWEEK(x) - 1` | `strftime('%w')` | `EXTRACT(DOW ...)` | `(EXTRACT(DAYOFWEEK ...) - 1)` | `(dayofweek(x) - 1)` |
-| `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` |
-| `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `second(x)` |
-| `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) |
-| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` |
-| Negative duration | `INTERVAL '-30 MINUTE'` | `INTERVAL -30 MINUTE` | `'-30 minutes'` modifier | `INTERVAL (-30) MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` |
-| Index advisor | yes | yes | yes | yes | yes | no (storage-specific) |
+| Feature | PostgreSQL | MySQL | SQLite | DuckDB | BigQuery | Spark | OpenSearch |
+|---|---|---|---|---|---|---| --- |
+| Param style | `$N` | `?` | `?` | `$N` | `@pN` | `?` | `?` |
+| String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` | `CONCAT()` |
+| Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) | none (literal `IN (...)` lists) |
+| Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` | `LOCATE()` |
+| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept | `(x REGEXP p) = 1`, `(?i)` kept |
+| List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` | unsupported (throws) |
+| `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` | `POSITION(n IN s)` |
+| `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
+| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
+| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` | `MOD(a, b)` |
+| JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
+| JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
+| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` | `a AS x` in `EXISTS (SELECT * FROM ...)`; `all`, `exists_one`, `map`, `filter` unsupported |
+| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` | unsupported (throws) |
+| `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
+| `int(bool)` | `CAST(x AS INTEGER)` | `CAST(x AS SIGNED)` | `CAST(x AS INTEGER)` | `CAST(x AS BIGINT)` | `CAST(x AS INT64)` | `CAST(x AS BIGINT)` | `CAST(x AS LONG)` |
+| `getDayOfWeek` (0 = Sunday) | `EXTRACT(DOW ...)` | `DAYOFWEEK(x) - 1` | `strftime('%w')` | `EXTRACT(DOW ...)` | `(EXTRACT(DAYOFWEEK ...) - 1)` | `(dayofweek(x) - 1)` | `DAYOFWEEK(x) - 1` |
+| `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` |
+| `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `second(x)` | `EXTRACT(SECOND ...)` |
+| `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) | `FLOOR(MICROSECOND(x) / 1000)` |
+| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` | unsupported (throws) |
+| Negative duration | `INTERVAL '-30 MINUTE'` | `INTERVAL -30 MINUTE` | `'-30 minutes'` modifier | `INTERVAL (-30) MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` |
+| Index advisor | yes | yes | yes | yes | yes | no (storage-specific) | no (OpenSearch indexes every field) |
 
 ## CEL Expression Examples
 
@@ -460,9 +501,9 @@ dotnet test test/Cel2Sql.Tests/Cel2Sql.Tests.csproj --filter "FullyQualifiedName
 dotnet test test/Cel2Sql.IntegrationTests/Cel2Sql.IntegrationTests.csproj --filter "FullyQualifiedName~Conformance"
 ```
 
-A case the library is known to fail, and a case that is not asserted (the `opensearch` dialect,
-which this library does not implement, or a capability it lacks), is reported as a skipped test
-with the reason. Add `--logger "console;verbosity=detailed"` to see the per-dialect summary.
+A case the library is known to fail, and a case that is not asserted (a capability the library
+lacks), is reported as a skipped test with the reason. OpenSearch is checked as text only, as the
+suite prescribes; no OpenSearch engine runs its rows. Add `--logger "console;verbosity=detailed"` to see the per-dialect summary.
 
 ## Origin
 

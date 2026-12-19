@@ -17,4 +17,10 @@ public static class ErrorMessages
     public const string InvalidDuration = "Invalid duration value";
     public const string InvalidArguments = "Invalid function arguments";
     public const string InvalidPattern = "Invalid pattern in expression";
+
+    /// <summary>
+    /// A feature the chosen dialect cannot express, such as <c>split()</c> or a bytes literal
+    /// on OpenSearch.
+    /// </summary>
+    public const string UnsupportedDialectFeature = "Unsupported dialect feature";
 }

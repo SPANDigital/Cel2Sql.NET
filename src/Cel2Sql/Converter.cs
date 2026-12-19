@@ -219,7 +219,7 @@ internal sealed class Converter
     internal string Convert()
     {
         _groupStartId = _ast.Expr.Id;
-        Visit(_ast.Expr);
+        VisitPredicate(_ast.Expr);
         return _str.ToString();
     }
 
@@ -989,9 +989,9 @@ internal sealed class Converter
 
         if (fun == LOGICAL_AND || fun == LOGICAL_OR)
         {
-            VisitMaybeNested(expr, lhs);
+            VisitPredicateOperand(expr, lhs);
             _str.Append(' ').Append(sqlOp).Append(' ');
-            VisitMaybeNested(expr, rhs);
+            VisitPredicateOperand(expr, rhs);
             return;
         }
 
@@ -1358,7 +1358,7 @@ internal sealed class Converter
         CelExprNode falseExpr = call.Args[2];
 
         _str.Append("CASE WHEN ");
-        Visit(condition);
+        VisitPredicate(condition);
         _str.Append(" THEN ");
         Visit(trueExpr);
         _str.Append(" ELSE ");
@@ -1376,7 +1376,7 @@ internal sealed class Converter
         CelCallNode call = expr.Call();
         CelExprNode arg = call.Args[0];
         _str.Append("NOT ");
-        VisitMaybeNested(expr, arg);
+        VisitPredicateOperand(expr, arg);
     }
 
     /// <summary>Converts CEL negation <c>-x</c> to SQL <c>-x</c>.</summary>
@@ -2759,6 +2759,14 @@ internal sealed class Converter
 
             WithElementMode(comp, () =>
             {
+                if (!_dialect.SupportsSubqueryExpressions
+                    && kind is ComprehensionKind.EXISTS_ONE or ComprehensionKind.MAP or ComprehensionKind.FILTER)
+                {
+                    throw ConversionException.Of(
+                        ErrorMessages.UnsupportedDialectFeature,
+                        kind.ToString().ToLowerInvariant() + " comprehension requires a subquery expression, which the "
+                        + _dialect.Name.Value() + " dialect does not support");
+                }
                 switch (kind)
                 {
                     case ComprehensionKind.ALL: VisitComprehensionAll(comp); break;
@@ -2897,7 +2905,7 @@ internal sealed class Converter
         _groupStartId = predicate.Id;
         try
         {
-            WithIterVar(iterVar, () => Visit(predicate));
+            WithIterVar(iterVar, () => VisitPredicate(predicate));
         }
         finally
         {
@@ -3623,6 +3631,57 @@ internal sealed class Converter
     // ========================================================================
     // Parenthesization / Precedence Helpers
     // ========================================================================
+
+    /// <summary>
+    /// Visits an expression that is used as a boolean predicate: the whole condition, an operand
+    /// of <c>AND</c>/<c>OR</c>/<c>NOT</c>, the condition of a conditional, or a comprehension's
+    /// predicate. A bare boolean column is handed to <see cref="IDialect.WriteBooleanFieldPredicate"/>,
+    /// which may have to spell it out as a comparison (<c>active = true</c> on OpenSearch).
+    /// </summary>
+    private void VisitPredicate(CelExprNode expr)
+    {
+        if (!IsBooleanField(expr))
+        {
+            Visit(expr);
+            return;
+        }
+        _dialect.WriteBooleanFieldPredicate(_str, () => Visit(expr));
+    }
+
+    /// <summary>
+    /// Visits an operand of <c>AND</c>, <c>OR</c> or <c>NOT</c>: a bare boolean column by
+    /// <see cref="VisitPredicate"/>, which never needs parentheses, anything else by
+    /// <see cref="VisitMaybeNested"/>.
+    /// </summary>
+    private void VisitPredicateOperand(CelExprNode parent, CelExprNode child)
+    {
+        if (IsBooleanField(child))
+        {
+            VisitPredicate(child);
+            return;
+        }
+        VisitMaybeNested(parent, child);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a boolean column: an identifier, or a field selection
+    /// that is not a <c>has()</c> test, whose CEL type is <c>bool</c>.
+    /// </summary>
+    private bool IsBooleanField(CelExprNode expr)
+    {
+        if (expr.Kind == CelExprKind.Select)
+        {
+            if (expr.Select().TestOnly)
+            {
+                return false;
+            }
+        }
+        else if (expr.Kind != CelExprKind.Ident)
+        {
+            return false;
+        }
+        return GetType(expr)?.Kind == CelTypeKind.Bool;
+    }
 
     /// <summary>
     /// Visits a child expression, wrapping it in parentheses if needed based on

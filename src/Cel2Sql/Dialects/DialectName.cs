@@ -9,6 +9,7 @@ public enum DialectName
     DuckDb,
     BigQuery,
     Spark,
+    OpenSearch,
 }
 
 /// <summary>Helpers for <see cref="DialectName"/> string values.</summary>
@@ -23,6 +24,7 @@ public static class DialectNameExtensions
         DialectName.DuckDb => "duckdb",
         DialectName.BigQuery => "bigquery",
         DialectName.Spark => "spark",
+        DialectName.OpenSearch => "opensearch",
         _ => name.ToString().ToLowerInvariant(),
     };
 }

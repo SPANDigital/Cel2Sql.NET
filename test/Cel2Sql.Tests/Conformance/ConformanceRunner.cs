@@ -6,6 +6,7 @@ using Cel2Sql.Dialects;
 using Cel2Sql.Dialects.BigQuery;
 using Cel2Sql.Dialects.DuckDb;
 using Cel2Sql.Dialects.MySql;
+using Cel2Sql.Dialects.OpenSearch;
 using Cel2Sql.Dialects.Postgres;
 using Cel2Sql.Dialects.Spark;
 using Cel2Sql.Dialects.Sqlite;
@@ -68,14 +69,15 @@ public sealed class ConformanceRunner
     public const string CompileErrorKind = "compile-error";
 
     /// <summary>
-    /// The dialects this library implements, by suite name. A dialect of the suite that is
-    /// missing here (opensearch) is skipped as "dialect not implemented"; it is not a gap.
+    /// The dialects this library implements, by suite name: all seven of the suite's. A dialect
+    /// of the suite that is missing here is skipped as "dialect not implemented"; it is not a gap.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, IDialect> Implemented =
         new IDialect[]
         {
             new PostgresDialect(), new MySqlDialect(), new SqliteDialect(),
             new DuckDbDialect(), new BigQueryDialect(), new SparkDialect(),
+            new OpenSearchDialect(),
         }.ToDictionary(d => d.Name.Value(), StringComparer.Ordinal);
 
     private readonly ConformanceSuite _suite;
