@@ -21,6 +21,11 @@
     <None Include="../../conformance/**/*" Link="conformance/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- The OpenSearch mapping of Go's opensearch/testdata, for the provider tests. -->
+  <ItemGroup>
+    <None Include="OpenSearch/testdata/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../src/Cel2Sql/Cel2Sql.csproj" />
   </ItemGroup>

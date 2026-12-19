@@ -45,4 +45,37 @@ public sealed class CelVarType
     }
 
     private static CelVarType Prim(ProtoType.Types.PrimitiveType p) => new(Decls.NewPrimitiveType(p));
+
+    /// <summary>
+    /// The type in cel-go's notation: <c>string</c>, <c>int</c>, <c>dyn</c>,
+    /// <c>google.protobuf.Timestamp</c>, <c>list(string)</c>, <c>map(string, dyn)</c>, or the
+    /// name of an object type.
+    /// </summary>
+    public override string ToString() => Describe(Proto);
+
+    private static string Describe(ProtoType t) => t.TypeKindCase switch
+    {
+        ProtoType.TypeKindOneofCase.Primitive => t.Primitive switch
+        {
+            ProtoType.Types.PrimitiveType.Bool => "bool",
+            ProtoType.Types.PrimitiveType.Int64 => "int",
+            ProtoType.Types.PrimitiveType.Uint64 => "uint",
+            ProtoType.Types.PrimitiveType.Double => "double",
+            ProtoType.Types.PrimitiveType.String => "string",
+            ProtoType.Types.PrimitiveType.Bytes => "bytes",
+            _ => t.Primitive.ToString(),
+        },
+        ProtoType.TypeKindOneofCase.WellKnown => t.WellKnown switch
+        {
+            ProtoType.Types.WellKnownType.Timestamp => "google.protobuf.Timestamp",
+            ProtoType.Types.WellKnownType.Duration => "google.protobuf.Duration",
+            ProtoType.Types.WellKnownType.Any => "any",
+            _ => t.WellKnown.ToString(),
+        },
+        ProtoType.TypeKindOneofCase.Dyn => "dyn",
+        ProtoType.TypeKindOneofCase.ListType => "list(" + Describe(t.ListType.ElemType) + ")",
+        ProtoType.TypeKindOneofCase.MapType => "map(" + Describe(t.MapType.KeyType) + ", " + Describe(t.MapType.ValueType) + ")",
+        ProtoType.TypeKindOneofCase.MessageType => t.MessageType,
+        _ => t.TypeKindCase.ToString(),
+    };
 }
