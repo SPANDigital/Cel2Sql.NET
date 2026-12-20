@@ -183,11 +183,39 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>json_array_length(x)</c>: the length of an empty JSON array is 0, so there is no COALESCE, which would make
+    /// a missing list 0 (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
     {
-        w.Append("COALESCE(json_array_length(");
+        w.Append("json_array_length(");
         writeExpr();
-        w.Append("), 0)");
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>json_type(x, '$.k') = 'null'</c>: the outermost <c>json_extract</c> of the access
+    /// becomes <c>json_type</c>, so a path of two keys is
+    /// <c>json_type(json_extract(x, '$.a'), '$.b') = 'null'</c>. The type is NULL for a missing
+    /// key (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
+    public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        if (path.Count == 0)
+        {
+            throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
+        }
+        w.Append("json_type(");
+        if (path.Count == 1)
+        {
+            writeBase();
+        }
+        else
+        {
+            WriteJsonPathAccess(w, writeBase, path.Take(path.Count - 1).ToList(), isFinal: false);
+        }
+        w.Append(", '$.").Append(EscapeJsonFieldName(path[^1])).Append("') = 'null'");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)

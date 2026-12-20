@@ -239,6 +239,18 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append("))");
     }
 
+    /// <summary>
+    /// <c>JSON_TYPE(JSON_QUERY(x, '$.k')) = 'null'</c>, one <c>JSON_QUERY</c> for each key.
+    /// <c>JSON_TYPE</c> takes <c>JSON</c>, so this assumes a JSON column (conformance SPEC.md,
+    /// "Missing keys and JSON null"; not executed there).
+    /// </summary>
+    public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append("JSON_TYPE(");
+        WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        w.Append(") = 'null'");
+    }
+
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("JSON_VALUE(");

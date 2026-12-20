@@ -586,4 +586,56 @@ public interface IDialect
     /// OpenSearch writes <c>nested(list.field, list)</c>.
     /// </summary>
     void WriteNestedField(StringBuilder w, SqlWriter writeField, SqlWriter writeList);
+
+    /// <summary>
+    /// Writes the condition that the JSON value at <paramref name="path"/> below the JSON value
+    /// <paramref name="writeBase"/> writes is JSON null: TRUE there, and FALSE or NULL for any
+    /// other value and for a missing key. The value is read as JSON, as <c>has()</c> reads it.
+    /// <paramref name="isJsonb"/> is false for a PostgreSQL <c>json</c> value.
+    /// <para>A field of a JSON value whose CEL type is <c>dyn</c> may be JSON null, which CEL
+    /// compares as <c>null</c>, while the text SQL reads it as is NULL, as for a missing key. So
+    /// the converter writes <c>CASE WHEN &lt;test&gt; THEN FALSE ELSE &lt;comparison&gt; END</c>
+    /// for <c>==</c> and <c>in</c> away from the top of a condition, and <c>THEN TRUE</c> for
+    /// <c>!=</c> everywhere (conformance SPEC.md, "Missing keys and JSON null"): PostgreSQL
+    /// <c>jsonb_typeof(x-&gt;'k') = 'null'</c>, MySQL <c>JSON_TYPE(x-&gt;'$.k') = 'NULL'</c>,
+    /// SQLite <c>json_type(x, '$.k') = 'null'</c>, DuckDB <c>json_type(x-&gt;'k') = 'NULL'</c>,
+    /// BigQuery <c>JSON_TYPE(JSON_QUERY(x, '$.k')) = 'null'</c>, Spark
+    /// <c>is_variant_null(variant_get(parse_json(x), '$.k'))</c>. The default
+    /// (<see cref="DialectBase"/>) throws "Unsupported dialect feature", as OpenSearch must: it
+    /// does not index a JSON null and cannot tell it from a missing key.</para>
+    /// </summary>
+    void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path);
+
+    /// <summary>
+    /// Whether membership in a list held in JSON (<see cref="WriteJsonArrayMembership"/>,
+    /// <see cref="WriteNestedJsonArrayMembership"/>, and <see cref="WriteJsonValueMembership"/>
+    /// for a JSON value sought) is already NULL where the list or the value sought is NULL. A
+    /// list read from a JSON key is NULL where the key is missing, and membership in it must
+    /// then be NULL away from the top of a condition; where this is false the converter guards
+    /// it there with <c>CASE WHEN &lt;list&gt; IS NOT NULL THEN ... END</c> (conformance SPEC.md,
+    /// "Missing keys and JSON null"). The default (<see cref="DialectBase"/>) is false; MySQL
+    /// (<c>JSON_OVERLAPS</c>, <c>MEMBER OF</c>) and Spark (<c>array_contains</c>) are true.
+    /// </summary>
+    bool JsonListMembershipPropagatesNull { get; }
+
+    /// <summary>
+    /// Whether a JSON value sought in a list held in JSON is written by
+    /// <see cref="WriteJsonValueMembership"/> rather than by the JSON list's own membership. The
+    /// default (<see cref="DialectBase"/>) is false. MySQL is true: <c>v MEMBER OF(list)</c> is
+    /// NULL where the value is missing, and <c>JSON_OVERLAPS(JSON_ARRAY(v), list)</c> false
+    /// (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
+    bool JsonValueMembershipInJsonLists { get; }
+
+    /// <summary>
+    /// Whether <c>TRUE IN (SELECT p FROM &lt;elements&gt;)</c> and <c>FALSE NOT IN (...)</c>, the
+    /// forms of <c>exists()</c> and <c>all()</c> over a list of objects (conformance SPEC.md,
+    /// "Missing keys and JSON null"), are written <c>(&lt;form&gt;) = TRUE</c>, except in the two
+    /// positions the conformance suite asserts, <c>TRUE IN</c> directly under <c>NOT</c> and
+    /// <c>FALSE NOT IN</c> at the top of the condition, and inside the <c>CASE</c> of a guarded
+    /// list. MySQL 8.0 and 8.4 turn the bare forms over a correlated <c>JSON_TABLE</c> into a
+    /// semijoin that selects nothing elsewhere: <c>NOT (FALSE NOT IN (...))</c>. The default
+    /// (<see cref="DialectBase"/>) is false; MySQL is true.
+    /// </summary>
+    bool CompareAnyOfSubquery { get; }
 }

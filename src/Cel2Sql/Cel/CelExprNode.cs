@@ -2,6 +2,7 @@ using Google.Api.Expr.V1Alpha1;
 using ProtoExpr = Google.Api.Expr.V1Alpha1.Expr;
 using ProtoConstant = Google.Api.Expr.V1Alpha1.Constant;
 using ProtoCreateStruct = Google.Api.Expr.V1Alpha1.Expr.Types.CreateStruct;
+using ProtoCreateList = Google.Api.Expr.V1Alpha1.Expr.Types.CreateList;
 
 namespace Cel2Sql.Cel;
 
@@ -139,25 +140,68 @@ public sealed class CelExprNode
         {
             return new ProtoExpr { Id = expr.Id, ConstExpr = new ProtoConstant { BoolValue = value } };
         }
+        RewriteChildren(expr, child => Replace(child, valueOf));
+        return expr;
+    }
+
+    /// <summary>
+    /// This expression with each node for which <paramref name="isEmptyList"/> is true replaced
+    /// by the empty list literal, which keeps the node's id. The operands of a node are replaced
+    /// before the node is tested, so a node whose operand became <c>[]</c> is tested with it.
+    /// Where no node is replaced, this node itself is returned; otherwise a copy, and this one
+    /// is unchanged.
+    /// </summary>
+    internal CelExprNode ReplaceWithEmptyLists(Func<CelExprNode, bool> isEmptyList)
+    {
+        if (!AnyEmptyList(_expr, isEmptyList))
+        {
+            return this;
+        }
+        return new CelExprNode(ReplaceLists(_expr.Clone(), isEmptyList));
+    }
+
+    // A node can only become [] when an operand of it is [] already: a literal [] is a leaf, so
+    // the first node replaced has one among its operands, which this finds.
+    private static bool AnyEmptyList(ProtoExpr expr, Func<CelExprNode, bool> isEmptyList) =>
+        expr != null && (isEmptyList(new CelExprNode(expr)) || Children(expr).Any(c => AnyEmptyList(c, isEmptyList)));
+
+    /// <summary>Replaces in place, operands first, in a copy that belongs to the caller.</summary>
+    private static ProtoExpr ReplaceLists(ProtoExpr expr, Func<CelExprNode, bool> isEmptyList)
+    {
+        if (expr == null)
+        {
+            return expr!;
+        }
+        RewriteChildren(expr, child => ReplaceLists(child, isEmptyList));
+        if (isEmptyList(new CelExprNode(expr)))
+        {
+            return new ProtoExpr { Id = expr.Id, ListExpr = new ProtoCreateList() };
+        }
+        return expr;
+    }
+
+    /// <summary>Replaces each direct operand of <paramref name="expr"/>, in place, by <paramref name="rewrite"/> of it.</summary>
+    private static void RewriteChildren(ProtoExpr expr, Func<ProtoExpr, ProtoExpr> rewrite)
+    {
         switch (expr.ExprKindCase)
         {
             case ProtoExpr.ExprKindOneofCase.SelectExpr:
-                expr.SelectExpr.Operand = Replace(expr.SelectExpr.Operand, valueOf);
+                expr.SelectExpr.Operand = rewrite(expr.SelectExpr.Operand);
                 break;
             case ProtoExpr.ExprKindOneofCase.CallExpr:
                 if (expr.CallExpr.Target != null)
                 {
-                    expr.CallExpr.Target = Replace(expr.CallExpr.Target, valueOf);
+                    expr.CallExpr.Target = rewrite(expr.CallExpr.Target);
                 }
                 for (int i = 0; i < expr.CallExpr.Args.Count; i++)
                 {
-                    expr.CallExpr.Args[i] = Replace(expr.CallExpr.Args[i], valueOf);
+                    expr.CallExpr.Args[i] = rewrite(expr.CallExpr.Args[i]);
                 }
                 break;
             case ProtoExpr.ExprKindOneofCase.ListExpr:
                 for (int i = 0; i < expr.ListExpr.Elements.Count; i++)
                 {
-                    expr.ListExpr.Elements[i] = Replace(expr.ListExpr.Elements[i], valueOf);
+                    expr.ListExpr.Elements[i] = rewrite(expr.ListExpr.Elements[i]);
                 }
                 break;
             case ProtoExpr.ExprKindOneofCase.StructExpr:
@@ -165,23 +209,22 @@ public sealed class CelExprNode
                 {
                     if (entry.MapKey != null)
                     {
-                        entry.MapKey = Replace(entry.MapKey, valueOf);
+                        entry.MapKey = rewrite(entry.MapKey);
                     }
-                    entry.Value = Replace(entry.Value, valueOf);
+                    entry.Value = rewrite(entry.Value);
                 }
                 break;
             case ProtoExpr.ExprKindOneofCase.ComprehensionExpr:
             {
                 var c = expr.ComprehensionExpr;
-                c.IterRange = Replace(c.IterRange, valueOf);
-                c.AccuInit = Replace(c.AccuInit, valueOf);
-                c.LoopCondition = Replace(c.LoopCondition, valueOf);
-                c.LoopStep = Replace(c.LoopStep, valueOf);
-                c.Result = Replace(c.Result, valueOf);
+                c.IterRange = rewrite(c.IterRange);
+                c.AccuInit = rewrite(c.AccuInit);
+                c.LoopCondition = rewrite(c.LoopCondition);
+                c.LoopStep = rewrite(c.LoopStep);
+                c.Result = rewrite(c.Result);
                 break;
             }
         }
-        return expr;
     }
 
     /// <summary>The direct operands of <paramref name="expr"/>.</summary>

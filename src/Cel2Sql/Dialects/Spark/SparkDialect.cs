@@ -228,12 +228,37 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(", 'ARRAY<STRING>'))");
     }
 
+    /// <summary>
+    /// <c>size(from_json(x, 'ARRAY&lt;STRING&gt;'))</c>, without COALESCE, which would make a
+    /// missing list 0 (conformance SPEC.md, "Missing keys and JSON null"); <c>size(NULL)</c> is
+    /// NULL with ANSI mode, the default from Spark 4.0.
+    /// </summary>
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
     {
-        w.Append("COALESCE(size(from_json(");
+        w.Append("size(from_json(");
         writeExpr();
-        w.Append(", 'ARRAY<STRING>')), 0)");
+        w.Append(", 'ARRAY<STRING>'))");
     }
+
+    /// <summary>
+    /// <c>is_variant_null(variant_get(parse_json(x), '$.a.b'))</c> (Spark 4.0 or later): true for
+    /// a JSON null, false for a missing key, where the <c>CASE</c> then takes its <c>ELSE</c>
+    /// (conformance SPEC.md, "Missing keys and JSON null"; not executed there).
+    /// </summary>
+    public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append("is_variant_null(variant_get(parse_json(");
+        writeBase();
+        w.Append("), '$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append("'))");
+    }
+
+    /// <summary>True: <c>array_contains</c> is NULL when the array or the value is NULL.</summary>
+    public override bool JsonListMembershipPropagatesNull => true;
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {

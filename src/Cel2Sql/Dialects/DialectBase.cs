@@ -269,6 +269,24 @@ public abstract class DialectBase : IDialect
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "a field of a list of objects is not supported by the " + Name.Value() + " dialect");
 
+    /// <summary>
+    /// Default: throws. A dialect that can tell a JSON null from a missing key overrides;
+    /// OpenSearch, which does not index a JSON null, cannot.
+    /// </summary>
+    public virtual void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "== or in of a JSON value away from the top of a condition, or != of one, is not supported by the "
+            + Name.Value() + " dialect (a JSON null cannot be told from a missing key)");
+
+    /// <summary>Default: false. MySQL and Spark override.</summary>
+    public virtual bool JsonListMembershipPropagatesNull => false;
+
+    /// <summary>Default: false. MySQL overrides.</summary>
+    public virtual bool JsonValueMembershipInJsonLists => false;
+
+    /// <summary>Default: false. MySQL overrides.</summary>
+    public virtual bool CompareAnyOfSubquery => false;
+
     /// <summary>Default: a JSON access needs no parentheses of its own. DuckDB overrides.</summary>
     public virtual bool JsonAccessNeedsParentheses => false;
 

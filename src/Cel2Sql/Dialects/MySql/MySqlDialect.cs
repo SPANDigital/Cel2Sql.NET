@@ -284,12 +284,44 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append('\'');
     }
 
+    /// <summary>
+    /// <c>JSON_LENGTH(x)</c>: the length of an empty JSON array is 0, so there is no COALESCE, which would make
+    /// a missing list 0 (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
     {
-        w.Append("COALESCE(JSON_LENGTH(");
+        w.Append("JSON_LENGTH(");
         writeExpr();
-        w.Append("), 0)");
+        w.Append(')');
     }
+
+    /// <summary>
+    /// <c>JSON_TYPE(x-&gt;'$.a.b') = 'NULL'</c>. <c>-&gt;&gt;</c> gives the text <c>null</c> for a
+    /// JSON null; the JSON type tells it from every string, and is NULL for a missing key
+    /// (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
+    public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append("JSON_TYPE(");
+        WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        w.Append(") = 'NULL'");
+    }
+
+    /// <summary>
+    /// True: <c>JSON_OVERLAPS(JSON_ARRAY(x), list)</c> is NULL for a NULL list, and
+    /// <c>v MEMBER OF(list)</c> for a NULL <c>v</c> or list.
+    /// </summary>
+    public override bool JsonListMembershipPropagatesNull => true;
+
+    /// <summary>True: a JSON value sought in a JSON list is <c>v MEMBER OF(list)</c>.</summary>
+    public override bool JsonValueMembershipInJsonLists => true;
+
+    /// <summary>
+    /// True: MySQL 8.0 and 8.4 make a semijoin of <c>TRUE IN (SELECT ... FROM JSON_TABLE(...))</c>
+    /// and of <c>NOT (FALSE NOT IN (...))</c> over a correlated <c>JSON_TABLE</c>, which selects
+    /// nothing; <c>(&lt;form&gt;) = TRUE</c> runs as written.
+    /// </summary>
+    public override bool CompareAnyOfSubquery => true;
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
