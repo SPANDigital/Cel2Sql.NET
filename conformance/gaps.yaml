@@ -12,8 +12,8 @@
 # every engine version SPEC.md lists ("Tested engines"). The rows were checked by running the library's SQL against the suite fixtures
 # on PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and 8.4.13, SQLite 3.49.1
 # (Microsoft.Data.Sqlite) and 3.51.0, and DuckDB 1.4.5, 1.5.3, 1.5.6 and 2.0.0. OpenSearch
-# has no entry: every case it is asserted on passes, and its rows checks pass on OpenSearch
-# 3.5.0 on the SQL plugin's current engine (OpenSearchConformanceRowsTest). BigQuery and
+# has a text-only entry only where its rows check passes on OpenSearch 3.5.0 on the SQL
+# plugin's current engine (OpenSearchConformanceRowsTest). BigQuery and
 # Spark cannot be run; their entries were checked against the vendor's documentation. A
 # real defect (an error or wrong rows) that is still open goes in a part of its own, with
 # the observed SQL and database error as its reason.
@@ -44,6 +44,25 @@
     suite expects ARRAY_LENGTH(string_list) > 0. For a NULL array the suite's form is NULL and
     the emitted one false, and neither selects the row.
 
+- id: arrays/in_empty_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    Text-only. Membership in the empty list literal is written as membership in a typed
+    empty array, where the suite expects the constant FALSE (1 = 0 on OpenSearch; SPEC.md,
+    "Empty lists"): name = ANY(ARRAY[]::TEXT[]) on PostgreSQL, JSON_OVERLAPS(JSON_ARRAY(name),
+    JSON_ARRAY()) on MySQL, name IN (SELECT value FROM json_each(json_array())) on SQLite,
+    name = ANY([]::TEXT[]) on DuckDB, name IN UNNEST(ARRAY<STRING>[]) on BigQuery,
+    array_contains(CAST(array() AS ARRAY<STRING>), name) on Spark, name IN (NULL) on
+    OpenSearch. Each selects no row on the engines the integration tests run (PostgreSQL 16,
+    MySQL 8.0, SQLite, DuckDB 1.5.5, OpenSearch 3.5.0). BigQuery and Spark are not run.
+
+- id: arrays/not_in_empty_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only, as arrays/in_empty_list, negated: NOT (name = ANY(ARRAY[]::TEXT[])) and so
+    on, where the suite expects NOT FALSE. Each selects every row on PostgreSQL 16, MySQL
+    8.0, SQLite and DuckDB 1.5.5. BigQuery and Spark are not run.
+
 # --- Comprehensions ---------------------------------------------------------------------
 
 - id: comprehensions/filter_size
@@ -54,6 +73,16 @@
     ARRAY_LENGTH(ARRAY(...)) = 1; ARRAY() of a subquery is never NULL, so the COALESCE never
     applies.
 
+- id: comprehensions/exists_empty_list
+  dialects: [postgresql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. exists() over the empty list literal is a subquery over a typed empty array,
+    EXISTS (SELECT 1 FROM UNNEST(ARRAY[]::TEXT[]) AS x WHERE x = name) OR age > 40 on
+    PostgreSQL (json_each(json_array()) on SQLite, UNNEST([]::TEXT[]) AS _t(x) on DuckDB,
+    UNNEST(ARRAY<STRING>[]) on BigQuery, EXPLODE(CAST(array() AS ARRAY<STRING>)) on Spark),
+    where the suite expects FALSE OR age > 40 (SPEC.md, "Empty lists"). The rows match on
+    PostgreSQL 16, SQLite and DuckDB 1.5.5. BigQuery and Spark are not run.
+
 # --- JSON -------------------------------------------------------------------------------
 
 - id: json/json_int_compared_with_expression
@@ -63,6 +92,14 @@
     0) = CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64), where the suite expects
     ARRAY_LENGTH(string_list) = CAST(...). They differ only for a NULL array, which BigQuery
     stores as an empty one (see arrays/size_list). Not executed: BigQuery cannot be run.
+
+- id: json/json_in_list
+  dialects: [mysql]
+  reason: >-
+    Text-only. Emits JSON_OVERLAPS(JSON_ARRAY(page->>'$.title'), JSON_ARRAY('home', 'test'));
+    the suite expects page->>'$.title' MEMBER OF(JSON_ARRAY('home', 'test')) (SPEC.md, "A JSON
+    value in a list"). Unnegated they select the same rows on MySQL 8.0; negated they do not
+    (json/json_not_in_list below).
 
 # --- Operators --------------------------------------------------------------------------
 
@@ -75,3 +112,41 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
+
+# --- Defects found by v0.12.1 -----------------------------------------------------------
+# Real defects: an error, or wrong rows, on an engine SPEC.md lists.
+
+- id: comprehensions/exists_empty_list
+  dialects: [mysql]
+  reason: >-
+    Real defect. Emits (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(), '$[*]' COLUMNS(value
+    TEXT PATH '$')) AS x WHERE x.value = name) > 0 OR age > 40; MySQL 8.0 fails with "Illegal
+    mix of collations (utf8mb4_0900_ai_ci,IMPLICIT) and (utf8mb4_0900_as_cs,IMPLICIT) for
+    operation '='". The suite expects FALSE OR age > 40.
+
+- id: comprehensions/exists_empty_list
+  dialects: [opensearch]
+  reason: >-
+    Real defect. Conversion fails ("exists() over an empty list is not supported by the
+    opensearch dialect"), where the suite expects 1 = 0 OR age > 40.
+
+- id: arrays/not_in_empty_list
+  dialects: [opensearch]
+  reason: >-
+    Real defect. Conversion fails ("a negated membership test needs a non-empty list literal
+    of numbers or strings on the opensearch dialect"), where the suite expects 1 = 1.
+
+- id: basic/literal_false_in_condition
+  dialects: [opensearch]
+  reason: >-
+    Real defect. Emits age > 40 AND FALSE, where the suite expects age > 40 AND 1 = 0
+    (SPEC.md, "OpenSearch", "Constant conditions"). OpenSearch 3.5.0 drops the literal and
+    selects [3], where the suite expects no row.
+
+- id: json/json_not_in_list
+  dialects: [mysql]
+  reason: >-
+    Real defect. Emits NOT (JSON_OVERLAPS(JSON_ARRAY(page->>'$.title'), JSON_ARRAY('home',
+    'about'))), where the suite expects NOT (page->>'$.title' MEMBER OF(JSON_ARRAY('home',
+    'about'))). JSON_ARRAY(NULL) is [null], so a row without a title is selected: MySQL 8.0
+    selects [2, 4, 5, ..., 26] (24 rows), where the suite expects [17].
