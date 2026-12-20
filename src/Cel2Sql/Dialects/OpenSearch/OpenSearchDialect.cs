@@ -10,12 +10,20 @@ namespace Cel2Sql.Dialects.OpenSearch;
 /// (<c>POST _plugins/_sql</c>). Its grammar is MySQL-flavoured, but it is a search engine, not
 /// a relational database: there are no array values, no JSON functions, no array-building
 /// subqueries and no user-managed indexes. Object fields are addressed by dot path
-/// (<c>a.b.c</c>) and nested fields are queried PartiQL-style, with
-/// <c>EXISTS (SELECT * FROM parent.nested AS n WHERE ...)</c>.</para>
+/// (<c>a.b.c</c>).</para>
+///
+/// <para>The SQL written is what the plugin's current engine runs, by the rules of the
+/// conformance suite's SPEC.md, "OpenSearch" (settled on OpenSearch 3.5.0): no
+/// <c>IS TRUE</c>/<c>IS FALSE</c>, <c>nested(path, condition)</c> or PartiQL <c>EXISTS</c>,
+/// which run on the legacy engine only; negation pushed down to the leaves, since <c>NOT</c> is
+/// a <c>must_not</c> query (<see cref="PushesNegationDown"/>); <c>exists()</c> as a predicate on
+/// the multi-valued field (<see cref="ExistsAsFieldPredicate"/>); <c>REGEXP</c> patterns wrapped
+/// to match any part of the string; <c>LOCATE</c> in place of <c>LIKE</c>, which ignores case.</para>
 ///
 /// <para>Features OpenSearch SQL cannot express (bytes literals, <c>split()</c>/<c>join()</c>,
 /// list indexing and length, <c>format()</c>, <c>all()</c>, <c>exists_one()</c>,
-/// <c>map()</c>, <c>filter()</c>, membership in a multi-valued field, time zones) throw a
+/// <c>map()</c>, <c>filter()</c>, membership in a multi-valued field, time zones,
+/// <c>has()</c> on a JSON or map key, the length of a string) throw a
 /// <see cref="ConversionException"/> whose user message is
 /// <see cref="ErrorMessages.UnsupportedDialectFeature"/>.</para>
 ///
@@ -98,31 +106,66 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
         throw Unsupported("list concatenation");
     }
 
+    /// <summary>Matches any character, a line break included: <c>.</c> does not.</summary>
+    private const string Any = "[\\s\\S]*";
+
     /// <summary>
-    /// Writes <c>(target REGEXP 'pattern') = 1</c>. The plugin's <c>REGEXP</c> returns an
-    /// integer, not a boolean, so a bare <c>REGEXP</c> in <c>WHERE</c> fails with "wrong result
-    /// type instead of boolean"; the comparison makes it a predicate. The pattern keeps any
+    /// Writes <c>(target REGEXP '[\s\S]*(?:pattern)[\s\S]*') = 1</c>. The plugin's
+    /// <c>REGEXP</c> returns an integer, not a boolean, so a bare <c>REGEXP</c> in <c>WHERE</c>
+    /// fails with "wrong result type instead of boolean"; the comparison makes it a predicate.
+    /// <c>REGEXP</c> is Java's <c>Pattern.matches</c>, which matches the whole string, where CEL's
+    /// <c>matches()</c> matches any part of it, so the pattern is wrapped; the group keeps an
+    /// alternation inside it, and <c>^</c> and <c>$</c> keep their meaning. The pattern keeps any
     /// inline <c>(?i)</c> flag, which the Java regex engine honours, so
     /// <paramref name="caseInsensitive"/> (always false from <see cref="ConvertRegex"/>) is
     /// ignored.
     /// </summary>
     public override void WriteRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
     {
-        w.Append('(');
-        writeTarget();
-        w.Append(" REGEXP ");
-        WriteStringLiteral(w, pattern);
-        w.Append(") = 1");
+        WriteLiteralRegexMatch(w, writeTarget, pattern, negated: false);
     }
 
-    /// <summary>Writes <c>(target REGEXP pattern) = 1</c> for a pattern that is not a literal.</summary>
-    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    /// <summary>Writes <see cref="WriteRegexMatch"/> with <c>!= 1</c>: a missing field is not selected.</summary>
+    public override void WriteNegatedRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
+    {
+        WriteLiteralRegexMatch(w, writeTarget, pattern, negated: true);
+    }
+
+    private void WriteLiteralRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool negated)
     {
         w.Append('(');
         writeTarget();
         w.Append(" REGEXP ");
+        WriteStringLiteral(w, Any + "(?:" + pattern + ")" + Any);
+        w.Append(negated ? ") != 1" : ") = 1");
+    }
+
+    /// <summary>
+    /// Writes <c>(target REGEXP CONCAT('[\s\S]*(?:', pattern, ')[\s\S]*')) = 1</c> for a
+    /// pattern that is not a literal, wrapped as <see cref="WriteRegexMatch"/> wraps a literal.
+    /// </summary>
+    public override void WriteRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        WriteColumnRegexMatch(w, writeTarget, writePattern, negated: false);
+    }
+
+    /// <summary>Writes <see cref="WriteRegexMatchDynamic"/> with <c>!= 1</c>.</summary>
+    public override void WriteNegatedRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        WriteColumnRegexMatch(w, writeTarget, writePattern, negated: true);
+    }
+
+    private void WriteColumnRegexMatch(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern, bool negated)
+    {
+        w.Append('(');
+        writeTarget();
+        w.Append(" REGEXP CONCAT(");
+        WriteStringLiteral(w, Any + "(?:");
+        w.Append(", ");
         writePattern();
-        w.Append(") = 1");
+        w.Append(", ");
+        WriteStringLiteral(w, ")" + Any);
+        w.Append(negated ? ")) != 1" : ")) = 1");
     }
 
     /// <summary>
@@ -135,6 +178,28 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
         writeField();
         w.Append(" = true");
     }
+
+    /// <summary>
+    /// Writes <c>x = true</c>, <c>x = false</c>, <c>NOT x = true</c> or <c>NOT x = false</c>.
+    /// <c>IS TRUE</c>, <c>IS NOT TRUE</c> and <c>IS FALSE</c> run on the legacy engine only.
+    /// <c>NOT x = true</c> is a <c>must_not</c> query, which, like <c>IS NOT TRUE</c>, selects a
+    /// document whose <c>x</c> is NULL or missing.
+    /// </summary>
+    public override void WriteBoolComparison(StringBuilder w, SqlWriter writeExpr, bool value, bool isNot)
+    {
+        if (isNot)
+        {
+            w.Append("NOT ");
+        }
+        writeExpr();
+        w.Append(value ? " = true" : " = false");
+    }
+
+    /// <summary>
+    /// True: <c>NOT c</c> is a <c>must_not</c> query, which selects every document that
+    /// <c>c</c> does not match, one whose field is missing or null included.
+    /// </summary>
+    public override bool PushesNegationDown => true;
 
     /// <summary>
     /// Writes nothing: the OpenSearch SQL grammar has no <c>ESCAPE</c> clause. <c>LIKE</c>
@@ -319,14 +384,15 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
-    /// Writes <c>base.field IS NOT NULL</c>. OpenSearch does not distinguish a missing field
-    /// from one explicitly set to null.
+    /// False: OpenSearch does not index a JSON null, so a key whose value is null cannot be told
+    /// from a missing key, where CEL's <c>has()</c> is true of it.
     /// </summary>
+    public override bool SupportsJsonKeyPresence => false;
+
+    /// <summary>Throws; see <see cref="SupportsJsonKeyPresence"/>.</summary>
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
-        ValidateFieldName(fieldName);
-        writeBase();
-        w.Append('.').Append(fieldName).Append(" IS NOT NULL");
+        throw Unsupported("has() on a field of a JSON or map value");
     }
 
     /// <summary>
@@ -344,19 +410,10 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
         throw Unsupported("array length");
     }
 
-    /// <summary>Writes <c>root.seg1.seg2 IS NOT NULL</c>.</summary>
+    /// <summary>Throws; see <see cref="SupportsJsonKeyPresence"/>.</summary>
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
-        foreach (string segment in pathSegments)
-        {
-            ValidateFieldName(segment);
-        }
-        writeRoot();
-        foreach (string segment in pathSegments)
-        {
-            w.Append('.').Append(segment);
-        }
-        w.Append(" IS NOT NULL");
+        throw Unsupported("has() on a field of a JSON or map value");
     }
 
     /// <summary>
@@ -455,12 +512,101 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     /// <summary>Writes <c>LOCATE(needle, haystack) &gt; 0</c>.</summary>
     public override void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle)
     {
+        WriteLocate(w, writeNeedle, writeHaystack, ") > 0");
+    }
+
+    /// <summary>
+    /// Writes <c>LOCATE(needle, haystack) &lt;= 0</c>, the inverse comparison: <c>LOCATE</c> of a
+    /// missing field is NULL, which no comparison selects.
+    /// </summary>
+    public override void WriteNegatedContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle)
+    {
+        WriteLocate(w, writeNeedle, writeHaystack, ") <= 0");
+    }
+
+    /// <summary>False: <c>LIKE</c> ignores case, on a <c>keyword</c> too.</summary>
+    public override bool AffixMatchUsesLike => false;
+
+    /// <summary>
+    /// Writes <c>LOCATE(prefix, target) = 1</c> (<c>!= 1</c> negated). <c>LOCATE</c> compares
+    /// exactly and takes its argument as it is, so <c>%</c>, <c>_</c> and <c>\</c> need only the
+    /// escaping of a string literal.
+    /// </summary>
+    public override void WriteStartsWith(StringBuilder w, SqlWriter writeTarget, SqlWriter writePrefix, bool negated)
+    {
+        WriteLocate(w, writePrefix, writeTarget, negated ? ") != 1" : ") = 1");
+    }
+
+    /// <summary>
+    /// Writes <c>LOCATE(REVERSE(suffix), REVERSE(target)) = 1</c> (<c>!= 1</c> negated): the
+    /// suffix is a prefix of the reversed string. <c>REVERSE</c> counts characters.
+    /// </summary>
+    public override void WriteEndsWith(StringBuilder w, SqlWriter writeTarget, SqlWriter writeSuffix, bool negated)
+    {
+        WriteLocate(w, () => WriteReverse(w, writeSuffix), () => WriteReverse(w, writeTarget),
+            negated ? ") != 1" : ") = 1");
+    }
+
+    private static void WriteLocate(StringBuilder w, SqlWriter writeNeedle, SqlWriter writeHaystack, string rest)
+    {
         w.Append("LOCATE(");
         writeNeedle();
         w.Append(", ");
         writeHaystack();
-        w.Append(") > 0");
+        w.Append(rest);
     }
+
+    /// <summary>
+    /// Throws: <c>LENGTH</c> counts bytes, and there is no <c>CHAR_LENGTH</c> or
+    /// <c>CHARACTER_LENGTH</c> ("unsupported method: CHAR_LENGTH"). So <c>size()</c> of a
+    /// string fails, and so does <c>lastIndexOf()</c>, which needs the length of the string.
+    /// </summary>
+    public override void WriteStringLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        throw Unsupported("the length of a string (LENGTH counts bytes)");
+    }
+
+    /// <summary>
+    /// Writes an integer literal as it is and anything else as <c>CAST(x AS INT)</c>, which
+    /// keeps a subtracted start in one piece (<paramref name="grouped"/> needs no parentheses):
+    /// <c>SUBSTRING</c> takes <c>INTEGER</c> positions, and a CEL int is a <c>LONG</c>
+    /// ("substring function expected {[STRING,INTEGER],[STRING,INTEGER,INTEGER]}, but got
+    /// [STRING,LONG]").
+    /// </summary>
+    public override void WriteSubstringIntArg(StringBuilder w, SqlWriter writeExpr, bool grouped)
+    {
+        int start = w.Length;
+        writeExpr();
+        string value = w.ToString(start, w.Length - start);
+        if (IntegerLiteral.IsMatch(value))
+        {
+            return;
+        }
+        w.Length = start;
+        w.Append("CAST(").Append(value).Append(" AS INT)");
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex IntegerLiteral =
+        new("^-?[0-9]+$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// True: the branches of a <c>CASE</c> must have one type ("All result types of CASE clause
+    /// must be the same, but found [LONG, INTEGER]").
+    /// </summary>
+    public override bool CastsIndexOfOffsetSum => true;
+
+    /// <summary>
+    /// Writes <c>0 - x</c>: a unary minus of anything but a number literal does not parse ("err
+    /// find condition class com.alibaba.druid.sql.ast.expr.SQLUnaryExpr").
+    /// </summary>
+    public override void WriteUnaryMinus(StringBuilder w, SqlWriter writeOperand)
+    {
+        w.Append("0 - ");
+        writeOperand();
+    }
+
+    /// <summary>True: <c>0 - x</c> is two terms.</summary>
+    public override bool IsCompoundUnaryMinus => true;
 
     /// <summary>Throws: OpenSearch SQL has no array values to split into.</summary>
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
@@ -489,30 +635,43 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     // --- Comprehensions ---
 
     /// <summary>
-    /// Writes <c>EXISTS (SELECT * FROM &lt;body&gt;)</c>, the form the plugin documents for
-    /// nested fields and rewrites to a nested query.
+    /// True: <c>EXISTS (SELECT * FROM parent.field AS x WHERE ...)</c> runs on the legacy
+    /// engine only, which rejects it over a multi-valued field, and the plugin has no
+    /// <c>FROM</c> over a literal list. A comparison of a multi-valued field with a constant
+    /// matches a document if any value matches, which is what <c>exists()</c> means.
     /// </summary>
-    public override void WriteComprehensionExists(StringBuilder w, SqlWriter writeBody)
+    public override bool ExistsAsFieldPredicate => true;
+
+    /// <summary>
+    /// Writes <c>nested(list.field, list)</c>. The second argument names the nested field;
+    /// without it the plugin takes the parent of the field to be the nested field, which fails
+    /// for a field more than one step down.
+    /// </summary>
+    public override void WriteNestedField(StringBuilder w, SqlWriter writeField, SqlWriter writeList)
     {
-        w.Append("EXISTS (SELECT * FROM ");
-        writeBody();
+        w.Append("nested(");
+        writeField();
+        w.Append(", ");
+        writeList();
         w.Append(')');
     }
 
-    /// <summary>
-    /// Throws. <c>NOT EXISTS</c> itself is accepted, but the body of an <c>all()</c>
-    /// comprehension is <c>WHERE NOT (&lt;predicate&gt;)</c> and the plugin's nested-query
-    /// handler rejects <c>NOT</c> inside the subquery, so the form can never run.
-    /// </summary>
-    public override void WriteComprehensionNotExists(StringBuilder w, SqlWriter writeBody)
+    /// <summary>Unreachable: <see cref="ExistsAsFieldPredicate"/> is true.</summary>
+    public override void WriteComprehensionExists(StringBuilder w, SqlWriter writeBody)
     {
-        throw Unsupported("all() comprehension (NOT inside a nested subquery)");
+        throw Unsupported("a comprehension as a subquery");
     }
 
-    /// <summary>Writes the source bare: a nested field is iterated as <c>parent.field AS alias</c>, with no table function.</summary>
+    /// <summary>Unreachable: <see cref="ExistsAsFieldPredicate"/> is true.</summary>
+    public override void WriteComprehensionNotExists(StringBuilder w, SqlWriter writeBody)
+    {
+        throw Unsupported("a comprehension as a subquery");
+    }
+
+    /// <summary>Unreachable: <see cref="ExistsAsFieldPredicate"/> is true.</summary>
     public override void WriteUnnest(StringBuilder w, SqlWriter writeSource)
     {
-        writeSource();
+        throw Unsupported("a comprehension as a subquery");
     }
 
     /// <summary>Unreachable: <see cref="SupportsSubqueryExpressions"/> is false.</summary>

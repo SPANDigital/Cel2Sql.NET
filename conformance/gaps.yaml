@@ -11,9 +11,10 @@
 # the SQL differs from the suite's text, but it is valid and selects the suite's rows on
 # every engine version SPEC.md lists ("Tested engines"). The rows were checked by running the library's SQL against the suite fixtures
 # on PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and 8.4.13, SQLite 3.49.1
-# (Microsoft.Data.Sqlite) and 3.51.0, and DuckDB 1.4.5, 1.5.3, 1.5.6 and 2.0.0. BigQuery,
-# Spark and OpenSearch cannot be run; their entries were checked against the vendor's
-# documentation (OpenSearch has none: it passes every case it is asserted on). A
+# (Microsoft.Data.Sqlite) and 3.51.0, and DuckDB 1.4.5, 1.5.3, 1.5.6 and 2.0.0. OpenSearch
+# has no entry: every case it is asserted on passes, and its rows checks pass on OpenSearch
+# 3.5.0 on the SQL plugin's current engine (OpenSearchConformanceRowsTest). BigQuery and
+# Spark cannot be run; their entries were checked against the vendor's documentation. A
 # real defect (an error or wrong rows) that is still open goes in a part of its own, with
 # the observed SQL and database error as its reason.
 #

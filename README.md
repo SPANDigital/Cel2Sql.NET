@@ -234,13 +234,32 @@ is for type-checking only: an expression is translated, never evaluated.
 ### OpenSearch Index Mappings
 
 OpenSearch is a search engine, not a relational database: its SQL has no arrays, no JSON
-functions and no subqueries as values. Object fields are addressed by dot path and `nested`
-fields are queried with `EXISTS (SELECT * FROM parent.nested AS n WHERE ...)`. Bytes literals,
-`split()`/`join()`, list indexing, `size()` of a list, list `+`, `format()`, `all()`,
-`exists_one()`, `map()`, `filter()`, membership in anything but a literal list, and timestamp
-accessors with a time zone throw `ConversionException` with the user message
-`ErrorMessages.UnsupportedDialectFeature` ("Unsupported dialect feature"). A boolean field used
-as a condition is written `active = true`, since the SQL plugin ignores a bare one.
+functions and no subqueries as values. Object fields are addressed by dot path. The SQL written
+is what the SQL plugin's current engine runs (the rules of the conformance suite's SPEC.md,
+"OpenSearch", checked on OpenSearch 3.5.0):
+
+- A boolean field used as a condition is `active = true`; `x == true` is `x = true`,
+  `x != true` is `NOT x = true` and `!active` is `active = false` (no `IS TRUE`/`IS FALSE`).
+- `NOT` is a `must_not` query that also selects documents whose field is missing, so `!` is
+  pushed down to the leaves: `!(a && b)` is `NOT a OR NOT b`, a comparison takes the inverse
+  operator (`page.title != 'test'`), `!(x in [a, b])` is `x != a AND x != b`. Any other operand
+  of `!` is unsupported.
+- `exists()` is a predicate on the multi-valued field: `tags.exists(t, t == "a")` is
+  `tags = 'a'`, `[17, 45].exists(a, a == age)` is `(17 = age OR 45 = age)`, and over a `nested`
+  field (a list of objects) `p.variants.exists(v, v.sku == "A")` is
+  `nested(p.variants.sku, p.variants) = 'A'`. Only one comparison of the element (or of one
+  field of it) with a constant is translated.
+- `startsWith`/`endsWith` are `LOCATE(p, s) = 1` and `LOCATE(REVERSE(q), REVERSE(s)) = 1`
+  (`LIKE` ignores case); `matches` is `(s REGEXP '[\\s\\S]*(?:p)[\\s\\S]*') = 1`, since
+  `REGEXP` matches the whole string; unary minus of a column is `0 - x`; a `SUBSTRING` bound
+  that is not a literal is `CAST(x AS INT)`.
+
+Bytes literals, `split()`/`join()`, list indexing, `size()` of a list or a string (`LENGTH`
+counts bytes), `lastIndexOf()`, list `+`, `format()`, `all()`, `exists_one()`, `map()`,
+`filter()`, any other `exists()`, `has()` on a JSON or map key (a JSON null is not indexed),
+membership in anything but a literal list, and timestamp accessors with a time zone throw
+`ConversionException` with the user message `ErrorMessages.UnsupportedDialectFeature`
+("Unsupported dialect feature").
 
 `OpenSearchTypeProvider` (in `Cel2Sql.OpenSearch`) builds schemas from an index mapping (the
 body of `GET /<index>/_mapping`, read with `System.Text.Json`) and declares them as object types:
@@ -258,7 +277,7 @@ CelEnvironment env = provider.DeclareTypes(CelEnvironment.NewBuilder())
 
 CelAst ast = env.Compile("p.dims.width > 10.0 && p.variants.exists(v, v.sku == \"A\")");
 string sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(new OpenSearchDialect()));
-// p.dims.width > 10.0 AND EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')
+// p.dims.width > 10.0 AND nested(p.variants.sku, p.variants) = 'A'
 ```
 
 Keyword and text fields are `string`, integer types `int`, floating-point types `double`,
@@ -425,7 +444,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | String concat | `\|\|` | `CONCAT()` | `\|\|` | `\|\|` | `\|\|` | `concat()` | `CONCAT()` |
 | Array type | native | JSON | JSON | native | native | native (`ARRAY<T>`) | none (literal `IN (...)` lists) |
 | Contains | `POSITION()` | `LOCATE()` | `INSTR()` | `CONTAINS()` | `STRPOS()` | `LOCATE()` | `LOCATE()` |
-| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept | `(x REGEXP p) = 1`, `(?i)` kept |
+| Regex | `~` / `~*` | `REGEXP` / `REGEXP_LIKE(x, p, 'i')` | unsupported | `regexp_matches(x, p)` / `regexp_matches(x, p, 'i')` | `REGEXP_CONTAINS()`, `(?i)` kept | `RLIKE` (Java regex), `(?i)` kept | `(x REGEXP '[\\s\\S]*(?:p)[\\s\\S]*') = 1`, `(?i)` kept |
 | List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` | unsupported (throws) |
 | `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` | `POSITION(n IN s)` |
 | `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
@@ -433,8 +452,8 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` | `MOD(a, b)` |
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
-| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` | `a AS x` in `EXISTS (SELECT * FROM ...)`; `all`, `exists_one`, `map`, `filter` unsupported |
-| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
+| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` | none: `exists()` only, as `field = v`, an `OR` over a literal list or `nested(list.f, list) = v`; `all`, `exists_one`, `map`, `filter` unsupported |
+| String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | unsupported (throws; `LENGTH` counts bytes) |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
 | Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` | unsupported (throws) |
 | `string(bool)` | `CAST(x AS TEXT)` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CASE WHEN x THEN 'true' WHEN NOT x THEN 'false' END` | `CAST(x AS VARCHAR)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` | `CAST(x AS STRING)` |
@@ -494,7 +513,11 @@ database.
   A failure that is not listed fails the build, and so does a listed case that passes: close a
   gap by fixing the library and removing its entry in the same change.
 - The text, parameter and error checks run with the unit tests; the rows checks run with the
-  integration tests on PostgreSQL, MySQL, SQLite and DuckDB.
+  integration tests on PostgreSQL, MySQL, SQLite and DuckDB, and on OpenSearch when a node is
+  available: `CEL2SQL_NET_OPENSEARCH_URL` names a running node (its indices for the suite's
+  datasets are replaced), and `CEL2SQL_NET_TEST_OPENSEARCH=1` starts
+  `opensearchproject/opensearch:3.5.0` with Testcontainers. A query that the SQL plugin runs on
+  its legacy engine only fails.
 
 ```bash
 dotnet test test/Cel2Sql.Tests/Cel2Sql.Tests.csproj --filter "FullyQualifiedName~Conformance"
@@ -502,8 +525,8 @@ dotnet test test/Cel2Sql.IntegrationTests/Cel2Sql.IntegrationTests.csproj --filt
 ```
 
 A case the library is known to fail, and a case that is not asserted (a capability the library
-lacks), is reported as a skipped test with the reason. OpenSearch is checked as text only, as the
-suite prescribes; no OpenSearch engine runs its rows. Add `--logger "console;verbosity=detailed"` to see the per-dialect summary.
+lacks), is reported as a skipped test with the reason; so are the OpenSearch rows checks
+without a node. Add `--logger "console;verbosity=detailed"` to see the per-dialect summary.
 
 ## Origin
 

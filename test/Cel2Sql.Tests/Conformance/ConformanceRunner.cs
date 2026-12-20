@@ -410,8 +410,11 @@ public sealed class ConformanceRunner
         UnitResult u, RowsQuery rows, string label, RowsSpec spec, string where, IReadOnlyList<object?>? parameters)
     {
         // The dataset name was checked against fixtures/datasets.yaml, and the condition is
-        // the output under test: it must run exactly as generated.
-        string query = "SELECT id FROM " + spec.Dataset + " WHERE " + where;
+        // the output under test: it must run exactly as generated. On OpenSearch the index is
+        // aliased to its own name, as SPEC.md prescribes: the plugin's current engine resolves
+        // the qualifier of product.metadata.brand only when it is an alias.
+        string table = u.Dialect == "opensearch" ? spec.Dataset + " AS " + spec.Dataset : spec.Dataset;
+        string query = "SELECT id FROM " + table + " WHERE " + where;
         long[] want = spec.Ids.Distinct().OrderBy(i => i).ToArray();
         try
         {

@@ -96,19 +96,61 @@ public class OpenSearchDialectTest
     [Fact]
     public void ComprehensionForms()
     {
-        _d.WriteComprehensionExists(_w, () =>
-        {
-            _d.WriteComprehensionSource(_w, WriteTo("p.variants"), "v");
-            _w.Append(" WHERE v.sku = 'A'");
-        });
-        _w.ToString().Should().Be("EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')");
+        _d.ExistsAsFieldPredicate.Should().BeTrue();
+        _d.WriteNestedField(_w, WriteTo("p.variants.sku"), WriteTo("p.variants"));
+        _w.ToString().Should().Be("nested(p.variants.sku, p.variants)");
 
+        // PartiQL EXISTS runs on the plugin's legacy engine only: never written.
         _w.Clear();
+        AssertUnsupported(() => _d.WriteComprehensionExists(_w, WriteTo("p.variants AS v WHERE v.sku = 'A'")));
         AssertUnsupported(() => _d.WriteComprehensionNotExists(_w, WriteTo("p.variants AS v WHERE NOT (v.qty > 0)")));
+        AssertUnsupported(() => _d.WriteUnnest(_w, WriteTo("p.variants")));
+    }
 
+    [Fact]
+    public void BooleanComparisons()
+    {
+        _d.WriteBoolComparison(_w, WriteTo("adult"), true, false);
+        _w.ToString().Should().Be("adult = true");
         _w.Clear();
-        _d.WriteComprehensionElement(_w, "v");
-        _w.ToString().Should().Be("v");
+        _d.WriteBoolComparison(_w, WriteTo("adult"), false, false);
+        _w.ToString().Should().Be("adult = false");
+        _w.Clear();
+        _d.WriteBoolComparison(_w, WriteTo("adult"), true, true);
+        _w.ToString().Should().Be("NOT adult = true");
+        _w.Clear();
+        _d.WriteBoolComparison(_w, WriteTo("adult"), false, true);
+        _w.ToString().Should().Be("NOT adult = false");
+        _d.PushesNegationDown.Should().BeTrue();
+    }
+
+    [Fact]
+    public void StringForms()
+    {
+        _d.AffixMatchUsesLike.Should().BeFalse();
+        _d.WriteStartsWith(_w, WriteTo("name"), WriteTo("'a'"), false);
+        _w.ToString().Should().Be("LOCATE('a', name) = 1");
+        _w.Clear();
+        _d.WriteStartsWith(_w, WriteTo("name"), WriteTo("'a'"), true);
+        _w.ToString().Should().Be("LOCATE('a', name) != 1");
+        _w.Clear();
+        _d.WriteEndsWith(_w, WriteTo("name"), WriteTo("'z'"), false);
+        _w.ToString().Should().Be("LOCATE(REVERSE('z'), REVERSE(name)) = 1");
+        _w.Clear();
+        _d.WriteNegatedContains(_w, WriteTo("name"), WriteTo("'li'"));
+        _w.ToString().Should().Be("LOCATE('li', name) <= 0");
+        _w.Clear();
+        _d.WriteSubstringIntArg(_w, WriteTo("3"), grouped: false);
+        _w.ToString().Should().Be("3");
+        _w.Clear();
+        _d.WriteSubstringIntArg(_w, WriteTo("age - 30"), grouped: true);
+        _w.ToString().Should().Be("CAST(age - 30 AS INT)");
+        _d.CastsIndexOfOffsetSum.Should().BeTrue();
+        _w.Clear();
+        _d.WriteUnaryMinus(_w, WriteTo("age"));
+        _w.ToString().Should().Be("0 - age");
+        _d.IsCompoundUnaryMinus.Should().BeTrue();
+        AssertUnsupported(() => _d.WriteStringLength(_w, WriteTo("name")));
     }
 
     [Fact]
@@ -121,13 +163,10 @@ public class OpenSearchDialectTest
         _d.WriteJsonPathAccess(_w, WriteTo("p.metadata"), new[] { "specs", "color" }, true);
         _w.ToString().Should().Be("p.metadata.specs.color");
 
-        _w.Clear();
-        _d.WriteJsonExistence(_w, false, "brand", WriteTo("p.metadata"));
-        _w.ToString().Should().Be("p.metadata.brand IS NOT NULL");
-
-        _w.Clear();
-        _d.WriteJsonExtractPath(_w, new[] { "specs", "color" }, WriteTo("p.metadata"));
-        _w.ToString().Should().Be("p.metadata.specs.color IS NOT NULL");
+        // A JSON null is not indexed, so has() of a JSON key cannot be told from a missing key.
+        _d.SupportsJsonKeyPresence.Should().BeFalse();
+        AssertUnsupported(() => _d.WriteJsonExistence(_w, false, "brand", WriteTo("p.metadata")));
+        AssertUnsupported(() => _d.WriteJsonExtractPath(_w, new[] { "specs", "color" }, WriteTo("p.metadata")));
 
         _w.Clear();
         var bad = () => _d.WriteJsonFieldAccess(_w, WriteTo("p.metadata"), "bad'name", true);
@@ -168,12 +207,27 @@ public class OpenSearchDialectTest
     [Fact]
     public void OtherDialectsKeepTheDefaults()
     {
-        foreach (IDialect other in TestDialects.ByName.Values)
+        foreach (IDialect other in TestDialects.ByName.Values.Where(d => d is not OpenSearchDialect))
         {
             other.SupportsSubqueryExpressions.Should().BeTrue();
             _w.Clear();
             other.WriteBooleanFieldPredicate(_w, WriteTo("active"));
             _w.ToString().Should().Be("active");
+            _w.Clear();
+            other.WriteBoolComparison(_w, WriteTo("active"), false, true);
+            _w.ToString().Should().Be("active IS NOT FALSE");
+            other.PushesNegationDown.Should().BeFalse();
+            other.AffixMatchUsesLike.Should().BeTrue();
+            other.CastsIndexOfOffsetSum.Should().BeFalse();
+            other.IsCompoundUnaryMinus.Should().BeFalse();
+            other.SupportsJsonKeyPresence.Should().BeTrue();
+            other.ExistsAsFieldPredicate.Should().BeFalse();
+            _w.Clear();
+            other.WriteUnaryMinus(_w, WriteTo("age"));
+            _w.ToString().Should().Be("-age");
+            AssertUnsupported(() => other.WriteNestedField(_w, Noop, Noop));
+            AssertUnsupported(() => other.WriteStartsWith(_w, Noop, Noop, false));
+            AssertUnsupported(() => other.WriteEndsWith(_w, Noop, Noop, false));
         }
     }
 
@@ -188,12 +242,21 @@ public class OpenSearchDialectTest
         ((Action)(() => _d.ConvertRegex("(?=x)"))).Should().Throw<ConversionException>();
         ((Action)(() => _d.ConvertRegex("(?s)x"))).Should().Throw<ConversionException>();
 
+        // REGEXP matches the whole string: the pattern is wrapped to match any part of it.
         _d.WriteRegexMatch(_w, WriteTo("name"), "it's", false);
-        _w.ToString().Should().Be("(name REGEXP 'it''s') = 1");
+        _w.ToString().Should().Be("(name REGEXP '[\\\\s\\\\S]*(?:it''s)[\\\\s\\\\S]*') = 1");
+
+        _w.Clear();
+        _d.WriteNegatedRegexMatch(_w, WriteTo("name"), "a+", false);
+        _w.ToString().Should().Be("(name REGEXP '[\\\\s\\\\S]*(?:a+)[\\\\s\\\\S]*') != 1");
 
         _w.Clear();
         _d.WriteRegexMatchDynamic(_w, WriteTo("name"), WriteTo("pattern"));
-        _w.ToString().Should().Be("(name REGEXP pattern) = 1");
+        _w.ToString().Should().Be("(name REGEXP CONCAT('[\\\\s\\\\S]*(?:', pattern, ')[\\\\s\\\\S]*')) = 1");
+
+        _w.Clear();
+        _d.WriteNegatedRegexMatchDynamic(_w, WriteTo("name"), WriteTo("pattern"));
+        _w.ToString().Should().Be("(name REGEXP CONCAT('[\\\\s\\\\S]*(?:', pattern, ')[\\\\s\\\\S]*')) != 1");
     }
 
     [Fact]
@@ -249,16 +312,42 @@ public class OpenSearchDialectTest
     {
         yield return new object[] { "name == \"Alice\"", "name = 'Alice'" };
         yield return new object[] { "adult", "adult = true" };
-        yield return new object[] { "!adult", "NOT adult = true" };
+        // Negation is pushed down to the leaves (conformance SPEC.md, "OpenSearch", "Negation").
+        yield return new object[] { "!adult", "adult = false" };
+        yield return new object[] { "adult != true", "NOT adult = true" };
+        yield return new object[] { "!(adult == true)", "NOT adult = true" };
+        yield return new object[] { "!(name == \"a\")", "name != 'a'" };
+        yield return new object[] { "!(age < 3 || age >= 9)", "age >= 3 AND age < 9" };
+        yield return new object[] { "active && !(age > 3 && name == \"a\")", "active = true AND (age <= 3 OR name != 'a')" };
+        yield return new object[] { "!(age > 3 && name == \"a\") && active", "(age <= 3 OR name != 'a') AND active = true" };
+        yield return new object[] { "!(age > 3 && name == \"a\")", "age <= 3 OR name != 'a'" };
+        yield return new object[] { "!(adult || active)", "adult = false AND active = false" };
+        yield return new object[] { "!!adult", "adult = true" };
+        yield return new object[] { "active && !!(adult || age > 3)", "active = true AND (adult = true OR age > 3)" };
+        yield return new object[] { "!(null_var == null)", "null_var IS NOT NULL" };
+        yield return new object[] { "!(name in [\"a\", \"b\"])", "name != 'a' AND name != 'b'" };
+        yield return new object[] { "!name.startsWith(\"a\")", "LOCATE('a', name) != 1" };
+        yield return new object[] { "!name.endsWith(\"z\")", "LOCATE(REVERSE('z'), REVERSE(name)) != 1" };
+        yield return new object[] { "!name.contains(\"li\")", "LOCATE('li', name) <= 0" };
+        yield return new object[] { "!name.matches(\"a+\")", "(name REGEXP '[\\\\s\\\\S]*(?:a+)[\\\\s\\\\S]*') != 1" };
+        // exists() as a predicate on the field (conformance SPEC.md, "OpenSearch", "Comprehensions").
+        yield return new object[] { "tags.exists(t, t == \"a\")", "tags = 'a'" };
+        yield return new object[] { "tags.exists(t, \"a\" < t)", "tags > 'a'" };
+        yield return new object[] { "!tags.exists(t, t == \"a\")", "NOT tags = 'a'" };
+        yield return new object[] { "[\"a\", \"b\"].exists(t, name.startsWith(t))", "(LOCATE('a', name) = 1 OR LOCATE('b', name) = 1)" };
+        yield return new object[] { "-age < 3", "0 - age < 3" };
+        yield return new object[] { "3 - -age > 1", "3 - (0 - age) > 1" };
+        yield return new object[] { "-age * 2 < 3", "(0 - age) * 2 < 3" };
         yield return new object[] { "age > 18 && active", "age > 18 AND active = true" };
-        yield return new object[] { "!(adult || active)", "NOT (adult = true OR active = true)" };
         yield return new object[] { "adult ? 1 : 2", "CASE WHEN adult = true THEN 1 ELSE 2 END" };
-        yield return new object[] { "adult == true", "adult IS TRUE" };
+        yield return new object[] { "adult == true", "adult = true" };
+        yield return new object[] { "adult == false", "adult = false" };
         yield return new object[] { "name + \"_x\" == \"a_x\"", "CONCAT(name, '_x') = 'a_x'" };
         yield return new object[] { "name.contains(\"li\")", "LOCATE('li', name) > 0" };
-        // The LIKE escape goes through the string literal, whose backslash is doubled, as in Go.
-        yield return new object[] { "name.startsWith(\"a%\")", "name LIKE 'a\\\\%%'" };
-        yield return new object[] { "name.matches(\"^a.*z$\")", "(name REGEXP '^a.*z$') = 1" };
+        // LIKE ignores case: LOCATE, which takes the prefix as it is.
+        yield return new object[] { "name.startsWith(\"a%\")", "LOCATE('a%', name) = 1" };
+        yield return new object[] { "name.endsWith(\"z\")", "LOCATE(REVERSE('z'), REVERSE(name)) = 1" };
+        yield return new object[] { "name.matches(\"^a.*z$\")", "(name REGEXP '[\\\\s\\\\S]*(?:^a.*z$)[\\\\s\\\\S]*') = 1" };
         yield return new object[] { "name in [\"a\", \"b\"]", "name IN ('a', 'b')" };
         yield return new object[] { "age % 2 == 0", "MOD(age, 2) = 0" };
         yield return new object[] { "created_at.getDayOfWeek() == 1", "DAYOFWEEK(created_at) - 1 = 1" };
@@ -280,7 +369,7 @@ public class OpenSearchDialectTest
     {
         AnalyzeResult r = Cel2SqlConverter.AnalyzeQuery(
             CelTestEnv.Compile("name == \"a\" && name.matches(\"^a\")"), o => o.WithDialect(_d));
-        r.Sql.Should().Be("name = 'a' AND (name REGEXP '^a') = 1");
+        r.Sql.Should().Be("name = 'a' AND (name REGEXP '[\\\\s\\\\S]*(?:^a)[\\\\s\\\\S]*') = 1");
         r.Recommendations.Should().BeEmpty();
     }
 
@@ -298,6 +387,19 @@ public class OpenSearchDialectTest
     [InlineData("tags.filter(t, t == \"a\").size() > 0")]
     [InlineData("tags.map(t, t + \"x\").size() > 0")]
     [InlineData("tags.all(t, t == \"a\")")]
+    [InlineData("tags.exists(t, t != \"a\")")]
+    [InlineData("tags.exists(t, t == name)")]
+    [InlineData("tags.exists(t, t.startsWith(\"a\"))")]
+    [InlineData("tags.exists(t, t > \"a\" && t < \"c\")")]
+    [InlineData("tags.exists(t, tags.exists(u, t == u))")]
+    [InlineData("!tags.all(t, t == \"a\")")]
+    [InlineData("![\"a\", \"b\"].exists(t, name == t)")]
+    [InlineData("!has(page.title)")]
+    [InlineData("has(page.title)")]
+    [InlineData("\"title\" in page")]
+    [InlineData("size(name) > 3")]
+    [InlineData("!(adult ? active : adult)")]
+    [InlineData("!(name in tags)")]
     [InlineData("\"a\" in tags")]
     [InlineData("size(tags) > 0")]
     [InlineData("tags[0] == \"a\"")]
@@ -318,6 +420,31 @@ public class OpenSearchDialectTest
         CelAst ast = CelTestEnv.Compile("b\"ab\" == b\"ab\"");
         AssertUnsupported(() => Cel2SqlConverter.Convert(ast, o => o.WithDialect(_d)));
         Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(_d)).Sql.Should().Be("? = ?");
+    }
+
+    /// <summary>SUBSTRING takes INTEGER positions; a CEL int is a LONG, so a bound that is not a literal is cast.</summary>
+    [Theory]
+    [InlineData("name.substring(age - 30) == \"x\"", "SUBSTRING(name, CAST(age - 30 AS INT) + 1) = 'x'")]
+    [InlineData("name.substring(1, age) == \"x\"", "SUBSTRING(name, 2, CAST(age AS INT) - 1) = 'x'")]
+    [InlineData("name.substring(age, 3) == \"x\"", "SUBSTRING(name, CAST(age AS INT) + 1, 3 - CAST(age AS INT)) = 'x'")]
+    [InlineData("name.charAt(age) == \"x\"", "SUBSTRING(name, CAST(age AS INT) + 1, 1) = 'x'")]
+    [InlineData("name.substring(1, 3) == \"x\"", "SUBSTRING(name, 2, 2) = 'x'")]
+    [InlineData("name.indexOf(\"e\", age) > 1",
+        "CASE WHEN POSITION('e' IN SUBSTRING(name, CAST(age AS INT) + 1)) > 0 "
+        + "THEN POSITION('e' IN SUBSTRING(name, CAST(age AS INT) + 1)) + CAST(age AS INT) - 1 ELSE -1 END > 1")]
+    public void SubstringBoundsAreIntegers(string cel, string want)
+    {
+        CelVarType s = CelVarType.String;
+        CelVarType i = CelVarType.Int;
+        CelEnvironment env = CelEnvironment.NewBuilder()
+            .AddVariable("name", s)
+            .AddVariable("age", i)
+            .AddMemberFunction("charAt", "string_char_at_int", s, s, i)
+            .AddMemberFunction("substring", "string_substring_int", s, s, i)
+            .AddMemberFunction("substring", "string_substring_int_int", s, s, i, i)
+            .AddMemberFunction("indexOf", "string_index_of_string_int", i, s, s, i)
+            .Build();
+        Cel2SqlConverter.Convert(CelTestEnv.Compile(env, cel), o => o.WithDialect(_d)).Should().Be(want);
     }
 
     [Fact]

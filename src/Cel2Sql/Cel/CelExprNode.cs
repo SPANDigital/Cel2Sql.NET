@@ -41,6 +41,89 @@ public sealed class CelExprNode
     public CelMapNode Map() => new(_expr.StructExpr);
     public CelComprehensionNode Comprehension() => new(_expr.ComprehensionExpr);
 
+    /// <summary>
+    /// A copy of this call with another function name and the same id, so that its checked
+    /// type and its operands' are unchanged: the comparison with the inverse operator.
+    /// </summary>
+    internal CelExprNode WithFunction(string function)
+    {
+        ProtoExpr copy = _expr.Clone();
+        copy.CallExpr.Function = function;
+        return new CelExprNode(copy);
+    }
+
+    /// <summary>
+    /// A copy of this expression with every identifier <paramref name="name"/> replaced by
+    /// <paramref name="replacement"/>. Each node keeps its id, so its checked type is unchanged.
+    /// Identifiers, selections, calls, list literals and constants are rewritten; any other
+    /// node (a comprehension, a map or struct literal) that uses the name fails with
+    /// "Unsupported dialect feature".
+    /// </summary>
+    internal CelExprNode SubstituteIdent(string name, CelExprNode replacement) =>
+        new(Substitute(_expr, name, replacement._expr));
+
+    private static ProtoExpr Substitute(ProtoExpr expr, string name, ProtoExpr replacement)
+    {
+        switch (expr.ExprKindCase)
+        {
+            case ProtoExpr.ExprKindOneofCase.IdentExpr:
+                return expr.IdentExpr.Name == name ? replacement : expr;
+            case ProtoExpr.ExprKindOneofCase.SelectExpr:
+            {
+                ProtoExpr copy = expr.Clone();
+                copy.SelectExpr.Operand = Substitute(expr.SelectExpr.Operand, name, replacement);
+                return copy;
+            }
+            case ProtoExpr.ExprKindOneofCase.CallExpr:
+            {
+                ProtoExpr copy = expr.Clone();
+                if (expr.CallExpr.Target != null)
+                {
+                    copy.CallExpr.Target = Substitute(expr.CallExpr.Target, name, replacement);
+                }
+                copy.CallExpr.Args.Clear();
+                foreach (ProtoExpr arg in expr.CallExpr.Args)
+                {
+                    copy.CallExpr.Args.Add(Substitute(arg, name, replacement));
+                }
+                return copy;
+            }
+            case ProtoExpr.ExprKindOneofCase.ListExpr:
+            {
+                ProtoExpr copy = expr.Clone();
+                copy.ListExpr.Elements.Clear();
+                foreach (ProtoExpr element in expr.ListExpr.Elements)
+                {
+                    copy.ListExpr.Elements.Add(Substitute(element, name, replacement));
+                }
+                return copy;
+            }
+            case ProtoExpr.ExprKindOneofCase.ConstExpr:
+                return expr;
+            default:
+                if (Mentions(expr, name))
+                {
+                    throw Errors.ConversionException.Of(Errors.ErrorMessages.UnsupportedDialectFeature,
+                        "exists() over a list literal whose predicate uses the element in a " + expr.ExprKindCase);
+                }
+                return expr;
+        }
+    }
+
+    /// <summary>Whether the identifier <paramref name="name"/> appears anywhere in <paramref name="expr"/>.</summary>
+    private static bool Mentions(ProtoExpr expr, string name) => expr.ExprKindCase switch
+    {
+        ProtoExpr.ExprKindOneofCase.IdentExpr => expr.IdentExpr.Name == name,
+        ProtoExpr.ExprKindOneofCase.SelectExpr => Mentions(expr.SelectExpr.Operand, name),
+        ProtoExpr.ExprKindOneofCase.CallExpr => (expr.CallExpr.Target != null && Mentions(expr.CallExpr.Target, name))
+            || expr.CallExpr.Args.Any(a => Mentions(a, name)),
+        ProtoExpr.ExprKindOneofCase.ListExpr => expr.ListExpr.Elements.Any(e => Mentions(e, name)),
+        ProtoExpr.ExprKindOneofCase.StructExpr => expr.StructExpr.Entries.Any(e =>
+            (e.MapKey != null && Mentions(e.MapKey, name)) || Mentions(e.Value, name)),
+        ProtoExpr.ExprKindOneofCase.ComprehensionExpr => true,
+        _ => false,
+    };
+
     internal static IReadOnlyList<CelExprNode> WrapAll(IEnumerable<ProtoExpr> exprs)
     {
         var list = new List<CelExprNode>();

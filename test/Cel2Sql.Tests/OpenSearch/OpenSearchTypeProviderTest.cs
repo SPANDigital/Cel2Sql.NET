@@ -283,17 +283,19 @@ public class OpenSearchTypeProviderTest
 
     public static IEnumerable<object[]> EndToEndCases()
     {
+        // A nested field is a list of objects (its CEL type is a list of structs): exists() with
+        // one comparison of a field of the element is a comparison on nested().
         yield return new object[]
         {
             "p.dims.width > 10.0 && p.variants.exists(v, v.sku == \"A\")",
-            "p.dims.width > 10.0 AND EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')",
+            "p.dims.width > 10.0 AND nested(p.variants.sku, p.variants) = 'A'",
         };
         yield return new object[]
         {
-            "p.variants.exists(v, v.qty > 0 && v.attrs.color == \"red\")",
-            "EXISTS (SELECT * FROM p.variants AS v WHERE v.qty > 0 AND v.attrs.color = 'red')",
+            "p.variants.exists(v, v.attrs.color == \"red\")",
+            "nested(p.variants.attrs.color, p.variants) = 'red'",
         };
-        yield return new object[] { "!p.active || p.stock == 0", "NOT p.active = true OR p.stock = 0" };
+        yield return new object[] { "!p.active || p.stock == 0", "p.active = false OR p.stock = 0" };
         yield return new object[]
         {
             "p.name in [\"a\", \"b\"] && p.created_at < timestamp(\"2024-06-01T00:00:00Z\")",
@@ -317,10 +319,19 @@ public class OpenSearchTypeProviderTest
         compile.Should().Throw<ConversionException>();
     }
 
-    [Fact]
-    public void AllIsRejected()
+    /// <summary>
+    /// all(), two comparisons that may match two different elements, comparing an object
+    /// element as a whole, and the negation of exists() over a list of objects have no form on
+    /// the plugin's current engine.
+    /// </summary>
+    [Theory]
+    [InlineData("p.variants.all(v, v.qty > 0)")]
+    [InlineData("p.variants.exists(v, v.qty > 0 && v.attrs.color == \"red\")")]
+    [InlineData("p.variants.exists(v, v.qty != 0)")]
+    [InlineData("!p.variants.exists(v, v.qty > 0)")]
+    public void UnsupportedComprehensions(string cel)
     {
-        CelAst ast = Environment().Compile("p.variants.all(v, v.qty > 0)");
+        CelAst ast = Environment().Compile(cel);
         var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(new OpenSearchDialect()));
         convert.Should().Throw<ConversionException>()
             .Which.UserMessage.Should().Be(ErrorMessages.UnsupportedDialectFeature);
@@ -340,7 +351,6 @@ public class OpenSearchTypeProviderTest
         var schemas = new Dictionary<string, SchemaType> { ["p"] = provider.Schemas["products"] };
         Cel2SqlConverter.Convert(ast, o => o.WithDialect(new OpenSearchDialect()).WithSchemas(schemas))
             .Should().Be(
-                "p.extra.color = 'red' AND EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A') "
-                + "AND p.active = true");
+                "p.extra.color = 'red' AND nested(p.variants.sku, p.variants) = 'A' AND p.active = true");
     }
 }

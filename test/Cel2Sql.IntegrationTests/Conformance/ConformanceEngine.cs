@@ -18,13 +18,16 @@ namespace Cel2Sql.IntegrationTests.Conformance;
 /// beside the <c>test_data</c> table the fixture already created. The file is UTF-8 with
 /// characters outside ASCII: it is read as UTF-8, and MySqlConnector always talks utf8mb4.
 /// </summary>
-public sealed class ConformanceEngine<TFixture> : IAsyncLifetime
+public sealed class ConformanceEngine<TFixture> : IConformanceRowsEngine, IAsyncLifetime
     where TFixture : IDialectFixture, new()
 {
     private readonly TFixture _fixture = new();
 
     /// <summary>The suite's name for the engine: the fixture's dialect name.</summary>
     public string Name => _fixture.Dialect.Name.Value();
+
+    /// <summary>Always available: the fixture starts or opens the database.</summary>
+    public string? Unavailable => null;
 
     public async Task InitializeAsync()
     {
@@ -80,4 +83,17 @@ public sealed class ConformanceEngine<TFixture> : IAsyncLifetime
             }
         }
     }
+}
+
+/// <summary>A database the conformance suite's rows checks run on.</summary>
+public interface IConformanceRowsEngine
+{
+    /// <summary>The suite's name for the engine.</summary>
+    string Name { get; }
+
+    /// <summary>Why the rows checks cannot run on this engine, or null when they can.</summary>
+    string? Unavailable { get; }
+
+    /// <summary>Runs a query, with bound parameters when given, and returns the ids selected.</summary>
+    IReadOnlyCollection<long> QueryIds(string sql, IReadOnlyList<object?>? parameters);
 }
