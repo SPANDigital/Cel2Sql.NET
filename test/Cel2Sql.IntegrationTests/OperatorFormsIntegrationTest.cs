@@ -21,8 +21,11 @@ namespace Cel2Sql.IntegrationTests;
 /// have: <c>lastIndexOf()</c> with an offset and <c>substring()</c> with an expression for a
 /// start; and the form v0.8.0 found wrong outside a comprehension, which its cases do not
 /// have: a dyn JSON value in arithmetic with a number; and the class v0.9.0 found wrong, double
-/// literals that are whole numbers, with magnitudes its cases do not have. Each check runs with
-/// inline SQL and with bound parameters.
+/// literals that are whole numbers, with magnitudes its cases do not have; and the classes
+/// v0.12.1 found wrong, in forms its cases do not have: the empty list literal under
+/// <c>all()</c>, <c>exists_one()</c> and inside a comprehension, and a JSON value in a list,
+/// negated, by an index as well as a field. Each check runs with inline SQL and with bound
+/// parameters.
 ///
 /// The table <c>form_probe</c> has five rows:
 /// <list type="table">
@@ -264,6 +267,30 @@ public abstract class OperatorFormsTestBase
     protected void AssertComprehensionOverFilter() =>
         AssertSelects("string_list.filter(x, x != \"bad\").all(y, y == \"a\")", 1, 2, 4, 5);
 
+    /// <summary>
+    /// Membership in, and the boolean comprehensions over, the empty list literal are the
+    /// constant that is their value (conformance SPEC.md, "Empty lists").
+    /// </summary>
+    protected void AssertEmptyLists()
+    {
+        AssertSelects("name in [] || age == 17", 2);
+        AssertSelects("!(name in [])", 1, 2, 3, 4, 5);
+        AssertSelects("[].all(x, x == name) && age == 45", 3, 5);
+        AssertSelects("[].exists_one(x, x == name) || age == 30", 1);
+        AssertSelects("tags.exists(t, t in [] || t == \"dev\")", 2);
+    }
+
+    /// <summary>
+    /// A JSON value in a list is NULL where the document lacks the key, and so is its negation:
+    /// row 2 has no title (conformance SPEC.md, "A JSON value in a list"; MEMBER OF on MySQL).
+    /// </summary>
+    protected void AssertJsonValueMembership()
+    {
+        AssertSelects("page.title in [\"home\", \"test\"]", 1, 4);
+        AssertSelects("!(page.title in [\"home\", \"about\"])", 4, 5);
+        AssertSelects("!(page[\"title\"] in [\"home\"])", 3, 4, 5);
+    }
+
     protected void AssertSplitSelects() => AssertSelects("name.split(\" \").size() == 3", 4);
 
     protected void AssertRegexUnsupported()
@@ -301,6 +328,8 @@ public sealed class PostgresOperatorFormsTest : OperatorFormsTestBase, IClassFix
     [Fact] public void SubstringIntArgs() => AssertSubstringIntArgs();
     [Fact] public void LastIndexOfOffset() => AssertLastIndexOfOffset();
     [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
+    [Fact] public void EmptyLists() => AssertEmptyLists();
+    [Fact] public void JsonValueMembership() => AssertJsonValueMembership();
 }
 
 public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixture<MySqlFixture>
@@ -331,6 +360,8 @@ public sealed class MySqlOperatorFormsTest : OperatorFormsTestBase, IClassFixtur
     [Fact] public void LastIndexOf() => AssertLastIndexOf();
     [Fact] public void LastIndexOfOffset() => AssertLastIndexOfOffset();
     [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
+    [Fact] public void EmptyLists() => AssertEmptyLists();
+    [Fact] public void JsonValueMembership() => AssertJsonValueMembership();
 }
 
 public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixture<SqliteFixture>
@@ -361,6 +392,8 @@ public sealed class SqliteOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     /// <summary>INSTR for the position; lastIndexOf() needs REVERSE, which SQLite does not have.</summary>
     [Fact] public void LastIndexOfUnsupported() => AssertLastIndexOfUnsupported();
     [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
+    [Fact] public void EmptyLists() => AssertEmptyLists();
+    [Fact] public void JsonValueMembership() => AssertJsonValueMembership();
 }
 
 public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixture<DuckDbFixture>
@@ -392,4 +425,6 @@ public sealed class DuckDbOperatorFormsTest : OperatorFormsTestBase, IClassFixtu
     [Fact] public void LastIndexOf() => AssertLastIndexOf();
     [Fact] public void LastIndexOfOffset() => AssertLastIndexOfOffset();
     [Fact] public void SubstringExpressionStart() => AssertSubstringExpressionStart();
+    [Fact] public void EmptyLists() => AssertEmptyLists();
+    [Fact] public void JsonValueMembership() => AssertJsonValueMembership();
 }

@@ -357,6 +357,20 @@ public class OpenSearchDialectTest
             "DATE_ADD(created_at, INTERVAL 1 HOUR) > CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)",
         };
         yield return new object[] { "int(created_at) > 0", "CAST(UNIX_TIMESTAMP(created_at) AS LONG) > 0" };
+        // A boolean literal that is a condition is 1 = 1 or 1 = 0, negated the other (conformance
+        // SPEC.md, "OpenSearch", "Constant conditions"); so is a condition that is constant by the
+        // rule of "Empty lists". A literal compared with a value is not a condition.
+        yield return new object[] { "true", "1 = 1" };
+        yield return new object[] { "false", "1 = 0" };
+        yield return new object[] { "!false", "1 = 1" };
+        yield return new object[] { "!!true", "1 = 1" };
+        yield return new object[] { "adult || false", "adult = true OR 1 = 0" };
+        yield return new object[] { "!(age > 3 && true)", "age <= 3 OR 1 = 0" };
+        yield return new object[] { "true ? age : 2", "CASE WHEN 1 = 1 THEN age ELSE 2 END" };
+        yield return new object[] { "adult == false || age > 3", "adult = false OR age > 3" };
+        yield return new object[] { "[].all(x, x == name)", "1 = 1" };
+        yield return new object[] { "[].exists_one(x, x == name) || age > 3", "1 = 0 OR age > 3" };
+        yield return new object[] { "!(age > 3 || name in [])", "age <= 3 AND 1 = 1" };
     }
 
     [Theory]

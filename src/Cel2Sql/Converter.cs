@@ -152,6 +152,9 @@ internal sealed class Converter
     // ========================================================================
 
     private readonly CelAst _ast;
+    // The expression converted: the AST's, with each condition that is constant by the rule
+    // of conformance SPEC.md, "Empty lists", replaced by its boolean literal (FoldEmptyLists).
+    private readonly CelExprNode _root;
     private readonly StringBuilder _str = new();
     private readonly IReadOnlyDictionary<string, Schema.Schema>? _schemas;
     private readonly ILogger _logger;
@@ -212,6 +215,7 @@ internal sealed class Converter
         _columnAliases = opts.ColumnAliases;
         // paramCount is incremented before use, so start one below the configured index.
         _paramCount = opts.ParamStartIndex - 1;
+        _root = FoldEmptyLists(ast.Expr);
     }
 
     // ========================================================================
@@ -221,8 +225,8 @@ internal sealed class Converter
     /// <summary>Converts the AST to a SQL string.</summary>
     internal string Convert()
     {
-        _groupStartId = _ast.Expr.Id;
-        VisitPredicate(_ast.Expr);
+        _groupStartId = _root.Id;
+        VisitPredicate(_root);
         return _str.ToString();
     }
 
@@ -233,13 +237,56 @@ internal sealed class Converter
     }
 
     /// <summary>
+    /// Replaces in <paramref name="expr"/> each membership test in the empty list literal, and
+    /// each <c>all()</c>, <c>exists()</c> or <c>exists_one()</c> over it, by the boolean literal
+    /// that is its value: <c>x in []</c> and <c>[].exists(...)</c> are false whatever <c>x</c> and
+    /// the predicate are, <c>[].all(...)</c> is true and <c>[].exists_one(...)</c> false. The
+    /// literal is then written as any boolean literal that is a condition is
+    /// (<see cref="IDialect.WriteConstantCondition"/>: <c>FALSE</c>, <c>NOT FALSE</c>, and
+    /// <c>1 = 0</c> on OpenSearch; conformance SPEC.md, "Empty lists").
+    /// </summary>
+    /// <remarks>
+    /// The forms of a list that is not empty fail or mislead on an empty one: PostgreSQL cannot
+    /// type <c>ARRAY[]</c>, MySQL's <c>JSON_TABLE</c> over <c>JSON_ARRAY()</c> meets a string
+    /// column of another collation, and OpenSearch runs <c>name IN ()</c> on its legacy engine.
+    /// The AST is not changed: the replacement is a copy, made only where there is one.
+    /// </remarks>
+    private CelExprNode FoldEmptyLists(CelExprNode expr) => expr.ReplaceWithBoolLiterals(EmptyListValue);
+
+    /// <summary>The value of a membership test in, or a boolean comprehension over, <c>[]</c>.</summary>
+    private bool? EmptyListValue(CelExprNode expr)
+    {
+        if (expr.Kind == CelExprKind.Call)
+        {
+            CelCallNode call = expr.Call();
+            bool isIn = call.Function == IN || call.Function == OLD_IN;
+            return isIn && call.Args.Count == 2 && IsEmptyList(call.Args[1]) ? false : null;
+        }
+        if (expr.Kind != CelExprKind.Comprehension)
+        {
+            return null;
+        }
+        CelComprehensionNode comp = expr.Comprehension();
+        if (!IsEmptyList(comp.IterRange))
+        {
+            return null;
+        }
+        return IdentifyComprehension(comp) switch
+        {
+            ComprehensionKind.ALL => true,
+            ComprehensionKind.EXISTS or ComprehensionKind.EXISTS_ONE => false,
+            _ => null,
+        };
+    }
+
+    /// <summary>
     /// Walks the AST to collect index recommendations without generating SQL.
     /// This is used by the analysis engine.
     /// </summary>
     internal IReadOnlyList<IndexRecommendation> CollectIndexRecommendations(IIndexAdvisor advisor)
     {
         var recommendations = new Dictionary<string, IndexRecommendation>();
-        AnalyzeExpr(_ast.Expr, advisor, recommendations);
+        AnalyzeExpr(_root, advisor, recommendations);
         return recommendations.Values.ToArray();
     }
 
@@ -1459,6 +1506,12 @@ internal sealed class Converter
 
     private void WriteNegated(CelExprNode expr, bool inAnd)
     {
+        if (IsBoolLiteral(expr))
+        {
+            // A constant condition is negated as the other constant.
+            _dialect.WriteConstantCondition(_str, !expr.Constant().BooleanValue);
+            return;
+        }
         if (IsBooleanField(expr))
         {
             _dialect.WriteBoolComparison(_str, () => Visit(expr), false, false);
@@ -1723,7 +1776,16 @@ internal sealed class Converter
                 }
             }
 
-            // Regular array: elem = ANY(array)
+            // Regular array: elem = ANY(array). A JSON value, which is NULL where the document
+            // lacks the key, goes through WriteJsonValueMembership (conformance SPEC.md, "A JSON
+            // value in a list").
+            if (IsJsonValueAccess(elem))
+            {
+                _dialect.WriteJsonValueMembership(_str,
+                        () => VisitInElement(elem),
+                        () => Visit(collection));
+                return;
+            }
             _dialect.WriteArrayMembership(_str,
                     () => VisitInElement(elem),
                     () => Visit(collection));
@@ -4143,10 +4205,16 @@ internal sealed class Converter
     /// Visits an expression that is used as a boolean predicate: the whole condition, an operand
     /// of <c>AND</c>/<c>OR</c>/<c>NOT</c>, the condition of a conditional, or a comprehension's
     /// predicate. A bare boolean column is handed to <see cref="IDialect.WriteBooleanFieldPredicate"/>,
-    /// which may have to spell it out as a comparison (<c>active = true</c> on OpenSearch).
+    /// which may have to spell it out as a comparison (<c>active = true</c> on OpenSearch), and a
+    /// boolean literal to <see cref="IDialect.WriteConstantCondition"/> (<c>1 = 0</c> on OpenSearch).
     /// </summary>
     private void VisitPredicate(CelExprNode expr)
     {
+        if (IsBoolLiteral(expr))
+        {
+            _dialect.WriteConstantCondition(_str, expr.Constant().BooleanValue);
+            return;
+        }
         if (!IsBooleanField(expr))
         {
             Visit(expr);
@@ -4156,13 +4224,13 @@ internal sealed class Converter
     }
 
     /// <summary>
-    /// Visits an operand of <c>AND</c>, <c>OR</c> or <c>NOT</c>: a bare boolean column by
-    /// <see cref="VisitPredicate"/>, which never needs parentheses, anything else by
+    /// Visits an operand of <c>AND</c>, <c>OR</c> or <c>NOT</c>: a bare boolean column or a boolean
+    /// literal by <see cref="VisitPredicate"/>, which never needs parentheses, anything else by
     /// <see cref="VisitMaybeNested"/>.
     /// </summary>
     private void VisitPredicateOperand(CelExprNode parent, CelExprNode child)
     {
-        if (IsBooleanField(child))
+        if (IsBooleanField(child) || IsBoolLiteral(child))
         {
             VisitPredicate(child);
             return;

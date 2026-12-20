@@ -180,6 +180,18 @@ public abstract class DialectBase : IDialect
         writeRhs();
     }
 
+    /// <summary>Default: <see cref="WriteArrayMembership"/>. MySQL overrides.</summary>
+    public virtual void WriteJsonValueMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
+    {
+        WriteArrayMembership(w, writeElem, writeArray);
+    }
+
+    /// <summary>Default constant condition: <c>TRUE</c> / <c>FALSE</c>. OpenSearch overrides.</summary>
+    public virtual void WriteConstantCondition(StringBuilder w, bool value)
+    {
+        w.Append(value ? "TRUE" : "FALSE");
+    }
+
     /// <summary>Default boolean column predicate: the column bare. OpenSearch overrides.</summary>
     public virtual void WriteBooleanFieldPredicate(StringBuilder w, SqlWriter writeField)
     {

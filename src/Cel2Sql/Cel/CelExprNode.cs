@@ -110,6 +110,112 @@ public sealed class CelExprNode
         }
     }
 
+    /// <summary>
+    /// This expression with each node for which <paramref name="valueOf"/> gives a value
+    /// replaced by that boolean literal, which keeps the node's id, so its checked type
+    /// (<c>bool</c>) is unchanged. A replaced node's operands are not visited. Where no node is
+    /// replaced, this node itself is returned; otherwise a copy, and this one is unchanged.
+    /// </summary>
+    internal CelExprNode ReplaceWithBoolLiterals(Func<CelExprNode, bool?> valueOf)
+    {
+        if (!AnyReplaced(_expr, valueOf))
+        {
+            return this;
+        }
+        return new CelExprNode(Replace(_expr.Clone(), valueOf));
+    }
+
+    private static bool AnyReplaced(ProtoExpr expr, Func<CelExprNode, bool?> valueOf) =>
+        expr != null && (valueOf(new CelExprNode(expr)) != null || Children(expr).Any(c => AnyReplaced(c, valueOf)));
+
+    /// <summary>Replaces in place, in a copy that belongs to the caller.</summary>
+    private static ProtoExpr Replace(ProtoExpr expr, Func<CelExprNode, bool?> valueOf)
+    {
+        if (expr == null)
+        {
+            return expr!;
+        }
+        if (valueOf(new CelExprNode(expr)) is bool value)
+        {
+            return new ProtoExpr { Id = expr.Id, ConstExpr = new ProtoConstant { BoolValue = value } };
+        }
+        switch (expr.ExprKindCase)
+        {
+            case ProtoExpr.ExprKindOneofCase.SelectExpr:
+                expr.SelectExpr.Operand = Replace(expr.SelectExpr.Operand, valueOf);
+                break;
+            case ProtoExpr.ExprKindOneofCase.CallExpr:
+                if (expr.CallExpr.Target != null)
+                {
+                    expr.CallExpr.Target = Replace(expr.CallExpr.Target, valueOf);
+                }
+                for (int i = 0; i < expr.CallExpr.Args.Count; i++)
+                {
+                    expr.CallExpr.Args[i] = Replace(expr.CallExpr.Args[i], valueOf);
+                }
+                break;
+            case ProtoExpr.ExprKindOneofCase.ListExpr:
+                for (int i = 0; i < expr.ListExpr.Elements.Count; i++)
+                {
+                    expr.ListExpr.Elements[i] = Replace(expr.ListExpr.Elements[i], valueOf);
+                }
+                break;
+            case ProtoExpr.ExprKindOneofCase.StructExpr:
+                foreach (ProtoCreateStruct.Types.Entry entry in expr.StructExpr.Entries)
+                {
+                    if (entry.MapKey != null)
+                    {
+                        entry.MapKey = Replace(entry.MapKey, valueOf);
+                    }
+                    entry.Value = Replace(entry.Value, valueOf);
+                }
+                break;
+            case ProtoExpr.ExprKindOneofCase.ComprehensionExpr:
+            {
+                var c = expr.ComprehensionExpr;
+                c.IterRange = Replace(c.IterRange, valueOf);
+                c.AccuInit = Replace(c.AccuInit, valueOf);
+                c.LoopCondition = Replace(c.LoopCondition, valueOf);
+                c.LoopStep = Replace(c.LoopStep, valueOf);
+                c.Result = Replace(c.Result, valueOf);
+                break;
+            }
+        }
+        return expr;
+    }
+
+    /// <summary>The direct operands of <paramref name="expr"/>.</summary>
+    private static IEnumerable<ProtoExpr> Children(ProtoExpr expr)
+    {
+        switch (expr.ExprKindCase)
+        {
+            case ProtoExpr.ExprKindOneofCase.SelectExpr:
+                yield return expr.SelectExpr.Operand;
+                break;
+            case ProtoExpr.ExprKindOneofCase.CallExpr:
+                if (expr.CallExpr.Target != null) yield return expr.CallExpr.Target;
+                foreach (ProtoExpr arg in expr.CallExpr.Args) yield return arg;
+                break;
+            case ProtoExpr.ExprKindOneofCase.ListExpr:
+                foreach (ProtoExpr element in expr.ListExpr.Elements) yield return element;
+                break;
+            case ProtoExpr.ExprKindOneofCase.StructExpr:
+                foreach (ProtoCreateStruct.Types.Entry entry in expr.StructExpr.Entries)
+                {
+                    if (entry.MapKey != null) yield return entry.MapKey;
+                    yield return entry.Value;
+                }
+                break;
+            case ProtoExpr.ExprKindOneofCase.ComprehensionExpr:
+                yield return expr.ComprehensionExpr.IterRange;
+                yield return expr.ComprehensionExpr.AccuInit;
+                yield return expr.ComprehensionExpr.LoopCondition;
+                yield return expr.ComprehensionExpr.LoopStep;
+                yield return expr.ComprehensionExpr.Result;
+                break;
+        }
+    }
+
     /// <summary>Whether the identifier <paramref name="name"/> appears anywhere in <paramref name="expr"/>.</summary>
     private static bool Mentions(ProtoExpr expr, string name) => expr.ExprKindCase switch
     {
