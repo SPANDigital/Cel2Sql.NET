@@ -16,15 +16,14 @@ namespace Cel2Sql.IntegrationTests.Conformance;
 /// <c>Cel2Sql.Tests.Conformance.ConformanceTest</c>: an expected failure and a unit that is
 /// not asserted are skipped tests with the reason, never passes.
 /// </summary>
-public abstract class ConformanceRowsTestBase<TFixture>
-    where TFixture : IDialectFixture, new()
+public abstract class ConformanceRowsTestBase
 {
     private static readonly ConformanceRunner Runner = new(ConformanceSuite.Instance);
 
-    private readonly ConformanceEngine<TFixture> _engine;
+    private readonly IConformanceRowsEngine _engine;
     private readonly ITestOutputHelper _output;
 
-    protected ConformanceRowsTestBase(ConformanceEngine<TFixture> engine, ITestOutputHelper output)
+    protected ConformanceRowsTestBase(IConformanceRowsEngine engine, ITestOutputHelper output)
     {
         _engine = engine;
         _output = output;
@@ -36,6 +35,7 @@ public abstract class ConformanceRowsTestBase<TFixture>
 
     protected void RunUnit(string caseId)
     {
+        Skip.If(_engine.Unavailable != null, _engine.Unavailable);
         SuiteCase c = Runner.Suite.CasesById[caseId];
         UnitResult result = Runner.Evaluate(c, _engine.Name, _engine.QueryIds);
         Verdict verdict = Runner.Judge(result, rowsExecuted: true);
@@ -62,6 +62,7 @@ public abstract class ConformanceRowsTestBase<TFixture>
     /// <summary>Writes the counts for this engine. Runs the units again; see ConformanceTest.Summary.</summary>
     protected void WriteSummary()
     {
+        Skip.If(_engine.Unavailable != null, _engine.Unavailable);
         var tally = new ConformanceTally();
         int withRows = 0;
         foreach (SuiteCase c in Runner.Suite.Cases.Where(c => c.Rows != null))
@@ -89,7 +90,7 @@ public abstract class ConformanceRowsTestBase<TFixture>
 }
 
 public sealed class PostgresConformanceRowsTest
-    : ConformanceRowsTestBase<PostgresFixture>, IClassFixture<ConformanceEngine<PostgresFixture>>
+    : ConformanceRowsTestBase, IClassFixture<ConformanceEngine<PostgresFixture>>
 {
     public PostgresConformanceRowsTest(ConformanceEngine<PostgresFixture> engine, ITestOutputHelper output)
         : base(engine, output) { }
@@ -98,12 +99,12 @@ public sealed class PostgresConformanceRowsTest
     [MemberData(nameof(RowsCases))]
     public void Rows(string caseId) => RunUnit(caseId);
 
-    [Fact]
+    [SkippableFact]
     public void Summary() => WriteSummary();
 }
 
 public sealed class MySqlConformanceRowsTest
-    : ConformanceRowsTestBase<MySqlFixture>, IClassFixture<ConformanceEngine<MySqlFixture>>
+    : ConformanceRowsTestBase, IClassFixture<ConformanceEngine<MySqlFixture>>
 {
     public MySqlConformanceRowsTest(ConformanceEngine<MySqlFixture> engine, ITestOutputHelper output)
         : base(engine, output) { }
@@ -112,12 +113,12 @@ public sealed class MySqlConformanceRowsTest
     [MemberData(nameof(RowsCases))]
     public void Rows(string caseId) => RunUnit(caseId);
 
-    [Fact]
+    [SkippableFact]
     public void Summary() => WriteSummary();
 }
 
 public sealed class SqliteConformanceRowsTest
-    : ConformanceRowsTestBase<SqliteFixture>, IClassFixture<ConformanceEngine<SqliteFixture>>
+    : ConformanceRowsTestBase, IClassFixture<ConformanceEngine<SqliteFixture>>
 {
     public SqliteConformanceRowsTest(ConformanceEngine<SqliteFixture> engine, ITestOutputHelper output)
         : base(engine, output) { }
@@ -126,12 +127,12 @@ public sealed class SqliteConformanceRowsTest
     [MemberData(nameof(RowsCases))]
     public void Rows(string caseId) => RunUnit(caseId);
 
-    [Fact]
+    [SkippableFact]
     public void Summary() => WriteSummary();
 }
 
 public sealed class DuckDbConformanceRowsTest
-    : ConformanceRowsTestBase<DuckDbFixture>, IClassFixture<ConformanceEngine<DuckDbFixture>>
+    : ConformanceRowsTestBase, IClassFixture<ConformanceEngine<DuckDbFixture>>
 {
     public DuckDbConformanceRowsTest(ConformanceEngine<DuckDbFixture> engine, ITestOutputHelper output)
         : base(engine, output) { }
@@ -140,6 +141,24 @@ public sealed class DuckDbConformanceRowsTest
     [MemberData(nameof(RowsCases))]
     public void Rows(string caseId) => RunUnit(caseId);
 
-    [Fact]
+    [SkippableFact]
+    public void Summary() => WriteSummary();
+}
+
+/// <summary>
+/// OpenSearch is opt-in, as its node is large and slow to start: see
+/// <see cref="OpenSearchConformanceEngine"/>. Without a node every test here is skipped.
+/// </summary>
+public sealed class OpenSearchConformanceRowsTest
+    : ConformanceRowsTestBase, IClassFixture<OpenSearchConformanceEngine>
+{
+    public OpenSearchConformanceRowsTest(OpenSearchConformanceEngine engine, ITestOutputHelper output)
+        : base(engine, output) { }
+
+    [SkippableTheory]
+    [MemberData(nameof(RowsCases))]
+    public void Rows(string caseId) => RunUnit(caseId);
+
+    [SkippableFact]
     public void Summary() => WriteSummary();
 }

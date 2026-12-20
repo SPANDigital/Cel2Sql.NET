@@ -97,9 +97,13 @@ public sealed class ConformanceSuite
     public static readonly IReadOnlyList<string> Dialects =
         new[] { "postgresql", "mysql", "sqlite", "duckdb", "bigquery", "spark", "opensearch" };
 
-    /// <summary>The dialects whose SQL the suite also executes.</summary>
+    /// <summary>
+    /// The dialects whose SQL the suite also executes. The first four load
+    /// <c>fixtures/ddl/&lt;engine&gt;.sql</c>; OpenSearch loads <c>fixtures/opensearch</c> and
+    /// runs only where a node is available.
+    /// </summary>
     public static readonly IReadOnlyList<string> Engines =
-        new[] { "postgresql", "mysql", "sqlite", "duckdb" };
+        new[] { "postgresql", "mysql", "sqlite", "duckdb", "opensearch" };
 
     private static readonly Lazy<ConformanceSuite> Loaded = new(() => Load(DefaultDirectory));
 
