@@ -419,4 +419,147 @@ public interface IDialect
     /// a subquery only inside an <c>EXISTS</c> or <c>IN</c> predicate, answers false.
     /// </summary>
     bool SupportsSubqueryExpressions { get; }
+
+    // --- The rules of conformance SPEC.md, "OpenSearch" (defaults in DialectBase) ---
+
+    /// <summary>
+    /// Writes the comparison of an expression with a boolean literal: CEL <c>x == true</c>,
+    /// <c>x == false</c>, or with <paramref name="isNot"/> <c>x != true</c>, <c>x != false</c>.
+    /// The default is <c>x IS [NOT] TRUE</c> or <c>x IS [NOT] FALSE</c>, which treat NULL as
+    /// neither. OpenSearch, whose current SQL engine has no <c>IS TRUE</c> or <c>IS FALSE</c>,
+    /// writes <c>x = true</c>, <c>x = false</c>, <c>NOT x = true</c> and <c>NOT x = false</c>: its
+    /// <c>NOT</c> selects a document whose <c>x</c> is NULL or missing, as <c>IS NOT TRUE</c> does
+    /// (conformance SPEC.md, "OpenSearch", "Booleans").
+    /// </summary>
+    void WriteBoolComparison(StringBuilder w, SqlWriter writeExpr, bool value, bool isNot);
+
+    /// <summary>
+    /// Whether CEL's <c>!</c> is written by pushing the negation down to the leaves of its
+    /// operand instead of as <c>NOT (...)</c>. The default is false.
+    ///
+    /// Where true, <c>!(a &amp;&amp; b)</c> is <c>NOT a OR NOT b</c> (in parentheses as an operand
+    /// of <c>AND</c>), <c>!(a || b)</c> is <c>NOT a AND NOT b</c>, <c>!!a</c> is <c>a</c>, a
+    /// comparison takes the inverse operator (<c>=</c> and <c>!=</c>, <c>&lt;</c> and <c>&gt;=</c>,
+    /// <c>&gt;</c> and <c>&lt;=</c>; <c>IS NULL</c> and <c>IS NOT NULL</c>; with a boolean literal,
+    /// <see cref="WriteBoolComparison"/> with the other <c>isNot</c>), <c>x in [a, b]</c> is
+    /// <c>x != a AND x != b</c>, a boolean column <c>b</c> is <c>WriteBoolComparison(b, false, false)</c>,
+    /// <c>contains()</c>, <c>startsWith()</c>, <c>endsWith()</c> and <c>matches()</c> take their
+    /// negated forms (<see cref="WriteNegatedContains"/>, <see cref="WriteStartsWith"/> and
+    /// <see cref="WriteEndsWith"/> with <c>negated</c>, <see cref="WriteNegatedRegexMatch"/>,
+    /// <see cref="WriteNegatedRegexMatchDynamic"/>), and an <c>exists()</c> that
+    /// <see cref="ExistsAsFieldPredicate"/> writes as a comparison on a list of scalars keeps
+    /// <c>NOT</c> before it. Any other operand of <c>!</c> fails with "Unsupported dialect feature".
+    ///
+    /// OpenSearch answers true: its <c>NOT c</c> is a <c>must_not</c> query, which selects every
+    /// document that <c>c</c> does not match, one whose field is missing or null included, where
+    /// SQL's <c>NOT</c> selects nothing for a NULL operand (conformance SPEC.md, "OpenSearch",
+    /// "Negation").
+    /// </summary>
+    bool PushesNegationDown { get; }
+
+    /// <summary>
+    /// Writes the negation of <see cref="WriteContains"/>, only where
+    /// <see cref="PushesNegationDown"/>. The default is <c>NOT</c> before it.
+    /// </summary>
+    void WriteNegatedContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle);
+
+    /// <summary>
+    /// Writes the negation of <see cref="WriteRegexMatch"/>, only where
+    /// <see cref="PushesNegationDown"/>. The default is <c>NOT</c> before it.
+    /// </summary>
+    void WriteNegatedRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive);
+
+    /// <summary>
+    /// Writes the negation of <see cref="WriteRegexMatchDynamic"/>, only where
+    /// <see cref="PushesNegationDown"/>. The default is <c>NOT</c> before it.
+    /// </summary>
+    void WriteNegatedRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern);
+
+    /// <summary>
+    /// Whether <c>startsWith()</c> and <c>endsWith()</c> are written with <c>LIKE</c>. The
+    /// default is true. Where false the converter calls <see cref="WriteStartsWith"/> and
+    /// <see cref="WriteEndsWith"/> instead; OpenSearch answers false, since its <c>LIKE</c>
+    /// ignores case (conformance SPEC.md, "OpenSearch", "Strings").
+    /// </summary>
+    bool AffixMatchUsesLike { get; }
+
+    /// <summary>
+    /// Writes <c>target.startsWith(prefix)</c>, or its negation with <paramref name="negated"/>,
+    /// where <see cref="AffixMatchUsesLike"/> is false. <paramref name="writePrefix"/> writes any
+    /// string expression; a literal prefix is written by <see cref="WriteStringLiteral"/>, inline
+    /// also in parameterized mode, as a <c>LIKE</c> pattern is. The default throws. OpenSearch
+    /// writes <c>LOCATE(prefix, target) = 1</c> (<c>!= 1</c> negated).
+    /// </summary>
+    void WriteStartsWith(StringBuilder w, SqlWriter writeTarget, SqlWriter writePrefix, bool negated);
+
+    /// <summary>
+    /// Writes <c>target.endsWith(suffix)</c>, or its negation with <paramref name="negated"/>, as
+    /// <see cref="WriteStartsWith"/> does. The default throws. OpenSearch writes
+    /// <c>LOCATE(REVERSE(suffix), REVERSE(target)) = 1</c>.
+    /// </summary>
+    void WriteEndsWith(StringBuilder w, SqlWriter writeTarget, SqlWriter writeSuffix, bool negated);
+
+    /// <summary>
+    /// Whether the offset of <c>indexOf(s, offset)</c> that is not a literal is also written by
+    /// <see cref="WriteSubstringIntArg"/> where it is added back to the position, not only as the
+    /// <c>SUBSTRING</c> start. The default is false. OpenSearch answers true: the branches of a
+    /// <c>CASE</c> must have one type there, and its <c>SUBSTRING</c> position is an
+    /// <c>INTEGER</c> where a CEL int is a <c>LONG</c>.
+    /// </summary>
+    bool CastsIndexOfOffsetSum { get; }
+
+    /// <summary>
+    /// Writes CEL's unary minus of an operand that is not a number literal (a negative number
+    /// literal is always written as it is). The default is <c>-x</c>. OpenSearch, whose SQL
+    /// plugin cannot parse a unary minus of anything but a number, writes <c>0 - x</c>; see
+    /// <see cref="IsCompoundUnaryMinus"/>.
+    /// </summary>
+    void WriteUnaryMinus(StringBuilder w, SqlWriter writeOperand);
+
+    /// <summary>
+    /// Whether the SQL of <see cref="WriteUnaryMinus"/> has an operator at its top level, as
+    /// <c>0 - x</c> has: the converter then parenthesizes it as an operand of
+    /// <c>+ - * / %</c> and of unary minus. The default is false.
+    /// </summary>
+    bool IsCompoundUnaryMinus { get; }
+
+    /// <summary>
+    /// Whether <c>has()</c> can test a key of a JSON value or a map (an operand whose CEL type
+    /// is a map or <c>dyn</c>), and <c>"k" in map</c> the key of a map. The default is true.
+    /// OpenSearch answers false: it does not index a JSON null, so a key whose value is null
+    /// cannot be told from a missing key, where CEL's <c>has()</c> is true of it (conformance
+    /// SPEC.md, "OpenSearch", "has()"). The converter then fails with "Unsupported dialect feature".
+    /// </summary>
+    bool SupportsJsonKeyPresence { get; }
+
+    /// <summary>
+    /// Whether <c>exists()</c> is written without a subquery, as a predicate on the list itself,
+    /// for an engine that has no subquery over a list. The default is false.
+    ///
+    /// Where true, only <c>exists()</c> is translated, in three shapes; <c>all()</c>,
+    /// <c>exists_one()</c>, <c>map()</c>, <c>filter()</c>, a comprehension inside another and
+    /// any other <c>exists()</c> fail with "Unsupported dialect feature" (conformance SPEC.md,
+    /// "OpenSearch", "Comprehensions"):
+    /// <list type="bullet">
+    /// <item>over a list of scalars, one comparison (<c>== &lt; &lt;= &gt; &gt;=</c>) of the element
+    /// with a constant is that comparison on the list, the list on the left:
+    /// <c>string_list = 'good'</c> (a multi-valued field matches when any value does);</item>
+    /// <item>over a list literal, the <c>OR</c> of the predicate with each element in place of
+    /// the variable, in parentheses: <c>(17 = age OR 45 = age)</c>;</item>
+    /// <item>over a list of objects, one comparison of a field of the element with a constant is
+    /// that comparison on <see cref="WriteNestedField"/>.</item>
+    /// </list>
+    /// Whether a list holds scalars or objects is read from its CEL element type (a struct or a
+    /// map is an object), then from its schema (<c>ElementType</c> json, jsonb or nested, or a
+    /// nested schema), and otherwise, for a list in JSON, from the predicate.
+    /// </summary>
+    bool ExistsAsFieldPredicate { get; }
+
+    /// <summary>
+    /// Writes a field of the elements of a list of objects, compared as a whole where
+    /// <see cref="ExistsAsFieldPredicate"/>: <paramref name="writeField"/> writes
+    /// <c>list.field</c> and <paramref name="writeList"/> the list. The default throws.
+    /// OpenSearch writes <c>nested(list.field, list)</c>.
+    /// </summary>
+    void WriteNestedField(StringBuilder w, SqlWriter writeField, SqlWriter writeList);
 }

@@ -1,4 +1,5 @@
 using System.Text;
+using Cel2Sql.Errors;
 
 namespace Cel2Sql.Dialects;
 
@@ -187,6 +188,74 @@ public abstract class DialectBase : IDialect
 
     /// <summary>Default: a subquery may be a value expression. OpenSearch overrides.</summary>
     public virtual bool SupportsSubqueryExpressions => true;
+
+    /// <summary>Default: <c>x IS [NOT] TRUE</c> / <c>x IS [NOT] FALSE</c>. OpenSearch overrides.</summary>
+    public virtual void WriteBoolComparison(StringBuilder w, SqlWriter writeExpr, bool value, bool isNot)
+    {
+        writeExpr();
+        w.Append(isNot ? " IS NOT " : " IS ").Append(value ? "TRUE" : "FALSE");
+    }
+
+    /// <summary>Default: <c>!x</c> is <c>NOT x</c>. OpenSearch overrides.</summary>
+    public virtual bool PushesNegationDown => false;
+
+    /// <summary>Default: <c>NOT</c> before <see cref="WriteContains"/>.</summary>
+    public virtual void WriteNegatedContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle)
+    {
+        w.Append("NOT ");
+        WriteContains(w, writeHaystack, writeNeedle);
+    }
+
+    /// <summary>Default: <c>NOT</c> before <see cref="WriteRegexMatch"/>.</summary>
+    public virtual void WriteNegatedRegexMatch(StringBuilder w, SqlWriter writeTarget, string pattern, bool caseInsensitive)
+    {
+        w.Append("NOT ");
+        WriteRegexMatch(w, writeTarget, pattern, caseInsensitive);
+    }
+
+    /// <summary>Default: <c>NOT</c> before <see cref="WriteRegexMatchDynamic"/>.</summary>
+    public virtual void WriteNegatedRegexMatchDynamic(StringBuilder w, SqlWriter writeTarget, SqlWriter writePattern)
+    {
+        w.Append("NOT ");
+        WriteRegexMatchDynamic(w, writeTarget, writePattern);
+    }
+
+    /// <summary>Default: <c>startsWith()</c>/<c>endsWith()</c> with <c>LIKE</c>. OpenSearch overrides.</summary>
+    public virtual bool AffixMatchUsesLike => true;
+
+    /// <summary>Default: throws; used only where <see cref="AffixMatchUsesLike"/> is false.</summary>
+    public virtual void WriteStartsWith(StringBuilder w, SqlWriter writeTarget, SqlWriter writePrefix, bool negated) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "startsWith() without LIKE is not implemented by the " + Name.Value() + " dialect");
+
+    /// <summary>Default: throws; used only where <see cref="AffixMatchUsesLike"/> is false.</summary>
+    public virtual void WriteEndsWith(StringBuilder w, SqlWriter writeTarget, SqlWriter writeSuffix, bool negated) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "endsWith() without LIKE is not implemented by the " + Name.Value() + " dialect");
+
+    /// <summary>Default: the indexOf offset is added back as it is. OpenSearch overrides.</summary>
+    public virtual bool CastsIndexOfOffsetSum => false;
+
+    /// <summary>Default unary minus: <c>-x</c>. OpenSearch overrides.</summary>
+    public virtual void WriteUnaryMinus(StringBuilder w, SqlWriter writeOperand)
+    {
+        w.Append('-');
+        writeOperand();
+    }
+
+    /// <summary>Default: false (<c>-x</c> is one term). OpenSearch overrides.</summary>
+    public virtual bool IsCompoundUnaryMinus => false;
+
+    /// <summary>Default: true. OpenSearch overrides.</summary>
+    public virtual bool SupportsJsonKeyPresence => true;
+
+    /// <summary>Default: false (<c>exists()</c> is a subquery). OpenSearch overrides.</summary>
+    public virtual bool ExistsAsFieldPredicate => false;
+
+    /// <summary>Default: throws; used only where <see cref="ExistsAsFieldPredicate"/> is true.</summary>
+    public virtual void WriteNestedField(StringBuilder w, SqlWriter writeField, SqlWriter writeList) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a field of a list of objects is not supported by the " + Name.Value() + " dialect");
 
     /// <summary>Default: a JSON access needs no parentheses of its own. DuckDB overrides.</summary>
     public virtual bool JsonAccessNeedsParentheses => false;

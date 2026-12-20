@@ -165,6 +165,9 @@ internal sealed class Converter
     private int _depth = 0;
     private int _comprehensionDepth = 0;
     private int _paramCount;
+    // The ids of the operands of AND being written: a disjunction that a negation pushed down
+    // to the leaves gives there is parenthesized (IDialect.PushesNegationDown).
+    private readonly HashSet<long> _andOperands = new();
 
     // Parenthesising JSON accesses for dialects that need it
     // (IDialect.JsonAccessNeedsParentheses; see WriteJsonAccess).
@@ -448,6 +451,12 @@ internal sealed class Converter
     private static bool IsMapType(CelTypeRef? type)
     {
         return type != null && type.Kind == CelTypeKind.Map;
+    }
+
+    /// <summary>Whether a type is a map or <c>dyn</c>: the operand of a <c>has()</c> of a JSON or map key.</summary>
+    private static bool IsMapOrDyn(CelTypeRef? type)
+    {
+        return type != null && (type.Kind == CelTypeKind.Map || type.Kind == CelTypeKind.Dyn);
     }
 
     /// <summary>Checks if a type represents a timestamp.</summary>
@@ -816,6 +825,12 @@ internal sealed class Converter
         CelExprNode operand = sel.Operand;
         string field = sel.Field;
 
+        if (!_dialect.SupportsJsonKeyPresence && IsMapOrDyn(GetType(operand)))
+        {
+            throw UnsupportedFeature("has() on a field of a JSON or map value is not supported by the "
+                + _dialect.Name.Value() + " dialect");
+        }
+
         // A path under the element of a comprehension whose elements are JSON values is tested
         // as on a JSON column, with the element in place of the column.
         string? rootName = GetRootIdentName(operand);
@@ -989,6 +1004,12 @@ internal sealed class Converter
 
         if (fun == LOGICAL_AND || fun == LOGICAL_OR)
         {
+            if (fun == LOGICAL_AND)
+            {
+                // A disjunction that a negation pushed down gives here is parenthesized.
+                _andOperands.Add(lhs.Id);
+                _andOperands.Add(rhs.Id);
+            }
             VisitPredicateOperand(expr, lhs);
             _str.Append(' ').Append(sqlOp).Append(' ');
             VisitPredicateOperand(expr, rhs);
@@ -1059,30 +1080,12 @@ internal sealed class Converter
         // Handle boolean comparisons: IS TRUE / IS NOT TRUE / IS FALSE / IS NOT FALSE
         if (IsBoolLiteral(rhs))
         {
-            bool val = rhs.Constant().BooleanValue;
-            VisitMaybeNested(expr, lhs);
-            if (isEquals)
-            {
-                _str.Append(val ? " IS TRUE" : " IS FALSE");
-            }
-            else
-            {
-                _str.Append(val ? " IS NOT TRUE" : " IS NOT FALSE");
-            }
+            _dialect.WriteBoolComparison(_str, () => VisitMaybeNested(expr, lhs), rhs.Constant().BooleanValue, !isEquals);
             return;
         }
         if (IsBoolLiteral(lhs))
         {
-            bool val = lhs.Constant().BooleanValue;
-            VisitMaybeNested(expr, rhs);
-            if (isEquals)
-            {
-                _str.Append(val ? " IS TRUE" : " IS FALSE");
-            }
-            else
-            {
-                _str.Append(val ? " IS NOT TRUE" : " IS NOT FALSE");
-            }
+            _dialect.WriteBoolComparison(_str, () => VisitMaybeNested(expr, rhs), lhs.Constant().BooleanValue, !isEquals);
             return;
         }
 
@@ -1375,26 +1378,189 @@ internal sealed class Converter
     {
         CelCallNode call = expr.Call();
         CelExprNode arg = call.Args[0];
+        if (_dialect.PushesNegationDown)
+        {
+            VisitNegated(arg, _andOperands.Contains(expr.Id));
+            return;
+        }
         _str.Append("NOT ");
         VisitPredicateOperand(expr, arg);
     }
 
-    /// <summary>Converts CEL negation <c>-x</c> to SQL <c>-x</c>.</summary>
+    /// <summary>
+    /// Converts CEL negation <c>-x</c> to SQL by <see cref="IDialect.WriteUnaryMinus"/>: <c>-x</c>,
+    /// or <c>0 - x</c> on OpenSearch. A negative number literal is a constant, never a negation.
+    /// </summary>
     private void VisitCallNegate(CelExprNode expr)
     {
         CelCallNode call = expr.Call();
         CelExprNode arg = call.Args[0];
-        _str.Append('-');
-        if (IsJsonValueAccess(arg) && !IsJsonNumber(arg))
+        _dialect.WriteUnaryMinus(_str, () =>
         {
-            // A JSON value whose CEL type is dyn: CEL negates only a number, so it is one.
-            _str.Append('(');
-            WriteAsJsonNumber(arg);
-            _str.Append(')');
+            if (IsJsonValueAccess(arg) && !IsJsonNumber(arg))
+            {
+                // A JSON value whose CEL type is dyn: CEL negates only a number, so it is one.
+                _str.Append('(');
+                WriteAsJsonNumber(arg);
+                _str.Append(')');
+                return;
+            }
+            VisitMaybeNested(expr, arg);
+        });
+    }
+
+    // ========================================================================
+    // Negation pushed down to the leaves (IDialect.PushesNegationDown)
+    // ========================================================================
+
+    /// <summary>The operator of the negation of each comparison.</summary>
+    private static readonly IReadOnlyDictionary<string, string> INVERSE_COMPARISONS = new Dictionary<string, string>
+    {
+        [EQUALS] = NOT_EQUALS, [NOT_EQUALS] = EQUALS,
+        [LESS] = GREATER_EQUALS, [GREATER_EQUALS] = LESS,
+        [GREATER] = LESS_EQUALS, [LESS_EQUALS] = GREATER,
+    };
+
+    /// <summary>The operator of each comparison with its operands swapped.</summary>
+    private static readonly IReadOnlyDictionary<string, string> MIRRORED_COMPARISONS = new Dictionary<string, string>
+    {
+        [EQUALS] = EQUALS, [LESS] = GREATER, [GREATER] = LESS,
+        [LESS_EQUALS] = GREATER_EQUALS, [GREATER_EQUALS] = LESS_EQUALS,
+    };
+
+    private static ConversionException UnsupportedFeature(string details) =>
+        ConversionException.Of(ErrorMessages.UnsupportedDialectFeature, details);
+
+    /// <summary>
+    /// Writes the negation of the predicate <paramref name="expr"/> where the dialect
+    /// <see cref="IDialect.PushesNegationDown"/>: De Morgan's laws for <c>AND</c> and <c>OR</c>,
+    /// the inverse operator for a comparison, and the negated form of the other leaves it knows
+    /// (conformance SPEC.md, "OpenSearch", "Negation"). <paramref name="inAnd"/> is true when
+    /// the result is an operand of <c>AND</c>, where a disjunction is put in parentheses.
+    /// Anything else fails with "Unsupported dialect feature".
+    /// </summary>
+    private void VisitNegated(CelExprNode expr, bool inAnd)
+    {
+        _depth++;
+        try
+        {
+            if (_depth > _maxDepth)
+            {
+                throw ConversionException.Of(ErrorMessages.ConversionFailed,
+                    "maximum recursion depth " + _maxDepth + " exceeded");
+            }
+            WriteNegated(expr, inAnd);
+        }
+        finally
+        {
+            _depth--;
+        }
+    }
+
+    private void WriteNegated(CelExprNode expr, bool inAnd)
+    {
+        if (IsBooleanField(expr))
+        {
+            _dialect.WriteBoolComparison(_str, () => Visit(expr), false, false);
             return;
         }
-        VisitMaybeNested(expr, arg);
+        if (expr.Kind == CelExprKind.Comprehension)
+        {
+            VisitComprehension(expr, negated: true);
+            return;
+        }
+        if (expr.Kind == CelExprKind.Call)
+        {
+            CelCallNode call = expr.Call();
+            switch (call.Function)
+            {
+                case NOT_STRICTLY_FALSE:
+                    WriteNegated(call.Args[0], inAnd);
+                    return;
+                case LOGICAL_NOT:
+                {
+                    // NOT NOT a is a.
+                    CelExprNode operand = call.Args[0];
+                    bool parens = inAnd && operand.Kind == CelExprKind.Call && operand.Call().Function == LOGICAL_OR;
+                    if (parens) _str.Append('(');
+                    VisitPredicate(operand);
+                    if (parens) _str.Append(')');
+                    return;
+                }
+                case LOGICAL_AND:
+                    // NOT (a AND b) is NOT a OR NOT b.
+                    if (inAnd) _str.Append('(');
+                    VisitNegated(call.Args[0], false);
+                    _str.Append(" OR ");
+                    VisitNegated(call.Args[1], false);
+                    if (inAnd) _str.Append(')');
+                    return;
+                case LOGICAL_OR:
+                    // NOT (a OR b) is NOT a AND NOT b.
+                    VisitNegated(call.Args[0], true);
+                    _str.Append(" AND ");
+                    VisitNegated(call.Args[1], true);
+                    return;
+                case EQUALS:
+                case NOT_EQUALS:
+                case LESS:
+                case LESS_EQUALS:
+                case GREATER:
+                case GREATER_EQUALS:
+                    // The comparison with the inverse operator; the same node id otherwise, so
+                    // its operands keep their types.
+                    Visit(expr.WithFunction(INVERSE_COMPARISONS[call.Function]));
+                    return;
+                case IN:
+                case OLD_IN:
+                    WriteNegatedIn(expr);
+                    return;
+                case CONTAINS:
+                    CallContains(expr, negated: true);
+                    return;
+                case STARTS_WITH:
+                    CallStartsWith(expr, negated: true);
+                    return;
+                case ENDS_WITH:
+                    CallEndsWith(expr, negated: true);
+                    return;
+                case MATCHES:
+                    CallMatches(expr, negated: true);
+                    return;
+            }
+        }
+        throw UnsupportedFeature("the " + _dialect.Name.Value() + " dialect pushes NOT down to the leaves of its "
+            + "operand and has no negated form of this one");
     }
+
+    /// <summary>
+    /// Writes <c>!(x in [a, b])</c> as <c>x != a AND x != b</c>: a negated membership test against
+    /// a non-empty list literal of numbers or strings only.
+    /// </summary>
+    private void WriteNegatedIn(CelExprNode inExpr)
+    {
+        CelExprNode elem = inExpr.Call().Args[0];
+        CelExprNode collection = inExpr.Call().Args[1];
+        if (collection.Kind != CelExprKind.List || collection.List().Elements.Count == 0
+            || !collection.List().Elements.All(IsNumberOrStringLiteral))
+        {
+            throw UnsupportedFeature("a negated membership test needs a non-empty list literal of numbers "
+                + "or strings on the " + _dialect.Name.Value() + " dialect");
+        }
+        IReadOnlyList<CelExprNode> elements = collection.List().Elements;
+        for (int i = 0; i < elements.Count; i++)
+        {
+            if (i > 0) _str.Append(" AND ");
+            VisitInElement(elem);
+            _str.Append(" != ");
+            Visit(elements[i]);
+        }
+    }
+
+    /// <summary>Whether <paramref name="expr"/> is a string, int, uint or double literal.</summary>
+    private static bool IsNumberOrStringLiteral(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Constant && expr.Constant().Kind is CelConstantKind.StringValue
+            or CelConstantKind.Int64Value or CelConstantKind.Uint64Value or CelConstantKind.DoubleValue;
 
     // ========================================================================
     // Index Operator (array[i] and map["key"])
@@ -1567,6 +1733,10 @@ internal sealed class Converter
         // Map: check key existence via ? operator or similar
         if (IsMapType(collectionType))
         {
+            if (!_dialect.SupportsJsonKeyPresence)
+            {
+                throw UnsupportedFeature("a key of a map is not supported by the " + _dialect.Name.Value() + " dialect");
+            }
             // For maps, "key in map" becomes: map ? 'key'
             if (ShouldUseJSONPath(collection) || IsJSONObjectFieldAccess(collection))
             {
@@ -1693,25 +1863,67 @@ internal sealed class Converter
     // ========================================================================
 
     /// <summary>Converts str.contains(substr) to POSITION(substr IN str) &gt; 0.</summary>
-    private void CallContains(CelExprNode expr)
+    /// <remarks><paramref name="negated"/> (only where the dialect pushes negation down) writes its negation.</remarks>
+    private void CallContains(CelExprNode expr, bool negated = false)
     {
         CelCallNode call = expr.Call();
         CelExprNode target = call.Target
                 ?? throw ConversionException.Of(ErrorMessages.InvalidArguments, "contains() requires a target");
         CelExprNode needle = call.Args[0];
 
+        if (negated)
+        {
+            _dialect.WriteNegatedContains(_str, () => Visit(target), () => Visit(needle));
+            return;
+        }
         _dialect.WriteContains(_str,
                 () => Visit(target),
                 () => Visit(needle));
     }
 
+    /// <summary>
+    /// Writes <c>startsWith()</c> (<paramref name="prefix"/>) or <c>endsWith()</c> with the
+    /// dialect's own form where it does not use <c>LIKE</c> (<see cref="IDialect.AffixMatchUsesLike"/>).
+    /// The affix is taken as it is: a literal is written by <see cref="IDialect.WriteStringLiteral"/>,
+    /// inline also in parameterized mode, as a <c>LIKE</c> pattern is.
+    /// </summary>
+    private void WriteAffixMatch(CelExprNode target, CelExprNode affix, bool prefix, bool negated)
+    {
+        SqlWriter writeAffix = IsStringLiteral(affix)
+            ? () => _dialect.WriteStringLiteral(_str, affix.Constant().StringValue)
+            : () => Visit(affix);
+        if (prefix)
+        {
+            _dialect.WriteStartsWith(_str, () => Visit(target), writeAffix, negated);
+        }
+        else
+        {
+            _dialect.WriteEndsWith(_str, () => Visit(target), writeAffix, negated);
+        }
+    }
+
+    /// <summary>Fails for a negated <c>LIKE</c> affix match: no dialect that pushes negation down uses one.</summary>
+    private void RefuseNegatedLikeAffix(string name) =>
+        throw UnsupportedFeature("a negated " + name + "() is not supported by the " + _dialect.Name.Value()
+            + " dialect, which pushes NOT down but writes it with LIKE");
+
     /// <summary>Converts str.startsWith(prefix) to str LIKE 'prefix%' ESCAPE.</summary>
-    private void CallStartsWith(CelExprNode expr)
+    private void CallStartsWith(CelExprNode expr, bool negated = false)
     {
         CelCallNode call = expr.Call();
         CelExprNode target = call.Target
                 ?? throw ConversionException.Of(ErrorMessages.InvalidArguments, "startsWith() requires a target");
         CelExprNode prefix = call.Args[0];
+
+        if (!_dialect.AffixMatchUsesLike)
+        {
+            WriteAffixMatch(target, prefix, true, negated);
+            return;
+        }
+        if (negated)
+        {
+            RefuseNegatedLikeAffix("startsWith");
+        }
 
         if (IsStringLiteral(prefix))
         {
@@ -1734,12 +1946,22 @@ internal sealed class Converter
     }
 
     /// <summary>Converts str.endsWith(suffix) to str LIKE '%suffix' ESCAPE.</summary>
-    private void CallEndsWith(CelExprNode expr)
+    private void CallEndsWith(CelExprNode expr, bool negated = false)
     {
         CelCallNode call = expr.Call();
         CelExprNode target = call.Target
                 ?? throw ConversionException.Of(ErrorMessages.InvalidArguments, "endsWith() requires a target");
         CelExprNode suffix = call.Args[0];
+
+        if (!_dialect.AffixMatchUsesLike)
+        {
+            WriteAffixMatch(target, suffix, false, negated);
+            return;
+        }
+        if (negated)
+        {
+            RefuseNegatedLikeAffix("endsWith");
+        }
 
         if (IsStringLiteral(suffix))
         {
@@ -1782,8 +2004,11 @@ internal sealed class Converter
         }
     }
 
-    /// <summary>Converts str.matches(regex) to dialect-specific regex match.</summary>
-    private void CallMatches(CelExprNode expr)
+    /// <summary>
+    /// Converts str.matches(regex) to dialect-specific regex match. <paramref name="negated"/>
+    /// (only where the dialect pushes negation down) writes its negation.
+    /// </summary>
+    private void CallMatches(CelExprNode expr, bool negated = false)
     {
         CelCallNode call = expr.Call();
         CelExprNode target = call.Target
@@ -1801,7 +2026,18 @@ internal sealed class Converter
         {
             string re2Pattern = pattern.Constant().StringValue;
             RegexResult result = _dialect.ConvertRegex(re2Pattern);
-            _dialect.WriteRegexMatch(_str, () => Visit(target), result.Pattern, result.CaseInsensitive);
+            if (negated)
+            {
+                _dialect.WriteNegatedRegexMatch(_str, () => Visit(target), result.Pattern, result.CaseInsensitive);
+            }
+            else
+            {
+                _dialect.WriteRegexMatch(_str, () => Visit(target), result.Pattern, result.CaseInsensitive);
+            }
+        }
+        else if (negated)
+        {
+            _dialect.WriteNegatedRegexMatchDynamic(_str, () => Visit(target), () => Visit(pattern));
         }
         else
         {
@@ -1985,7 +2221,16 @@ internal sealed class Converter
             _str.Append(" > 0 THEN ");
             _dialect.WriteStringPosition(_str, () => Visit(needle), WriteRest);
             _str.Append(" + ");
-            Visit(offset);
+            bool literalOffset = offset.Kind == CelExprKind.Constant
+                    && offset.Constant().Kind == CelConstantKind.Int64Value;
+            if (!literalOffset && _dialect.CastsIndexOfOffsetSum)
+            {
+                _dialect.WriteSubstringIntArg(_str, () => Visit(offset), grouped: false);
+            }
+            else
+            {
+                Visit(offset);
+            }
             _str.Append(" - 1 ELSE -1 END");
         }
     }
@@ -2749,13 +2994,32 @@ internal sealed class Converter
     /// Visits a comprehension expression. Identifies the comprehension pattern and
     /// dispatches to the appropriate handler.
     /// </summary>
-    private void VisitComprehension(CelExprNode expr)
+    /// <remarks>
+    /// <paramref name="negated"/> (only where the dialect pushes negation down) writes the
+    /// negation of an <c>exists()</c> that the dialect writes as a field predicate.
+    /// </remarks>
+    private void VisitComprehension(CelExprNode expr, bool negated = false)
     {
         EnterComprehension();
         try
         {
             CelComprehensionNode comp = expr.Comprehension();
             ComprehensionKind kind = IdentifyComprehension(comp);
+
+            if (_dialect.ExistsAsFieldPredicate)
+            {
+                if (kind != ComprehensionKind.EXISTS)
+                {
+                    throw UnsupportedComprehension(kind.ToString().ToLowerInvariant()
+                        + "() has no form without a subquery");
+                }
+                WriteExistsAsFieldPredicate(comp, negated);
+                return;
+            }
+            if (negated)
+            {
+                throw UnsupportedComprehension("a negated comprehension");
+            }
 
             WithElementMode(comp, () =>
             {
@@ -2786,6 +3050,249 @@ internal sealed class Converter
             _comprehensionDepth--;
         }
     }
+
+    // ========================================================================
+    // exists() without a subquery (IDialect.ExistsAsFieldPredicate)
+    // ========================================================================
+
+    private ConversionException UnsupportedComprehension(string what) =>
+        UnsupportedFeature(what + " is not supported by the " + _dialect.Name.Value() + " dialect");
+
+    /// <summary>What the elements of a list are, for <see cref="WriteExistsAsFieldPredicate"/>.</summary>
+    private enum ElementKind { Scalar, Object, Unknown }
+
+    /// <summary>
+    /// One comparison of the element of a comprehension, or of a field path of it
+    /// (<paramref name="Keys"/>), with a constant; <paramref name="Function"/> is the operator
+    /// with the element on the left.
+    /// </summary>
+    private sealed record ElementComparison(string Function, IReadOnlyList<string> Keys, CelExprNode Constant);
+
+    /// <summary>
+    /// Writes <c>exists()</c> as a predicate on the list itself (conformance SPEC.md,
+    /// "OpenSearch", "Comprehensions"):
+    /// <list type="bullet">
+    /// <item>over a list literal, the <c>OR</c> of the predicate with each element in place of
+    /// the variable, in parentheses;</item>
+    /// <item>over a list of scalars (a field), one comparison of the element with a constant:
+    /// that comparison on the field, the field on the left; <c>NOT</c> before it when
+    /// <paramref name="negated"/>;</item>
+    /// <item>over a list of objects (a field), one comparison of a field of the element with a
+    /// constant: that comparison on <see cref="IDialect.WriteNestedField"/>.</item>
+    /// </list>
+    /// A list held in JSON compared with a number is a JSON number
+    /// (<see cref="IDialect.WriteJsonNumber"/>). Anything else fails with "Unsupported dialect feature".
+    /// </summary>
+    private void WriteExistsAsFieldPredicate(CelComprehensionNode comp, bool negated)
+    {
+        CelExprNode range = comp.IterRange;
+        string iterVar = comp.IterVar;
+        CelExprNode predicate = ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
+        if (ContainsComprehension(predicate))
+        {
+            throw UnsupportedComprehension("a comprehension inside another");
+        }
+        if (range.Kind == CelExprKind.List)
+        {
+            if (negated)
+            {
+                throw UnsupportedComprehension("a negated exists() over a list literal");
+            }
+            IReadOnlyList<CelExprNode> elements = range.List().Elements;
+            if (elements.Count == 0)
+            {
+                throw UnsupportedComprehension("exists() over an empty list");
+            }
+            _str.Append('(');
+            for (int i = 0; i < elements.Count; i++)
+            {
+                if (i > 0) _str.Append(" OR ");
+                VisitPredicate(predicate.SubstituteIdent(iterVar, elements[i]));
+            }
+            _str.Append(')');
+            return;
+        }
+        ElementComparison? comparison = GetElementComparison(iterVar, predicate);
+        if (comparison == null || !IsFieldPath(range))
+        {
+            throw UnsupportedComprehension("exists() other than one comparison of the element, or of a field of "
+                + "it, with a constant over a field");
+        }
+        ElementKind kind = GetElementKind(range);
+        SqlWriter writeField;
+        if (comparison.Keys.Count == 0)
+        {
+            if (kind == ElementKind.Object)
+            {
+                throw UnsupportedComprehension("exists() comparing an object element as a whole");
+            }
+            writeField = () => Visit(range);
+            if (negated)
+            {
+                _str.Append("NOT ");
+            }
+        }
+        else
+        {
+            if (kind == ElementKind.Scalar)
+            {
+                throw UnsupportedComprehension("exists() reading a field of a scalar element");
+            }
+            if (negated)
+            {
+                // The must_not of NOT selects a document with an element that lacks the field.
+                throw UnsupportedComprehension("a negated exists() over a list of objects");
+            }
+            foreach (string key in comparison.Keys)
+            {
+                _dialect.ValidateFieldName(key);
+            }
+            SqlWriter writePath = () =>
+            {
+                Visit(range);
+                foreach (string key in comparison.Keys)
+                {
+                    _str.Append('.').Append(key);
+                }
+            };
+            writeField = () => _dialect.WriteNestedField(_str, writePath, () => Visit(range));
+        }
+        CelExprNode constant = comparison.Constant;
+        bool number = constant.Constant().Kind != CelConstantKind.StringValue;
+        if (number && IsJSONArrayRange(range))
+        {
+            _dialect.WriteJsonNumber(_str, writeField);
+        }
+        else
+        {
+            writeField();
+        }
+        _str.Append(' ').Append(REVERSE_BINARY_OP_MAP[comparison.Function]).Append(' ');
+        Visit(constant);
+    }
+
+    /// <summary>
+    /// For a predicate that is one comparison (<c>== &lt; &lt;= &gt; &gt;=</c>) of the element
+    /// <paramref name="iterVar"/>, or of a field path of it, with a string or number literal:
+    /// the operator with the element on the left (<c>5 &lt; x</c> is <c>x &gt; 5</c>), the keys
+    /// and the literal. Null for anything else.
+    /// </summary>
+    private static ElementComparison? GetElementComparison(string iterVar, CelExprNode predicate)
+    {
+        if (predicate.Kind != CelExprKind.Call || predicate.Call().Args.Count != 2)
+        {
+            return null;
+        }
+        string fun = predicate.Call().Function;
+        if (!MIRRORED_COMPARISONS.TryGetValue(fun, out string? mirrored))
+        {
+            return null;
+        }
+        CelExprNode lhs = predicate.Call().Args[0];
+        CelExprNode rhs = predicate.Call().Args[1];
+        List<string>? keys = ElementKeys(lhs, iterVar);
+        if (keys != null && IsNumberOrStringLiteral(rhs))
+        {
+            return new ElementComparison(fun, keys, rhs);
+        }
+        keys = ElementKeys(rhs, iterVar);
+        if (keys != null && IsNumberOrStringLiteral(lhs))
+        {
+            return new ElementComparison(mirrored, keys, lhs);
+        }
+        return null;
+    }
+
+    /// <summary>No keys for the variable itself, its field names for <c>iterVar.a.b</c>, else null.</summary>
+    private static List<string>? ElementKeys(CelExprNode expr, string iterVar)
+    {
+        var keys = new List<string>();
+        CelExprNode cur = expr;
+        while (cur.Kind == CelExprKind.Select && !cur.Select().TestOnly)
+        {
+            keys.Insert(0, cur.Select().Field);
+            cur = cur.Select().Operand;
+        }
+        return cur.Kind == CelExprKind.Ident && cur.Ident().Name == iterVar ? keys : null;
+    }
+
+    /// <summary>Whether <paramref name="expr"/> is an identifier, or a chain of field selections on one: a field.</summary>
+    private bool IsFieldPath(CelExprNode expr)
+    {
+        CelExprNode cur = expr;
+        while (cur.Kind == CelExprKind.Select && !cur.Select().TestOnly)
+        {
+            cur = cur.Select().Operand;
+        }
+        return cur.Kind == CelExprKind.Ident && !_comprehensionVars.Contains(cur.Ident().Name);
+    }
+
+    /// <summary>
+    /// What the elements of the list <paramref name="range"/> are: from its CEL element type (a
+    /// struct or a map is an object, a primitive a scalar), then for a column from its schema
+    /// (<c>ElementType</c> json, jsonb or nested, or a nested schema, is an object; another
+    /// <c>ElementType</c> a scalar), and <see cref="ElementKind.Unknown"/> where nothing says, as
+    /// for a list in JSON, typed <c>dyn</c>. A map is no list: its <c>exists()</c> ranges over keys.
+    /// </summary>
+    private ElementKind GetElementKind(CelExprNode range)
+    {
+        CelTypeRef? type = GetType(range);
+        if (type != null && type.Kind == CelTypeKind.Map)
+        {
+            throw UnsupportedComprehension("exists() over the keys of a map");
+        }
+        if (type is { HasElemType: true })
+        {
+            switch (type.ElemType!.Kind)
+            {
+                case CelTypeKind.Struct:
+                case CelTypeKind.Map:
+                    return ElementKind.Object;
+                case CelTypeKind.Bool:
+                case CelTypeKind.Int:
+                case CelTypeKind.Uint:
+                case CelTypeKind.Double:
+                case CelTypeKind.String:
+                case CelTypeKind.Bytes:
+                case CelTypeKind.Timestamp:
+                case CelTypeKind.Duration:
+                    return ElementKind.Scalar;
+            }
+        }
+        if (!ShouldUseJSONPath(range))
+        {
+            TableAndField? tf = GetTableAndFieldFromSelectChain(range);
+            bool column = range.Kind == CelExprKind.Ident
+                || (range.Kind == CelExprKind.Select && range.Select().Operand.Kind == CelExprKind.Ident);
+            FieldSchema? fieldSchema = column && tf != null ? FindFieldSchema(tf.Table, tf.Field) : null;
+            if (fieldSchema != null && fieldSchema.Repeated)
+            {
+                string elementType = (fieldSchema.ElementType ?? "").Trim().ToLowerInvariant();
+                if (fieldSchema.Schema.Count > 0 || elementType is "json" or "jsonb" or "nested")
+                {
+                    return ElementKind.Object;
+                }
+                if (elementType.Length > 0)
+                {
+                    return ElementKind.Scalar;
+                }
+            }
+        }
+        return ElementKind.Unknown;
+    }
+
+    /// <summary>Whether <paramref name="expr"/> holds a comprehension anywhere in it.</summary>
+    private static bool ContainsComprehension(CelExprNode expr) => expr.Kind switch
+    {
+        CelExprKind.Comprehension => true,
+        CelExprKind.Select => ContainsComprehension(expr.Select().Operand),
+        CelExprKind.Call => (expr.Call().Target is { } t && ContainsComprehension(t))
+            || expr.Call().Args.Any(ContainsComprehension),
+        CelExprKind.List => expr.List().Elements.Any(ContainsComprehension),
+        CelExprKind.Map => expr.Map().Entries.Any(e => ContainsComprehension(e.Key) || ContainsComprehension(e.Value)),
+        CelExprKind.Struct => expr.Struct().Entries.Any(e => ContainsComprehension(e.Value)),
+        _ => false,
+    };
 
     /// <summary>
     /// Counts one more level of comprehension nesting, and fails with
@@ -3691,7 +4198,8 @@ internal sealed class Converter
     {
         bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
             || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child))
-            || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child));
+            || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child))
+            || IsCompoundUnaryMinusIn(parent, child);
         if (!needsParens)
         {
             VisitOperand(parent, child);
@@ -3732,6 +4240,16 @@ internal sealed class Converter
     /// parenthesised on every dialect (conformance SPEC.md, "JSON numbers"): they bind more
     /// tightly than the <c>+ 0</c> of the form on MySQL, SQLite and Spark.
     /// </summary>
+    /// <summary>
+    /// Whether <paramref name="child"/> is a unary minus whose SQL is more than one term
+    /// (<see cref="IDialect.IsCompoundUnaryMinus"/>, OpenSearch's <c>0 - x</c>) and
+    /// <paramref name="parent"/> an arithmetic operator or unary minus, where it must be
+    /// parenthesized: <c>a - (0 - x)</c>, <c>(0 - x) * 2</c>.
+    /// </summary>
+    private bool IsCompoundUnaryMinusIn(CelExprNode parent, CelExprNode child) =>
+        _dialect.IsCompoundUnaryMinus && child.Kind == CelExprKind.Call && child.Call().Function == NEGATE
+            && IsArithmeticOperator(parent);
+
     private static bool IsMultiplicativeOrNegate(CelExprNode expr)
     {
         if (expr.Kind != CelExprKind.Call) return false;
