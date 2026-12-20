@@ -86,9 +86,12 @@ public sealed class OpenSearchConformanceEngine : IConformanceRowsEngine, IAsync
     {
         Request(HttpMethod.Get, "/_cluster/health?wait_for_status=yellow&timeout=50s", null, null, HttpStatusCode.OK);
         // The plugin runs each condition it cannot turn into a query as a new script; the
-        // default limit, 75 every five minutes, is less than the cases need.
+        // default limit, 75 every five minutes, is less than the cases need. And each query
+        // opens a point-in-time context that stays open for a minute; the default limit, 300,
+        // is less than the queries of one run (the rows checks run twice, once in Summary).
         Request(HttpMethod.Put, "/_cluster/settings",
-            "{\"persistent\":{\"script.context.filter.max_compilations_rate\":\"10000/1m\"}}",
+            "{\"persistent\":{\"script.context.filter.max_compilations_rate\":\"10000/1m\","
+            + "\"search.max_open_pit_context\":10000}}",
             "application/json", HttpStatusCode.OK);
         string dir = Path.Combine(ConformanceSuite.Instance.Directory, "fixtures", "opensearch");
         foreach (string mapping in Directory.GetFiles(dir, "*.json").OrderBy(f => f, StringComparer.Ordinal))

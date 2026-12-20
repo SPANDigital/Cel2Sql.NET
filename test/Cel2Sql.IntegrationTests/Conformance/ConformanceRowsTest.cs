@@ -77,6 +77,10 @@ public abstract class ConformanceRowsTestBase
             {
                 withRows++;
             }
+            if (verdict.Outcome == UnitOutcome.Failed)
+            {
+                _output.WriteLine(verdict.Message);
+            }
             tally.Add(result, verdict);
         }
         string summary = tally.Render(
@@ -146,11 +150,21 @@ public sealed class DuckDbConformanceRowsTest
 }
 
 /// <summary>
+/// The test classes that use the one OpenSearch node: they share the engine, which loads the
+/// suite's indices once, and do not run in parallel with each other.
+/// </summary>
+[CollectionDefinition(Name)]
+public sealed class OpenSearchCollection : ICollectionFixture<OpenSearchConformanceEngine>
+{
+    public const string Name = "OpenSearch";
+}
+
+/// <summary>
 /// OpenSearch is opt-in, as its node is large and slow to start: see
 /// <see cref="OpenSearchConformanceEngine"/>. Without a node every test here is skipped.
 /// </summary>
-public sealed class OpenSearchConformanceRowsTest
-    : ConformanceRowsTestBase, IClassFixture<OpenSearchConformanceEngine>
+[Collection(OpenSearchCollection.Name)]
+public sealed class OpenSearchConformanceRowsTest : ConformanceRowsTestBase
 {
     public OpenSearchConformanceRowsTest(OpenSearchConformanceEngine engine, ITestOutputHelper output)
         : base(engine, output) { }
