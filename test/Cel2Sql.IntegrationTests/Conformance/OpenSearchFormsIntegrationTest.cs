@@ -10,7 +10,8 @@ namespace Cel2Sql.IntegrationTests.Conformance;
 /// <summary>
 /// The OpenSearch forms that the conformance suite's cases do not reach (negations pushed down
 /// to other leaves, unary minus inside arithmetic, cast <c>SUBSTRING</c> bounds,
-/// <c>exists()</c> with the element on the right), run on the suite's <c>people</c> index on
+/// <c>exists()</c> with the element on the right, constant conditions other than the suite's),
+/// run on the suite's <c>people</c> index on
 /// OpenSearch and compared with the rows the same CEL selects on DuckDB, loaded from the suite's
 /// fixtures. Each expression avoids columns that hold NULL, where SQL's logic and CEL's differ,
 /// and must run on the SQL plugin's current engine.
@@ -49,6 +50,13 @@ public sealed class OpenSearchFormsIntegrationTest : IClassFixture<ConformanceEn
     [InlineData("age >= 30 && name.charAt(age - 30) == \"e\"")]
     [InlineData("age >= 30 && name.substring(age - 30, age - 29) == \"e\"")]
     [InlineData("age >= 30 && name.indexOf(\"e\", age - 30) > 2")]
+    [InlineData("true")]
+    [InlineData("!false")]
+    [InlineData("age > 40 || false")]
+    [InlineData("!(age > 40 && true)")]
+    [InlineData("[].all(x, x == name) && age > 40")]
+    [InlineData("[].exists_one(x, x == name) || age > 40")]
+    [InlineData("!(name in []) && age > 40")]
     public void SelectsTheRowsDuckDbSelects(string cel)
     {
         Skip.If(_openSearch.Unavailable != null, _openSearch.Unavailable);

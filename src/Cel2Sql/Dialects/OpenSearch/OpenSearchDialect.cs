@@ -202,6 +202,18 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     public override bool PushesNegationDown => true;
 
     /// <summary>
+    /// Writes <c>1 = 1</c> or <c>1 = 0</c>: the SQL plugin drops a boolean literal that is a
+    /// condition, so that <c>WHERE false</c> selects every document, <c>age &gt; 40 AND FALSE</c>
+    /// what <c>age &gt; 40</c> does, and <c>FALSE OR c</c> runs on the legacy engine, which fails;
+    /// a comparison of two constants is planned as any other (conformance SPEC.md,
+    /// "OpenSearch", "Constant conditions").
+    /// </summary>
+    public override void WriteConstantCondition(StringBuilder w, bool value)
+    {
+        w.Append(value ? "1 = 1" : "1 = 0");
+    }
+
+    /// <summary>
     /// Writes nothing: the OpenSearch SQL grammar has no <c>ESCAPE</c> clause. <c>LIKE</c>
     /// patterns are translated to wildcard queries, which treat a backslash-prefixed <c>%</c>
     /// or <c>_</c> literally.

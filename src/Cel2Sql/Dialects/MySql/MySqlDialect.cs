@@ -105,6 +105,21 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
+    /// <c>v MEMBER OF(list)</c>: NULL for a NULL <c>v</c>, a key the document lacks, where
+    /// <see cref="WriteArrayMembership"/>'s <c>JSON_OVERLAPS(JSON_ARRAY(v), list)</c> is false,
+    /// since <c>JSON_ARRAY(NULL)</c> is <c>[null]</c>, and its <c>NOT</c> would select the
+    /// document (conformance SPEC.md, "A JSON value in a list"). A column keeps
+    /// <c>JSON_OVERLAPS</c>: its NULL is CEL's <c>null</c>, which is in no such list.
+    /// </summary>
+    public override void WriteJsonValueMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
+    {
+        writeElem();
+        w.Append(" MEMBER OF(");
+        writeArray();
+        w.Append(')');
+    }
+
+    /// <summary>
     /// <c>JSON_MERGE_PRESERVE(a, b)</c>: MySQL lists are JSON arrays, and <c>||</c> is a
     /// logical OR there, not concatenation.
     /// </summary>

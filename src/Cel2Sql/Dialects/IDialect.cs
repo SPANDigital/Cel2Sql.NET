@@ -76,6 +76,30 @@ public interface IDialect
     void WriteArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
 
     /// <summary>
+    /// Writes the membership of a JSON value (a field of a JSON column or of a JSON variable,
+    /// read as a comparison reads it) in a list that is not held in JSON. A JSON value is NULL
+    /// where the document lacks the key, where CEL fails, so the membership must be NULL there
+    /// too, and so must its negation (conformance SPEC.md, "A JSON value in a list"). The
+    /// default (<see cref="DialectBase"/>) is <see cref="WriteArrayMembership"/>, which is NULL
+    /// for a NULL element on every dialect but MySQL, whose <c>JSON_OVERLAPS(JSON_ARRAY(v), list)</c>
+    /// is false for one (<c>JSON_ARRAY(NULL)</c> is <c>[null]</c>): MySQL writes
+    /// <c>v MEMBER OF(list)</c>.
+    /// </summary>
+    void WriteJsonValueMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
+
+    /// <summary>
+    /// Writes a boolean literal that is a condition: the whole condition, an operand of
+    /// <c>AND</c>/<c>OR</c>/<c>NOT</c>, the condition of a conditional or a comprehension's
+    /// predicate, and so a membership test in, or an <c>exists()</c> over, the empty list
+    /// literal, which is false (conformance SPEC.md, "Empty lists"). The default
+    /// (<see cref="DialectBase"/>) is <c>TRUE</c> or <c>FALSE</c>. OpenSearch, whose SQL plugin
+    /// drops a literal condition (<c>WHERE false</c> selects every document), writes <c>1 = 1</c>
+    /// or <c>1 = 0</c> (SPEC.md, "OpenSearch", "Constant conditions"). A literal that is an
+    /// operand of a comparison is not a condition and is not written by this.
+    /// </summary>
+    void WriteConstantCondition(StringBuilder w, bool value);
+
+    /// <summary>
     /// Writes the concatenation of two lists, CEL's <c>list + list</c>: <c>a || b</c>, or
     /// <c>JSON_MERGE_PRESERVE(a, b)</c> on MySQL, where lists are JSON and <c>||</c> is a
     /// logical OR. SQLite throws: its lists are JSON text, it has no function that joins two

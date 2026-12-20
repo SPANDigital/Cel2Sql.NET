@@ -240,6 +240,9 @@ is what the SQL plugin's current engine runs (the rules of the conformance suite
 
 - A boolean field used as a condition is `active = true`; `x == true` is `x = true`,
   `x != true` is `NOT x = true` and `!active` is `active = false` (no `IS TRUE`/`IS FALSE`).
+- A boolean literal that is a condition is `1 = 1` or `1 = 0`: `age > 40 && false` is
+  `age > 40 AND 1 = 0`, `!false` is `1 = 1`. The SQL plugin drops a bare `TRUE` or `FALSE` in a
+  condition (`WHERE false` selects every document).
 - `NOT` is a `must_not` query that also selects documents whose field is missing, so `!` is
   pushed down to the leaves: `!(a && b)` is `NOT a OR NOT b`, a comparison takes the inverse
   operator (`page.title != 'test'`), `!(x in [a, b])` is `x != a AND x != b`. Any other operand
@@ -452,6 +455,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` | `MOD(a, b)` |
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
+| List membership | `= ANY(...)` | `JSON_OVERLAPS(JSON_ARRAY(x), ...)`; a JSON value `v MEMBER OF(...)` | `IN (SELECT value FROM json_each(...))` | `= ANY(...)` | `IN UNNEST(...)` | `array_contains()` | `IN (...)` |
 | Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` | none: `exists()` only, as `field = v`, an `OR` over a literal list or `nested(list.f, list) = v`; `all`, `exists_one`, `map`, `filter` unsupported |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | unsupported (throws; `LENGTH` counts bytes) |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
@@ -465,6 +469,15 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` | unsupported (throws) |
 | Negative duration | `INTERVAL '-30 MINUTE'` | `INTERVAL -30 MINUTE` | `'-30 minutes'` modifier | `INTERVAL (-30) MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` |
 | Index advisor | yes | yes | yes | yes | yes | no (storage-specific) | no (OpenSearch indexes every field) |
+
+Membership in the empty list literal, and `all()`, `exists()` or `exists_one()` over it, is the
+constant that is its value on every dialect (conformance SPEC.md, "Empty lists"): `name in []`
+is `FALSE` (`1 = 0` on OpenSearch), `!(name in [])` is `NOT FALSE`, `[].all(x, ...)` is `TRUE`.
+PostgreSQL cannot type an empty array, and MySQL's `JSON_TABLE` over `JSON_ARRAY()` fails against
+a column of another collation. On MySQL a JSON value in a list is `v MEMBER OF(list)`, which is
+NULL where the document lacks the key, as CEL fails there, so its negation selects nothing either;
+`JSON_OVERLAPS(JSON_ARRAY(NULL), ...)` is false (SPEC.md, "A JSON value in a list"). A column
+keeps `JSON_OVERLAPS`.
 
 ## CEL Expression Examples
 
