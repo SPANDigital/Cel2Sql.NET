@@ -64,7 +64,9 @@ public class Cel2SqlEmptyListTest
         // MySQL: a JSON value, which is NULL where the document lacks the key, is MEMBER OF the
         // list; a column keeps JSON_OVERLAPS.
         yield return new object[] { "page[\"title\"] in [\"a\", \"b\"]", TestDialects.MySql, "page->>'$.title' MEMBER OF(JSON_ARRAY('a', 'b'))" };
-        yield return new object[] { "!(page.title in [\"a\"])", TestDialects.MySql, "NOT (page->>'$.title' MEMBER OF(JSON_ARRAY('a')))" };
+        // A dyn value away from the top is tested for JSON null first.
+        yield return new object[] { "!(page.title in [\"a\"])", TestDialects.MySql,
+            "NOT (CASE WHEN JSON_TYPE(page->'$.title') = 'NULL' THEN FALSE ELSE page->>'$.title' MEMBER OF(JSON_ARRAY('a')) END)" };
         yield return new object[] { "page.meta.title in [\"a\"]", TestDialects.MySql, "page->>'$.meta.title' MEMBER OF(JSON_ARRAY('a'))" };
         yield return new object[] { "name in [\"a\", \"b\"]", TestDialects.MySql, "JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('a', 'b'))" };
         // The other dialects' membership is NULL for a NULL element already.

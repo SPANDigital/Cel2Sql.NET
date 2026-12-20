@@ -219,11 +219,27 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>json_array_length(x)</c>: the length of an empty JSON array is 0, so there is no COALESCE, which would make
+    /// a missing list 0 (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
     {
-        w.Append("COALESCE(json_array_length(");
+        w.Append("json_array_length(");
         writeExpr();
-        w.Append("), 0)");
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>json_type(x-&gt;'k') = 'NULL'</c>: <c>'NULL'</c> for a JSON null, and NULL for a
+    /// missing key (conformance SPEC.md, "Missing keys and JSON null"). The access is a
+    /// function argument and needs no parentheses.
+    /// </summary>
+    public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append("json_type(");
+        WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        w.Append(") = 'NULL'");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)

@@ -228,11 +228,30 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>jsonb_array_length(x)</c>: the length of an empty JSON array is 0, so there is no COALESCE, which would make
+    /// a missing list 0 (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
     public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
     {
-        w.Append("COALESCE(jsonb_array_length(");
+        w.Append("jsonb_array_length(");
         writeExpr();
-        w.Append("), 0)");
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>jsonb_typeof(x-&gt;'a'-&gt;'b') = 'null'</c>, <c>json_typeof</c> for a json value. The
+    /// type is NULL for a missing key (conformance SPEC.md, "Missing keys and JSON null").
+    /// </summary>
+    public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+        writeBase();
+        foreach (string key in path)
+        {
+            w.Append("->'").Append(EscapeJsonFieldName(key)).Append('\'');
+        }
+        w.Append(") = 'null'");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)

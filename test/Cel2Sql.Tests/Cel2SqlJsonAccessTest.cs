@@ -32,7 +32,10 @@ public class Cel2SqlJsonAccessTest
 
         // Bare: the left operand of a comparison that is the whole condition.
         yield return Case("page[\"title\"] == \"test\"", "page->>'title' = 'test'");
-        yield return Case("page.title != \"test\"", "page->>'title' != 'test'");
+        // != of a dyn value is tested for JSON null first; the comparison is the ELSE, and
+        // parenthesised (conformance SPEC.md, "Missing keys and JSON null").
+        yield return Case("page.title != \"test\"",
+            "CASE WHEN json_type(page->'title') = 'NULL' THEN TRUE ELSE (page->>'title') != 'test' END");
         // Bare: the left operand of a comparison that is a whole parenthesised group.
         yield return Case("age > 30 && (page.title == \"a\" || page.title == \"b\")",
             "age > 30 AND ((page->>'title') = 'a' OR (page->>'title') = 'b')");
@@ -60,8 +63,9 @@ public class Cel2SqlJsonAccessTest
         yield return Case("age > 30 && page.count > 5", "age > 30 AND (page->>'count')::DOUBLE > 5");
         yield return Case("5 < page.count", "5 < (page->>'count')::DOUBLE");
         // A comprehension over a JSON list casts it to VARCHAR[] (json/json_list_exists).
+        // all() over a list read from a JSON key is guarded (json/json_dyn_list_all).
         yield return Case("age > 30 && doc.labels.all(l, l != \"x\")",
-            "age > 30 AND NOT EXISTS (SELECT 1 FROM UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(l) WHERE NOT (l != 'x'))");
+            "age > 30 AND CASE WHEN (doc->'labels') IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(l) WHERE NOT (l != 'x')) END");
         // The value column of json_each is JSON; json_extract_string gives the element as text.
         yield return Case("age > 30 && \"x\" in doc.labels",
             "age > 30 AND EXISTS (SELECT 1 FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') = 'x')");

@@ -191,6 +191,23 @@ internal sealed class Converter
     // whose fields the comprehension reads), and whether each array is jsonb.
     private readonly Dictionary<string, bool> _jsonElementVars = new(StringComparer.Ordinal);
 
+    // Whether a condition is at the top (conformance SPEC.md, "Missing keys and JSON null"):
+    // nothing but AND and OR stands between it and the top of the WHERE clause, or of the WHERE
+    // of a comprehension's subquery. At the top FALSE and NULL select the same rows, so a
+    // condition keeps its plain form there; elsewhere it must be TRUE, FALSE and NULL exactly
+    // where CEL gives true, false and an error. _nextAtTop is set just before visiting a
+    // condition at the top; Visit moves it to _exprAtTop, which the visit method of that
+    // condition reads before it visits anything else. _nextUnderNot and _exprUnderNot do the
+    // same for the operand of NOT.
+    private bool _nextAtTop;
+    private bool _exprAtTop;
+    private bool _nextUnderNot;
+    private bool _exprUnderNot;
+    // The element of each membership test in the empty list that FoldEmptyLists replaced by
+    // false, by the id of that literal. Where the element is a JSON value, which may be
+    // missing, the literal is NULL there away from the top (WriteFoldedJsonValueIn).
+    private readonly Dictionary<long, CelExprNode> _foldedInElements = new();
+
     // Maximum length of a byte literal that may be inlined into SQL. Each
     // byte expands to roughly 4 characters (e.g. \xDE), so 10 000 bytes ≈ 40 KB
     // of generated SQL. Mirrors upstream cel2sql's maxByteArrayLength constant
@@ -226,6 +243,7 @@ internal sealed class Converter
     internal string Convert()
     {
         _groupStartId = _root.Id;
+        _nextAtTop = true;
         VisitPredicate(_root);
         return _str.ToString();
     }
@@ -251,7 +269,23 @@ internal sealed class Converter
     /// column of another collation, and OpenSearch runs <c>name IN ()</c> on its legacy engine.
     /// The AST is not changed: the replacement is a copy, made only where there is one.
     /// </remarks>
-    private CelExprNode FoldEmptyLists(CelExprNode expr) => expr.ReplaceWithBoolLiterals(EmptyListValue);
+    private CelExprNode FoldEmptyLists(CelExprNode expr) =>
+        expr.ReplaceWithEmptyLists(IsListComprehensionOfEmptyList).ReplaceWithBoolLiterals(EmptyListValue);
+
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a <c>map()</c> or <c>filter()</c> of the empty list
+    /// literal, whose value is the empty list: <see cref="FoldEmptyLists"/> replaces it by
+    /// <c>[]</c> first, so that what is done with it is folded too (conformance SPEC.md, "Empty
+    /// lists": <c>"a" in [].map(x, x + "!")</c> is <c>FALSE</c>).
+    /// </summary>
+    private bool IsListComprehensionOfEmptyList(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Comprehension || !IsEmptyList(expr.Comprehension().IterRange))
+        {
+            return false;
+        }
+        return IdentifyComprehension(expr.Comprehension()) is ComprehensionKind.MAP or ComprehensionKind.FILTER;
+    }
 
     /// <summary>The value of a membership test in, or a boolean comprehension over, <c>[]</c>.</summary>
     private bool? EmptyListValue(CelExprNode expr)
@@ -260,7 +294,14 @@ internal sealed class Converter
         {
             CelCallNode call = expr.Call();
             bool isIn = call.Function == IN || call.Function == OLD_IN;
-            return isIn && call.Args.Count == 2 && IsEmptyList(call.Args[1]) ? false : null;
+            if (!isIn || call.Args.Count != 2 || !IsEmptyList(call.Args[1]))
+            {
+                return null;
+            }
+            // Whether the element is a JSON value is known only where it is written, inside
+            // the comprehensions around it, so every element is kept.
+            _foldedInElements[expr.Id] = call.Args[0];
+            return false;
         }
         if (expr.Kind != CelExprKind.Comprehension)
         {
@@ -449,6 +490,10 @@ internal sealed class Converter
                         ErrorMessages.ConversionFailed,
                         "output length exceeds maximum of " + _maxOutputLength + " characters");
             }
+            _exprAtTop = _nextAtTop;
+            _nextAtTop = false;
+            _exprUnderNot = _nextUnderNot;
+            _nextUnderNot = false;
             CelExprKind kind = expr.Kind;
             switch (kind)
             {
@@ -601,6 +646,10 @@ internal sealed class Converter
         switch (c.Kind)
         {
             case CelConstantKind.BooleanValue:
+                if (!_exprAtTop && WriteFoldedJsonValueIn(expr))
+                {
+                    break;
+                }
                 _str.Append(c.BooleanValue ? "TRUE" : "FALSE");
                 break;
             case CelConstantKind.NullValue:
@@ -1002,6 +1051,7 @@ internal sealed class Converter
                 // Unwrap @not_strictly_false - just visit the inner expression
                 if (call.Args.Count != 0)
                 {
+                    _nextAtTop = _exprAtTop;
                     Visit(call.Args[0]);
                 }
                 break;
@@ -1020,6 +1070,8 @@ internal sealed class Converter
     /// </summary>
     private void VisitCallBinary(CelExprNode expr)
     {
+        // Read before any operand is visited, which overwrites it.
+        bool top = _exprAtTop;
         CelCallNode call = expr.Call();
         string fun = call.Function;
         CelExprNode lhs = call.Args[0];
@@ -1057,9 +1109,13 @@ internal sealed class Converter
                 _andOperands.Add(lhs.Id);
                 _andOperands.Add(rhs.Id);
             }
+            // An operand of AND or OR is at the top where the operator is.
+            _nextAtTop = top;
             VisitPredicateOperand(expr, lhs);
             _str.Append(' ').Append(sqlOp).Append(' ');
+            _nextAtTop = top;
             VisitPredicateOperand(expr, rhs);
+            _nextAtTop = false;
             return;
         }
 
@@ -1104,6 +1160,8 @@ internal sealed class Converter
     /// <summary>Handles equality/inequality with special cases for NULL, TRUE, FALSE.</summary>
     private void VisitCallEqualityOp(CelExprNode expr)
     {
+        // Read before any operand is visited, which overwrites it.
+        bool top = _exprAtTop;
         CelCallNode call = expr.Call();
         string fun = call.Function;
         CelExprNode lhs = call.Args[0];
@@ -1123,6 +1181,25 @@ internal sealed class Converter
             _str.Append(isEquals ? " IS NULL" : " IS NOT NULL");
             return;
         }
+
+        // A dyn JSON value may be JSON null, which CEL compares as null: == is tested for it
+        // away from the top, and != everywhere (conformance SPEC.md, "Missing keys and JSON null").
+        CelExprNode? value = IsDynJsonValue(lhs) ? lhs : IsDynJsonValue(rhs) ? rhs : null;
+        if (value != null && (!isEquals || !top))
+        {
+            WriteJsonNullTested(value, isEquals ? "FALSE" : "TRUE", () => WriteEquality(expr));
+            return;
+        }
+        WriteEquality(expr);
+    }
+
+    /// <summary>Writes <c>==</c> or <c>!=</c> of operands neither of which is the null literal.</summary>
+    private void WriteEquality(CelExprNode expr)
+    {
+        CelCallNode call = expr.Call();
+        CelExprNode lhs = call.Args[0];
+        CelExprNode rhs = call.Args[1];
+        bool isEquals = EQUALS == call.Function;
 
         // Handle boolean comparisons: IS TRUE / IS NOT TRUE / IS FALSE / IS NOT FALSE
         if (IsBoolLiteral(rhs))
@@ -1431,7 +1508,22 @@ internal sealed class Converter
             return;
         }
         _str.Append("NOT ");
+        if (!NotOperandIsCase(arg))
+        {
+            _nextUnderNot = true;
+            VisitPredicateOperand(expr, arg);
+            _nextUnderNot = false;
+            return;
+        }
+        // A CASE or an any-of, which NOT takes in parentheses: NOT (CASE WHEN ... END).
+        _str.Append('(');
+        long savedGroupStart = _groupStartId;
+        _groupStartId = arg.Id;
+        _nextUnderNot = true;
         VisitPredicateOperand(expr, arg);
+        _nextUnderNot = false;
+        _groupStartId = savedGroupStart;
+        _str.Append(')');
     }
 
     /// <summary>
@@ -1508,6 +1600,20 @@ internal sealed class Converter
     {
         if (IsBoolLiteral(expr))
         {
+            if (_foldedInElements.TryGetValue(expr.Id, out CelExprNode? elem) && IsJsonValueAccess(elem))
+            {
+                // !(x in []), x a JSON value: CEL fails where x is missing, and is true
+                // elsewhere. A value of a map<K, V> variable is indexed, and x IS NOT NULL
+                // selects it; a dyn value may be a JSON null, which is not (conformance SPEC.md,
+                // "Missing keys and JSON null").
+                if (IsDynJsonValue(elem))
+                {
+                    throw UnsupportedJsonNull();
+                }
+                Visit(elem);
+                _str.Append(" IS NOT NULL");
+                return;
+            }
             // A constant condition is negated as the other constant.
             _dialect.WriteConstantCondition(_str, !expr.Constant().BooleanValue);
             return;
@@ -1594,6 +1700,11 @@ internal sealed class Converter
     {
         CelExprNode elem = inExpr.Call().Args[0];
         CelExprNode collection = inExpr.Call().Args[1];
+        if (IsDynJsonValue(elem))
+        {
+            // in below the top: a JSON null cannot be told from a missing key.
+            throw UnsupportedJsonNull();
+        }
         if (collection.Kind != CelExprKind.List || collection.List().Elements.Count == 0
             || !collection.List().Elements.All(IsNumberOrStringLiteral))
         {
@@ -1748,6 +1859,25 @@ internal sealed class Converter
     /// </summary>
     private void VisitCallIn(CelExprNode expr)
     {
+        // Read before any operand is visited, which overwrites it.
+        bool top = _exprAtTop;
+        CelExprNode elem = expr.Call().Args[0];
+        // A dyn JSON value sought may be JSON null, and null in a list of strings is false
+        // (conformance SPEC.md, "Missing keys and JSON null").
+        if (!top && IsDynJsonValue(elem))
+        {
+            WriteJsonNullTested(elem, "FALSE", () => WriteIn(expr, top));
+            return;
+        }
+        WriteIn(expr, top);
+    }
+
+    /// <summary>
+    /// Writes <c>elem in collection</c>; <paramref name="top"/> says whether it is at the top of
+    /// the condition (<see cref="_nextAtTop"/>).
+    /// </summary>
+    private void WriteIn(CelExprNode expr, bool top)
+    {
         CelCallNode call = expr.Call();
         CelExprNode elem = call.Args[0];
         CelExprNode collection = call.Args[1];
@@ -1757,7 +1887,7 @@ internal sealed class Converter
         // Check if the collection is a JSON array field
         if (ShouldUseJSONPath(collection))
         {
-            VisitInJSONArray(elem, collection);
+            WriteJsonListGuarded(elem, collection, top, () => VisitInJSONArray(elem, collection));
             return;
         }
 
@@ -1778,11 +1908,13 @@ internal sealed class Converter
 
             // Regular array: elem = ANY(array). A JSON value, which is NULL where the document
             // lacks the key, goes through WriteJsonValueMembership (conformance SPEC.md, "A JSON
-            // value in a list").
+            // value in a list"). A dyn one sought in a list of numbers is a number (SPEC.md,
+            // "JSON numbers").
             if (IsJsonValueAccess(elem))
             {
+                bool number = !IsJsonNumber(elem) && IsNumericType(collectionType?.ElemType);
                 _dialect.WriteJsonValueMembership(_str,
-                        () => VisitInElement(elem),
+                        number ? () => WriteAsJsonNumber(elem) : () => VisitInElement(elem),
                         () => Visit(collection));
                 return;
             }
@@ -1839,6 +1971,14 @@ internal sealed class Converter
     /// </summary>
     private void VisitInJSONArray(CelExprNode elem, CelExprNode collection)
     {
+        // A JSON value sought in a list held in JSON is NULL where it is missing. MySQL's
+        // JSON_OVERLAPS(JSON_ARRAY(v), list) is false there, and v MEMBER OF(list) NULL
+        // (conformance SPEC.md, "Missing keys and JSON null").
+        if (_dialect.JsonValueMembershipInJsonLists && IsJsonValueAccess(elem))
+        {
+            _dialect.WriteJsonValueMembership(_str, () => VisitInElement(elem), () => VisitJSONArray(collection));
+            return;
+        }
         TableAndField? tf = GetTableAndFieldFromSelectChain(collection);
         if (tf != null)
         {
@@ -1864,6 +2004,193 @@ internal sealed class Converter
         _dialect.WriteArrayMembership(_str,
                 () => VisitInElement(elem),
                 () => Visit(collection));
+    }
+
+    // ========================================================================
+    // Missing keys and JSON null (conformance SPEC.md, "Missing keys and JSON null")
+    // ========================================================================
+    //
+    // A key that a JSON value lacks is an error in CEL, and the SQL must not select the row; a
+    // JSON null is a value, null, which CEL compares as any other. In SQL both are most often
+    // NULL. At the top of a condition (_nextAtTop) FALSE and NULL select the same rows, so a
+    // condition keeps its plain form there. Elsewhere, under NOT, as the condition of a CASE,
+    // as a value in a select list, it must be TRUE, FALSE and NULL exactly where CEL gives
+    // true, false and an error.
+
+    private ConversionException UnsupportedJsonNull() =>
+        UnsupportedFeature("== or in of a JSON value away from the top of a condition, or != of one, is not "
+            + "supported by the " + _dialect.Name.Value() + " dialect (a JSON null cannot be told from a missing key)");
+
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a JSON value whose CEL type is <c>dyn</c>: a field of a
+    /// JSON column (<c>product.metadata.brand</c>) or of an element of a JSON list
+    /// (<c>v.color</c>), which may be JSON null. A value of a <c>map&lt;K, V&gt;</c> variable has
+    /// the type <c>V</c>, and is not one.
+    /// </summary>
+    private bool IsDynJsonValue(CelExprNode expr) =>
+        IsJsonValueAccess(expr) && GetType(expr)?.Kind == CelTypeKind.Dyn;
+
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a list read from a JSON key, one or more keys into a
+    /// JSON value (<c>doc.labels</c>, <c>product.metadata.specs.finishes</c>), which is NULL where
+    /// a key is missing. A list that is a column is not.
+    /// </summary>
+    private bool IsJsonKeyList(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Select || expr.Select().TestOnly || !ShouldUseJSONPath(expr))
+        {
+            return false;
+        }
+        CelTypeRef? type = GetType(expr);
+        return IsListType(type) || type?.Kind == CelTypeKind.Dyn;
+    }
+
+    /// <summary>
+    /// Writes <c>CASE WHEN &lt;value is JSON null&gt; THEN &lt;then&gt; ELSE &lt;comparison&gt; END</c>,
+    /// the comparison written by <paramref name="writeComparison"/>: <paramref name="then"/> is
+    /// <c>FALSE</c> for <c>==</c> and <c>in</c>, and <c>TRUE</c> for <c>!=</c>. The comparison is
+    /// not at the start of a condition (DuckDB parenthesizes its JSON access). A dialect that
+    /// cannot tell a JSON null from a missing key (OpenSearch) fails in
+    /// <see cref="IDialect.WriteJsonNullTest"/>.
+    /// </summary>
+    private void WriteJsonNullTested(CelExprNode value, string then, Action writeComparison)
+    {
+        _str.Append("CASE WHEN ");
+        WriteJsonNullTest(value);
+        _str.Append(" THEN ").Append(then).Append(" ELSE ");
+        long savedGroupStart = _groupStartId;
+        _groupStartId = -1;
+        writeComparison();
+        _groupStartId = savedGroupStart;
+        _str.Append(" END");
+    }
+
+    /// <summary>
+    /// Writes <see cref="IDialect.WriteJsonNullTest"/> for the JSON value <paramref name="value"/>:
+    /// a chain of fields below a JSON column, variable or element, or a key of a JSON map.
+    /// </summary>
+    private void WriteJsonNullTest(CelExprNode value)
+    {
+        var path = new List<string>();
+        CelExprNode b = value;
+        if (b.Kind == CelExprKind.Call)
+        {
+            // m["k"]
+            path.Add(b.Call().Args[1].Constant().StringValue);
+            b = b.Call().Args[0];
+        }
+        else
+        {
+            while (b.Kind == CelExprKind.Select && ShouldUseJSONPath(b))
+            {
+                path.Insert(0, b.Select().Field);
+                b = b.Select().Operand;
+            }
+        }
+        foreach (string key in path)
+        {
+            _dialect.ValidateFieldName(key);
+        }
+        CelExprNode root = b;
+        _dialect.WriteJsonNullTest(_str, IsJsonbSource(value), () => Visit(root), path);
+    }
+
+    /// <summary>
+    /// Writes membership in <paramref name="list"/>, a list held in JSON, by
+    /// <paramref name="write"/>. Away from the top a list read from a JSON key is guarded,
+    /// <c>CASE WHEN [&lt;elem&gt; IS NOT NULL AND] &lt;list&gt; IS NOT NULL THEN ... END</c>, the
+    /// element tested where it is a JSON value that may be missing, unless the dialect's
+    /// membership is NULL there already (<see cref="IDialect.JsonListMembershipPropagatesNull"/>):
+    /// membership over the no rows of a NULL list is false.
+    /// </summary>
+    private void WriteJsonListGuarded(CelExprNode elem, CelExprNode list, bool top, Action write)
+    {
+        if (top || _dialect.JsonListMembershipPropagatesNull || !IsJsonKeyList(list))
+        {
+            write();
+            return;
+        }
+        _str.Append("CASE WHEN ");
+        if (IsJsonValueAccess(elem))
+        {
+            Visit(elem);
+            _str.Append(" IS NOT NULL AND ");
+        }
+        VisitJSONArray(list);
+        _str.Append(" IS NOT NULL THEN ");
+        write();
+        _str.Append(" END");
+    }
+
+    /// <summary>
+    /// Writes what <paramref name="write"/> writes, guarded where <paramref name="guard"/> is set
+    /// by <c>CASE WHEN &lt;list&gt; IS NOT NULL THEN ... END</c>, so that it is NULL where
+    /// <paramref name="list"/>, a list read from a JSON key, is missing.
+    /// </summary>
+    private void WriteJsonListGuard(CelExprNode list, bool guard, Action write)
+    {
+        if (!guard)
+        {
+            write();
+            return;
+        }
+        _str.Append("CASE WHEN ");
+        VisitJSONArray(list);
+        _str.Append(" IS NOT NULL THEN ");
+        write();
+        _str.Append(" END");
+    }
+
+    /// <summary>
+    /// Writes, away from the top, the literal false that <see cref="FoldEmptyLists"/> put in
+    /// place of <c>elem in []</c>, where <c>elem</c> is a JSON value that may be missing:
+    /// <c>CASE WHEN &lt;elem&gt; IS NOT NULL THEN FALSE END</c>, NULL where CEL fails on it. A dyn
+    /// <c>elem</c> may be JSON null, for which <c>null in []</c> is false, and is tested for it
+    /// first, as <c>in</c> is. Returns false, having written nothing, for any other literal.
+    /// </summary>
+    private bool WriteFoldedJsonValueIn(CelExprNode literal)
+    {
+        if (_dialect.PushesNegationDown
+            || !_foldedInElements.TryGetValue(literal.Id, out CelExprNode? elem) || !IsJsonValueAccess(elem))
+        {
+            return false;
+        }
+        void Guard()
+        {
+            _str.Append("CASE WHEN ");
+            Visit(elem);
+            _str.Append(" IS NOT NULL THEN FALSE END");
+        }
+        if (IsDynJsonValue(elem))
+        {
+            WriteJsonNullTested(elem, "FALSE", Guard);
+        }
+        else
+        {
+            Guard();
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the operand of <c>!</c> is written as a <c>CASE</c> or an any-of that <c>NOT</c>
+    /// takes in parentheses: a membership of a JSON value in the empty list, or an
+    /// <c>all()</c> or <c>exists()</c> that <see cref="ComprehensionFormOf"/> guards or writes as
+    /// an any-of away from the top. Comparisons and membership tests are parenthesized anyway.
+    /// </summary>
+    private bool NotOperandIsCase(CelExprNode arg)
+    {
+        if (IsBoolLiteral(arg))
+        {
+            return _foldedInElements.TryGetValue(arg.Id, out CelExprNode? elem) && IsJsonValueAccess(elem);
+        }
+        if (arg.Kind != CelExprKind.Comprehension)
+        {
+            return false;
+        }
+        CelComprehensionNode comp = arg.Comprehension();
+        ComprehensionForm form = ComprehensionFormOf(comp, IdentifyComprehension(comp), top: false);
+        return form.Guard || form.AnyOf;
     }
 
     // ========================================================================
@@ -3062,6 +3389,9 @@ internal sealed class Converter
     /// </remarks>
     private void VisitComprehension(CelExprNode expr, bool negated = false)
     {
+        // Read before anything is visited, which overwrites them.
+        bool top = _exprAtTop;
+        bool underNot = _exprUnderNot;
         EnterComprehension();
         try
         {
@@ -3075,7 +3405,7 @@ internal sealed class Converter
                     throw UnsupportedComprehension(kind.ToString().ToLowerInvariant()
                         + "() has no form without a subquery");
                 }
-                WriteExistsAsFieldPredicate(comp, negated);
+                WriteExistsAsFieldPredicate(comp, negated, top);
                 return;
             }
             if (negated)
@@ -3083,7 +3413,16 @@ internal sealed class Converter
                 throw UnsupportedComprehension("a negated comprehension");
             }
 
-            WithElementMode(comp, () =>
+            // all() and exists() over a list read from a JSON key are guarded, and over a list
+            // of objects whose predicate reads a field of the element written as an any-of: all()
+            // wherever it is, exists() away from the top (conformance SPEC.md, "Missing keys and
+            // JSON null"). The form is worked out before the element is bound.
+            ComprehensionForm form = ComprehensionFormOf(comp, kind, top);
+            // In the positions the suite asserts (FALSE NOT IN at the top, TRUE IN directly
+            // under NOT) and inside the CASE of a guard, an any-of runs as written everywhere.
+            bool compare = !form.Guard && (kind == ComprehensionKind.ALL ? !top : !underNot);
+
+            WriteJsonListGuard(comp.IterRange, form.Guard, () => WithElementMode(comp, () =>
             {
                 if (!_dialect.SupportsSubqueryExpressions
                     && kind is ComprehensionKind.EXISTS_ONE or ComprehensionKind.MAP or ComprehensionKind.FILTER)
@@ -3095,8 +3434,8 @@ internal sealed class Converter
                 }
                 switch (kind)
                 {
-                    case ComprehensionKind.ALL: VisitComprehensionAll(comp); break;
-                    case ComprehensionKind.EXISTS: VisitComprehensionExists(comp); break;
+                    case ComprehensionKind.ALL: VisitComprehensionAll(comp, form.AnyOf, compare); break;
+                    case ComprehensionKind.EXISTS: VisitComprehensionExists(comp, form.AnyOf, compare); break;
                     case ComprehensionKind.EXISTS_ONE: VisitComprehensionExistsOne(comp); break;
                     case ComprehensionKind.MAP: VisitComprehensionMap(comp); break;
                     case ComprehensionKind.FILTER: VisitComprehensionFilter(comp); break;
@@ -3105,7 +3444,7 @@ internal sealed class Converter
                             ErrorMessages.UnsupportedComprehension,
                             "unsupported comprehension pattern");
                 }
-            });
+            }));
         }
         finally
         {
@@ -3145,7 +3484,7 @@ internal sealed class Converter
     /// A list held in JSON compared with a number is a JSON number
     /// (<see cref="IDialect.WriteJsonNumber"/>). Anything else fails with "Unsupported dialect feature".
     /// </summary>
-    private void WriteExistsAsFieldPredicate(CelComprehensionNode comp, bool negated)
+    private void WriteExistsAsFieldPredicate(CelComprehensionNode comp, bool negated, bool top)
     {
         CelExprNode range = comp.IterRange;
         string iterVar = comp.IterVar;
@@ -3153,6 +3492,14 @@ internal sealed class Converter
         if (ContainsComprehension(predicate))
         {
             throw UnsupportedComprehension("a comprehension inside another");
+        }
+        if (negated && IsJsonKeyList(range))
+        {
+            // A list read from a JSON key, missing or empty, has no values either way, and the
+            // must_not of NOT selects both, where CEL fails on a missing one (conformance
+            // SPEC.md, "Missing keys and JSON null").
+            throw UnsupportedComprehension("a negated exists() over a list read from a JSON key "
+                + "(a missing list cannot be told from an empty one)");
         }
         if (range.Kind == CelExprKind.List)
         {
@@ -3169,7 +3516,10 @@ internal sealed class Converter
             for (int i = 0; i < elements.Count; i++)
             {
                 if (i > 0) _str.Append(" OR ");
+                // Each is an operand of OR, at the top where the exists() is.
+                _nextAtTop = top;
                 VisitPredicate(predicate.SubstituteIdent(iterVar, elements[i]));
+                _nextAtTop = false;
             }
             _str.Append(')');
             return;
@@ -3468,13 +3818,20 @@ internal sealed class Converter
     /// nothing precedes its first token, so on DuckDB a JSON access that begins it is left bare,
     /// <c>... AS _t(v) WHERE v-&gt;&gt;'color' = 'red'</c>.
     /// </summary>
-    private void VisitConditionWithElement(string iterVar, CelExprNode predicate)
+    private void VisitConditionWithElement(string iterVar, CelExprNode predicate, bool atTop = true)
     {
         long savedGroupStart = _groupStartId;
         _groupStartId = predicate.Id;
         try
         {
-            WithIterVar(iterVar, () => VisitPredicate(predicate));
+            // The WHERE of a subquery is a top of its own (conformance SPEC.md, "Missing keys
+            // and JSON null"); all() writes its predicate under NOT, which is not.
+            WithIterVar(iterVar, () =>
+            {
+                _nextAtTop = atTop;
+                VisitPredicate(predicate);
+                _nextAtTop = false;
+            });
         }
         finally
         {
@@ -3700,17 +4057,28 @@ internal sealed class Converter
     /// Converts list.all(x, predicate) to:
     /// NOT EXISTS (SELECT 1 FROM UNNEST(list) AS x WHERE NOT (predicate))
     /// </summary>
-    private void VisitComprehensionAll(CelComprehensionNode comp)
+    /// <remarks>
+    /// With <paramref name="anyOf"/> (<see cref="ComprehensionFormOf"/>) it is
+    /// <c>FALSE NOT IN (SELECT predicate FROM ...)</c>, compared with TRUE where
+    /// <paramref name="compare"/> is set and the dialect asks for it
+    /// (<see cref="IDialect.CompareAnyOfSubquery"/>).
+    /// </remarks>
+    private void VisitComprehensionAll(CelComprehensionNode comp, bool anyOf, bool compare)
     {
         CelExprNode iterRange = comp.IterRange;
         string iterVar = comp.IterVar;
         CelExprNode predicate = ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
 
+        if (anyOf)
+        {
+            WriteComprehensionAnyOf("FALSE NOT IN", iterRange, iterVar, predicate, compare);
+            return;
+        }
         _dialect.WriteComprehensionNotExists(_str, () =>
         {
             WriteComprehensionSource(iterRange, iterVar);
             _str.Append(" WHERE NOT (");
-            VisitConditionWithElement(iterVar, predicate);
+            VisitConditionWithElement(iterVar, predicate, atTop: false);
             _str.Append(')');
         });
     }
@@ -3719,12 +4087,23 @@ internal sealed class Converter
     /// Converts list.exists(x, predicate) to:
     /// EXISTS (SELECT 1 FROM UNNEST(list) AS x WHERE predicate)
     /// </summary>
-    private void VisitComprehensionExists(CelComprehensionNode comp)
+    /// <remarks>
+    /// With <paramref name="anyOf"/> (<see cref="ComprehensionFormOf"/>) it is
+    /// <c>TRUE IN (SELECT predicate FROM ...)</c>, compared with TRUE where
+    /// <paramref name="compare"/> is set and the dialect asks for it
+    /// (<see cref="IDialect.CompareAnyOfSubquery"/>).
+    /// </remarks>
+    private void VisitComprehensionExists(CelComprehensionNode comp, bool anyOf, bool compare)
     {
         CelExprNode iterRange = comp.IterRange;
         string iterVar = comp.IterVar;
         CelExprNode predicate = ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
 
+        if (anyOf)
+        {
+            WriteComprehensionAnyOf("TRUE IN", iterRange, iterVar, predicate, compare);
+            return;
+        }
         _dialect.WriteComprehensionExists(_str, () =>
         {
             WriteComprehensionSource(iterRange, iterVar);
@@ -3786,6 +4165,51 @@ internal sealed class Converter
         _str.Append(" WHERE ");
         VisitConditionWithElement(iterVar, predicate);
         _str.Append(')');
+    }
+
+    /// <summary>How an <c>all()</c> or <c>exists()</c> is written, by <see cref="ComprehensionFormOf"/>.</summary>
+    /// <param name="Guard">The range is a list read from a JSON key, NULL where the key is
+    /// missing: the comprehension is guarded, <c>CASE WHEN &lt;list&gt; IS NOT NULL THEN ... END</c>.</param>
+    /// <param name="AnyOf">The range is a list of JSON objects and the predicate reads a field of
+    /// the element, NULL where the element lacks it: <c>exists()</c> is
+    /// <c>TRUE IN (SELECT p FROM ...)</c> and <c>all()</c> <c>FALSE NOT IN (...)</c>, SQL's own
+    /// any-of, NULL where no element decides and one is NULL, as CEL's fails.</param>
+    private readonly record struct ComprehensionForm(bool Guard, bool AnyOf);
+
+    /// <summary>
+    /// Works out how the comprehension <paramref name="comp"/> of kind <paramref name="kind"/>
+    /// is written at the top of a condition or away from it (conformance SPEC.md, "Missing keys
+    /// and JSON null"): <c>all()</c> is guarded and written as an any-of wherever it is;
+    /// <c>exists()</c> only away from the top, since at the top <c>EXISTS (... WHERE p)</c>,
+    /// which passes over an element whose <c>p</c> is NULL, selects the same rows. Other
+    /// comprehensions keep their forms.
+    /// </summary>
+    private ComprehensionForm ComprehensionFormOf(CelComprehensionNode comp, ComprehensionKind kind, bool top)
+    {
+        if (kind != ComprehensionKind.ALL && (kind != ComprehensionKind.EXISTS || top))
+        {
+            return default;
+        }
+        return new ComprehensionForm(IsJsonKeyList(comp.IterRange), JsonElementsOf(comp).HasValue);
+    }
+
+    /// <summary>
+    /// Writes <c>&lt;prefix&gt; (SELECT &lt;predicate&gt; FROM &lt;source&gt;)</c>: <c>TRUE IN</c>
+    /// for <c>exists()</c> and <c>FALSE NOT IN</c> for <c>all()</c>. The predicate is a value in a
+    /// select list, away from the top. Where <paramref name="compare"/> is set and the dialect
+    /// asks for it (<see cref="IDialect.CompareAnyOfSubquery"/>), the form is written
+    /// <c>(&lt;form&gt;) = TRUE</c>.
+    /// </summary>
+    private void WriteComprehensionAnyOf(string prefix, CelExprNode iterRange, string iterVar, CelExprNode predicate, bool compare)
+    {
+        bool truthTest = compare && _dialect.CompareAnyOfSubquery;
+        if (truthTest) _str.Append('(');
+        _str.Append(prefix).Append(" (SELECT ");
+        VisitConditionWithElement(iterVar, predicate, atTop: false);
+        _str.Append(" FROM ");
+        WriteComprehensionSource(iterRange, iterVar);
+        _str.Append(')');
+        if (truthTest) _str.Append(") = TRUE");
     }
 
     // ========================================================================
@@ -4212,6 +4636,14 @@ internal sealed class Converter
     {
         if (IsBoolLiteral(expr))
         {
+            // Not visited, so the flags meant for it are taken here.
+            bool top = _nextAtTop;
+            _nextAtTop = false;
+            _nextUnderNot = false;
+            if (!top && WriteFoldedJsonValueIn(expr))
+            {
+                return;
+            }
             _dialect.WriteConstantCondition(_str, expr.Constant().BooleanValue);
             return;
         }

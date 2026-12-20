@@ -477,7 +477,43 @@ PostgreSQL cannot type an empty array, and MySQL's `JSON_TABLE` over `JSON_ARRAY
 a column of another collation. On MySQL a JSON value in a list is `v MEMBER OF(list)`, which is
 NULL where the document lacks the key, as CEL fails there, so its negation selects nothing either;
 `JSON_OVERLAPS(JSON_ARRAY(NULL), ...)` is false (SPEC.md, "A JSON value in a list"). A column
-keeps `JSON_OVERLAPS`.
+keeps `JSON_OVERLAPS`. `map()` and `filter()` of `[]` are `[]`, so `"a" in [].map(x, x + "!")` is
+`FALSE` too.
+
+### Missing JSON keys and JSON null
+
+A key that a JSON value lacks is an error in CEL, and the row must not be selected; a JSON null
+is CEL's `null`, so `null == "Acme"` is false and `null != "Acme"` true. In SQL both are most often
+NULL. The converter tracks whether a condition is at the *top*, where nothing but `AND` and `OR`
+stands between it and the top of the `WHERE` (or of a comprehension's subquery): there FALSE and
+NULL select the same rows and the plain form is kept. Elsewhere, under `NOT`, as the condition of
+a conditional or as a value, the SQL is NULL exactly where CEL fails (conformance SPEC.md,
+"Missing keys and JSON null"):
+
+| CEL | PostgreSQL |
+|---|---|
+| `!("new" in product.metadata.labels)` | `NOT (CASE WHEN product.metadata->'labels' IS NOT NULL THEN 'new' = ANY(ARRAY(SELECT jsonb_array_elements_text(product.metadata->'labels'))) END)` |
+| `product.metadata.labels.all(l, l != "new")` (anywhere) | `CASE WHEN product.metadata->'labels' IS NOT NULL THEN NOT EXISTS (...) END` |
+| `!product.items.exists(i, i.qty > 5)` | `NOT (TRUE IN (SELECT (i->>'qty')::numeric > 5 FROM jsonb_array_elements(product.items) AS i))` |
+| `product.items.all(i, i.qty < 10)` (anywhere) | `FALSE NOT IN (SELECT (i->>'qty')::numeric < 10 FROM jsonb_array_elements(product.items) AS i)` |
+| `!(product.metadata.brand == "Acme")` | `NOT (CASE WHEN jsonb_typeof(product.metadata->'brand') = 'null' THEN FALSE ELSE product.metadata->>'brand' = 'Acme' END)` |
+| `product.metadata.brand != "Acme"` (anywhere) | `CASE WHEN jsonb_typeof(product.metadata->'brand') = 'null' THEN TRUE ELSE product.metadata->>'brand' != 'Acme' END` |
+| `!(page.title in [])` | `NOT (CASE WHEN page->>'title' IS NOT NULL THEN FALSE END)` |
+| `size(doc.labels) == 0` | `jsonb_array_length(doc->'labels') = 0` (no `COALESCE`, which made a missing list 0) |
+
+The JSON null test (`IDialect.WriteJsonNullTest`) applies to a JSON value whose CEL type is `dyn`:
+`JSON_TYPE(x->'$.k') = 'NULL'` on MySQL, `json_type(x, '$.k') = 'null'` on SQLite,
+`json_type(x->'k') = 'NULL'` on DuckDB, `JSON_TYPE(JSON_QUERY(x, '$.k')) = 'null'` on BigQuery,
+`is_variant_null(variant_get(parse_json(x), '$.k'))` on Spark. MySQL's `JSON_OVERLAPS`/`MEMBER OF`
+and Spark's `array_contains` are NULL for a NULL list already and are not guarded
+(`IDialect.JsonListMembershipPropagatesNull`). MySQL 8.0 and 8.4 make a semijoin of
+`NOT (FALSE NOT IN (SELECT ... FROM JSON_TABLE(...)))` and of a `TRUE IN (...)` outside `NOT`
+that selects nothing, so on MySQL an any-of is written `(<form>) = TRUE` except directly under
+`NOT` (`TRUE IN`), at the top (`FALSE NOT IN`) and inside a guard's `CASE`
+(`IDialect.CompareAnyOfSubquery`). OpenSearch cannot tell a missing list from an empty one nor a
+JSON null from a missing key, so `!` of `exists()` over a list read from a JSON key, `==` or `in`
+of a `dyn` JSON value away from the top, and its `!=` throw "Unsupported dialect feature";
+`!(page.title in [])` is `page.title IS NOT NULL` there.
 
 ## CEL Expression Examples
 

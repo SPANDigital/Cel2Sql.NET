@@ -60,7 +60,7 @@ public class Cel2SqlObjectTypeTest
         Convert("product.price > 1.5", TestDialects.PostgreSql).Should().Be("product.price > 1.5");
         Convert("product.name == \"Widget\"", TestDialects.MySql).Should().Be("product.name = 'Widget'");
         Convert("product.tags.size() > 1", TestDialects.PostgreSql)
-            .Should().Be("COALESCE(jsonb_array_length(product.tags), 0) > 1");
+            .Should().Be("jsonb_array_length(product.tags) > 1");
     }
 
     [Fact]
@@ -182,10 +182,10 @@ public class Cel2SqlObjectTypeTest
         yield return Case(deeper, TestDialects.DuckDb, "(product.metadata->'a'->'b'->>'c') = 'x'");
         yield return Case(deeper, TestDialects.BigQuery,
             "JSON_VALUE(JSON_QUERY(JSON_QUERY(product.metadata, '$.a'), '$.b'), '$.c') = 'x'");
-        yield return Case(size, TestDialects.PostgreSql, "COALESCE(jsonb_array_length(product.tags), 0) > 1");
-        yield return Case(size, TestDialects.MySql, "COALESCE(JSON_LENGTH(product.tags), 0) > 1");
-        yield return Case(size, TestDialects.Sqlite, "COALESCE(json_array_length(product.tags), 0) > 1");
-        yield return Case(size, TestDialects.DuckDb, "COALESCE(json_array_length(product.tags), 0) > 1");
+        yield return Case(size, TestDialects.PostgreSql, "jsonb_array_length(product.tags) > 1");
+        yield return Case(size, TestDialects.MySql, "JSON_LENGTH(product.tags) > 1");
+        yield return Case(size, TestDialects.Sqlite, "json_array_length(product.tags) > 1");
+        yield return Case(size, TestDialects.DuckDb, "json_array_length(product.tags) > 1");
         // A JSON (not JSONB) column.
         yield return Case(json, TestDialects.PostgreSql, "product.attributes->>'size' = 'L'");
         yield return Case(json, TestDialects.MySql, "product.attributes->>'$.size' = 'L'");
@@ -247,10 +247,12 @@ public class Cel2SqlObjectTypeTest
             "EXISTS (SELECT 1 FROM json_array_elements(product.parts) AS p WHERE p->'sku' IS NOT NULL)");
         yield return Case(hasOne, TestDialects.MySql,
             "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE JSON_CONTAINS_PATH(i.value, 'one', '$.sku')) > 0");
+        // all() whose predicate reads a field of the element is FALSE NOT IN (SELECT p ...)
+        // (conformance SPEC.md, "Missing keys and JSON null").
         yield return Case(allNested, TestDialects.PostgreSql,
-            "NOT EXISTS (SELECT 1 FROM json_array_elements(product.parts) AS p WHERE NOT (p->'sku'->'code' IS NOT NULL))");
+            "FALSE NOT IN (SELECT p->'sku'->'code' IS NOT NULL FROM json_array_elements(product.parts) AS p)");
         yield return Case(allNested, TestDialects.DuckDb,
-            "NOT EXISTS (SELECT 1 FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p) WHERE NOT (json_exists(p, '$.sku.code')))");
+            "FALSE NOT IN (SELECT json_exists(p, '$.sku.code') FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p))");
         // An inner comprehension's variable of the same name hides the JSON element.
         yield return Case(shadowed, TestDialects.PostgreSql,
             "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i ? 'sku' AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS i WHERE i = 'a'))");
@@ -287,8 +289,10 @@ public class Cel2SqlObjectTypeTest
         const string src = "UNNEST(CAST(product.items AS JSON[])) AS _t(i)";
         yield return new object[] { "product.items.exists_one(i, i.color == \"red\")",
             "(SELECT COUNT(*) FROM " + src + " WHERE i->>'color' = 'red') = 1" };
+        // all() reads its predicate in a select list, FALSE NOT IN (SELECT p ...), where the
+        // comparison is the ELSE of the JSON null test and parenthesized.
         yield return new object[] { "product.items.all(i, i.color == \"red\")",
-            "NOT EXISTS (SELECT 1 FROM " + src + " WHERE NOT (i->>'color' = 'red'))" };
+            "FALSE NOT IN (SELECT CASE WHEN json_type(i->'color') = 'NULL' THEN FALSE ELSE (i->>'color') = 'red' END FROM " + src + ")" };
         yield return new object[] { "size(product.items.filter(i, i.color == \"red\")) > 0",
             "COALESCE(array_length(ARRAY(SELECT i FROM " + src + " WHERE i->>'color' = 'red')), 0) > 0" };
         yield return new object[] { "product.items.exists(i, i.color == \"red\" && i.size == \"M\")",
