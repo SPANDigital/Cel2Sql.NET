@@ -275,14 +275,22 @@ public class Cel2SqlLiteralEscapingTest
         sb.ToString().Should().Be("x + (n + 1) * INTERVAL '1 DAY'");
     }
 
-    [Fact]
-    public void SqliteSubtractingInterval_FlipsTheModifierSign()
+    /// <summary>
+    /// An unsigned integer quantity is written '+'||n||' days' (conformance
+    /// timestamps/interval_month) and its sign flipped; any other is written (n)||' days', its
+    /// sign its own, and negated as a whole: '+'||-3||' days' would be the modifier '+-3 days'.
+    /// </summary>
+    [Theory]
+    [InlineData("2", "datetime(ts, '-'||2||' days')")]
+    [InlineData("n", "datetime(ts, -(n)||' days')")]
+    [InlineData("-3", "datetime(ts, -(-3)||' days')")]
+    public void SqliteSubtractingInterval_FlipsTheModifierSign(string quantity, string expected)
     {
         var dialect = new SqliteDialect();
         var sb = new StringBuilder();
         dialect.WriteTimestampArithmetic(sb, "-",
             () => sb.Append("ts"),
-            () => dialect.WriteInterval(sb, () => sb.Append('n'), "DAY"));
-        sb.ToString().Should().Be("datetime(ts, '-'||n||' days')");
+            () => dialect.WriteInterval(sb, () => sb.Append(quantity), "DAY"));
+        sb.ToString().Should().Be(expected);
     }
 }

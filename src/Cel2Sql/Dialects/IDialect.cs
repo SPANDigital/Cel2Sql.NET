@@ -282,8 +282,38 @@ public interface IDialect
     /// <summary>Writes a duration/interval literal.</summary>
     void WriteDuration(StringBuilder w, long value, string unit);
 
-    /// <summary>Writes an INTERVAL expression from a variable.</summary>
+    /// <summary>
+    /// Writes <c>interval(n, UNIT)</c> (<see cref="Cel.SqlTypes.Interval"/>): <c>INTERVAL n UNIT</c>,
+    /// with <c>n</c> in parentheses unless it is an unsigned integer. <paramref name="unit"/> is
+    /// one of <see cref="Cel.SqlTypes.DateParts"/>; <paramref name="writeValue"/> writes an integer
+    /// literal as its digits.
+    /// </summary>
     void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit);
+
+    /// <summary>
+    /// Writes a function of the SQL date and time types (<see cref="Cel.SqlTypes"/>), with
+    /// <paramref name="args"/> writing its arguments in order. Throws
+    /// <see cref="Errors.ConversionException"/> with <see cref="Errors.ErrorMessages.UnsupportedDialectFeature"/>
+    /// where the dialect has no form for it.
+    /// </summary>
+    void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args);
+
+    /// <summary>
+    /// True when a date, time, datetime or timestamp plus or minus an interval is written with the infix
+    /// operator, <c>birthday + INTERVAL '1 MONTH'</c>, as the converter writes any arithmetic.
+    /// Otherwise it is written by <see cref="WriteDateIntervalArithmetic"/>.
+    /// </summary>
+    bool DateIntervalArithmeticIsInfix { get; }
+
+    /// <summary>
+    /// Writes a date, time, datetime or timestamp (<paramref name="dateType"/>:
+    /// <see cref="Cel.SqlTypes.DateName"/>, <see cref="Cel.SqlTypes.TimeName"/>,
+    /// <see cref="Cel.SqlTypes.DateTimeName"/> or <c>TIMESTAMP</c>) plus
+    /// (<paramref name="op"/> <c>+</c>) or minus (<c>-</c>) an interval, where
+    /// <see cref="DateIntervalArithmeticIsInfix"/> is false: OpenSearch <c>DATE_ADD(x, i)</c>,
+    /// SQLite <c>date(x, modifier)</c>.
+    /// </summary>
+    void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval);
 
     /// <summary>
     /// Writes the extraction of one field of a timestamp. <paramref name="part"/> is one of:

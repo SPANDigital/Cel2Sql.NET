@@ -436,6 +436,41 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     // --- Timestamps ---
 
     /// <summary>
+    /// OpenSearch forms of the SQL date and time functions: <c>DATE(s)</c>,
+    /// <c>CAST(s AS TIME)</c>, <c>CAST(s AS TIMESTAMP)</c> and <c>CURRENT_DATE()</c>. Time
+    /// zones are not supported, and neither are <c>date(y, m, d)</c> and
+    /// <c>datetime(date, time)</c>.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        switch (function)
+        {
+            case SqlDateTimeFunction.DateFromParts:
+            case SqlDateTimeFunction.DateTimeFromDateAndTime:
+            case SqlDateTimeFunction.CurrentDateTime:
+            case SqlDateTimeFunction.TimestampFromDateTime:
+                throw UnsupportedDateTimeFunction(function);
+            case SqlDateTimeFunction.CurrentDate:
+                w.Append("CURRENT_DATE()");
+                break;
+            default:
+                base.WriteSqlDateTimeFunction(w, function, args);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// False: the SQL plugin has no <c>+</c> or <c>-</c> between a date or time and an
+    /// interval (conformance SPEC.md, "OpenSearch", "Arithmetic and time"), so it is written
+    /// <c>DATE_ADD(x, INTERVAL n UNIT)</c>, as a timestamp and a duration are.
+    /// </summary>
+    public override bool DateIntervalArithmeticIsInfix => false;
+
+    /// <summary><c>DATE_ADD(x, i)</c> or <c>DATE_SUB(x, i)</c>.</summary>
+    public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval) =>
+        WriteTimestampArithmetic(w, op, writeDate, writeInterval);
+
+    /// <summary>
     /// Writes <c>INTERVAL n UNIT</c>. OpenSearch has no MILLISECOND unit, so millisecond
     /// durations are written in microseconds.
     /// </summary>

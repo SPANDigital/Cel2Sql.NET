@@ -356,6 +356,42 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     // --- Timestamps ---
 
     /// <summary>
+    /// MySQL forms of the SQL date and time functions: <c>CAST(s AS DATETIME)</c>,
+    /// <c>TIMESTAMP(d, t)</c>, and <c>CONVERT_TZ</c> for a zone (a timestamp is a
+    /// <c>DATETIME</c> holding UTC here, as cel2sql's own timestamp literals are). It has no
+    /// <c>make_date</c>.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        switch (function)
+        {
+            case SqlDateTimeFunction.DateFromParts:
+                throw UnsupportedDateTimeFunction(function);
+            case SqlDateTimeFunction.DateTime:
+                WriteCast(w, args[0], "DATETIME");
+                break;
+            case SqlDateTimeFunction.DateTimeFromDateAndTime:
+                WriteCall(w, "TIMESTAMP", args);
+                break;
+            case SqlDateTimeFunction.CurrentDateTime:
+                w.Append("CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', ");
+                args[0]();
+                w.Append(')');
+                break;
+            case SqlDateTimeFunction.TimestampFromDateTime:
+                w.Append("CONVERT_TZ(");
+                args[0]();
+                w.Append(", ");
+                args[1]();
+                w.Append(", '+00:00')");
+                break;
+            default:
+                base.WriteSqlDateTimeFunction(w, function, args);
+                break;
+        }
+    }
+
+    /// <summary>
     /// MySQL has no boolean type: TRUE is the integer 1 and <c>CAST(TRUE AS CHAR)</c> is
     /// <c>'1'</c>. CEL's <c>string(true)</c> is <c>"true"</c>, so the name is chosen with CASE.
     /// </summary>

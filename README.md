@@ -231,6 +231,48 @@ reads fields of them (`i.sku.code`). An object type may have a field of another 
 declared on the same builder; `Build()` throws for an object type that is not declared. The type
 is for type-checking only: an expression is translated, never evaluated.
 
+### SQL date and time types
+
+CEL has timestamps and durations, but no SQL `DATE`, `TIME`, `DATETIME` or `INTERVAL`.
+`AddSqlDateTypes()` declares them as CEL abstract types (`SqlTypes.Date`, `SqlTypes.Time`,
+`SqlTypes.DateTime`, `SqlTypes.Interval`, `SqlTypes.DatePart`; the names of the Go library's
+`sqltypes` package) together with what uses them, the conformance suite's `sql-datetime`
+environment:
+
+```csharp
+CelEnvironment env = CelEnvironment.NewBuilder()
+    .AddSqlDateTypes()
+    .AddVariable("birthday", SqlTypes.Date)
+    .AddVariable("fixed_time", SqlTypes.Time)
+    .AddVariable("scheduled_at", SqlTypes.DateTime)   // a date and time without a zone
+    .Build();
+
+Cel2SqlConverter.Convert(env.Compile("birthday + interval(1, MONTH) > date(\"2000-01-01\")"));
+// birthday + INTERVAL '1 MONTH' > DATE('2000-01-01')
+Cel2SqlConverter.Convert(env.Compile("scheduled_at.getMonth() == 0"));
+// EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+```
+
+| CEL | PostgreSQL | Notes |
+|---|---|---|
+| `date("2000-01-01")` | `DATE('2000-01-01')` | the same on every dialect |
+| `date(y, m, d)` | `make_date(y, m, d)` | `DATE(y, m, d)` on BigQuery, `date(printf(...))` on SQLite; MySQL and OpenSearch throw |
+| `time("09:00:00")` | `CAST('09:00:00' AS TIME)` | `time(...)` on SQLite; Spark throws |
+| `datetime("2024-01-15 09:30:00")` | `CAST(... AS TIMESTAMP)` | `DATETIME` on MySQL and BigQuery, `TIMESTAMP_NTZ` on Spark, `datetime(...)` on SQLite |
+| `datetime(d, t)` | `(d + t)` | `TIMESTAMP(d, t)` on MySQL, `DATETIME(d, t)` on BigQuery; Spark and OpenSearch throw |
+| `timestamp(dt, "Asia/Tokyo")` | `(dt AT TIME ZONE 'Asia/Tokyo')` | the instant the zone's clocks show `dt`: `CONVERT_TZ` on MySQL, `TIMESTAMP(dt, z)` on BigQuery, `to_utc_timestamp` on Spark; SQLite and OpenSearch throw |
+| `current_date()` | `CURRENT_DATE` | |
+| `current_datetime("UTC")` | `(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')` | SQLite and OpenSearch throw |
+| `interval(1, MONTH)` | `INTERVAL '1 MONTH'` | `INTERVAL 1 MONTH`; a quantity that is not an unsigned integer in parentheses; `'+'\|\|1\|\|' months'` on SQLite |
+| `birthday + interval(1, MONTH)` | `birthday + INTERVAL '1 MONTH'` | `DATE_ADD(...)` on OpenSearch, `date(birthday, '+'\|\|1\|\|' months')` on SQLite |
+
+The date parts are the constants `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE` and `SECOND`. `+` and `-`
+of a date, time, datetime or timestamp and an interval, `<`, `<=`, `>`, `>=` between two values of
+the same type, and the accessors `getFullYear()`, `getMonth()`, `getDayOfMonth()` (dates and
+datetimes) and `getMinutes()` (times and datetimes) are declared; the accessors count as they do
+for a timestamp. The quantity of an interval literal is written inline, in the parameterized
+conversion too, as a duration's is.
+
 ### OpenSearch Index Mappings
 
 OpenSearch is a search engine, not a relational database: its SQL has no arrays, no JSON

@@ -60,6 +60,13 @@ internal sealed class Converter
     internal const string TYPE_CONVERT_UINT = "uint";
     internal const string TYPE_CONVERT_DURATION = "duration";
     internal const string TYPE_CONVERT_TIMESTAMP = "timestamp";
+    // The functions of the SQL date and time types (SqlTypes, CelEnvironmentBuilder.AddSqlDateTypes).
+    internal const string SQL_DATE = "date";
+    internal const string SQL_TIME = "time";
+    internal const string SQL_DATETIME = "datetime";
+    internal const string SQL_CURRENT_DATE = "current_date";
+    internal const string SQL_CURRENT_DATETIME = "current_datetime";
+    internal const string SQL_INTERVAL = "interval";
     internal const string TIME_GET_FULL_YEAR = "getFullYear";
     internal const string TIME_GET_MONTH = "getMonth";
     internal const string TIME_GET_DATE = "getDate";
@@ -852,6 +859,12 @@ internal sealed class Converter
     private void VisitIdent(CelExprNode expr)
     {
         string name = expr.Ident().Name;
+        if (SqlTypes.IsDatePart(GetType(expr)))
+        {
+            // YEAR, MONTH, ... are the unit of interval(n, UNIT), not a value.
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "the date part " + name + " is only an argument of interval()");
+        }
         if (_comprehensionVars.Contains(name))
         {
             // The element of an enclosing comprehension, which shadows any column of that name.
@@ -1468,6 +1481,13 @@ internal sealed class Converter
             return;
         }
 
+        // A date, time, datetime or timestamp + interval (SqlTypes)
+        if ((SqlTypes.IsDateOrTime(lhsType) || IsTimestampType(lhsType)) && SqlTypes.IsInterval(rhsType))
+        {
+            CallDateIntervalOperation(expr, "+");
+            return;
+        }
+
         // List concatenation: || on arrays, JSON_MERGE_PRESERVE on MySQL
         if (IsListType(lhsType) && IsListType(rhsType))
         {
@@ -1495,6 +1515,13 @@ internal sealed class Converter
         if (IsTimestampType(lhsType) && IsDurationType(rhsType))
         {
             CallTimestampOperation(lhs, rhs, "-");
+            return;
+        }
+
+        // A date, time, datetime or timestamp - interval (SqlTypes)
+        if ((SqlTypes.IsDateOrTime(lhsType) || IsTimestampType(lhsType)) && SqlTypes.IsInterval(rhsType))
+        {
+            CallDateIntervalOperation(expr, "-");
             return;
         }
 
@@ -2281,6 +2308,12 @@ internal sealed class Converter
             case TYPE_CONVERT_UINT: CallCasting(expr); break;
             case TYPE_CONVERT_DURATION: CallDuration(expr); break;
             case TYPE_CONVERT_TIMESTAMP: CallTimestampFromString(expr); break;
+            case SQL_DATE:
+            case SQL_TIME:
+            case SQL_DATETIME:
+            case SQL_CURRENT_DATE:
+            case SQL_CURRENT_DATETIME: CallSqlDateTime(expr); break;
+            case SQL_INTERVAL: CallInterval(expr); break;
             case TIME_GET_FULL_YEAR:
             case TIME_GET_MONTH:
             case TIME_GET_DATE:
@@ -3215,13 +3248,114 @@ internal sealed class Converter
     // Timestamp Functions
     // ========================================================================
 
-    /// <summary>Converts timestamp("2024-01-01T00:00:00Z") to CAST(expr AS TIMESTAMP WITH TIME ZONE).</summary>
+    /// <summary>
+    /// Converts timestamp("2024-01-01T00:00:00Z") to CAST(expr AS TIMESTAMP WITH TIME ZONE), and
+    /// timestamp(datetime, zone) of a <see cref="SqlTypes.DateTime"/> to the dialect's
+    /// conversion of a local date and time in that zone (<c>(x AT TIME ZONE z)</c>).
+    /// </summary>
     private void CallTimestampFromString(CelExprNode expr)
     {
         CelCallNode call = expr.Call();
         CelExprNode arg = call.Args[0];
 
+        if (call.Args.Count == 2 && SqlTypes.IsDateOrTime(GetType(arg)))
+        {
+            CelExprNode zone = call.Args[1];
+            _dialect.WriteSqlDateTimeFunction(_str, SqlDateTimeFunction.TimestampFromDateTime,
+                new SqlWriter[] { () => Visit(arg), () => Visit(zone) });
+            return;
+        }
+        if (call.Args.Count != 1)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "timestamp() takes one argument, or a datetime and a time zone");
+        }
         _dialect.WriteTimestampCast(_str, () => Visit(arg));
+    }
+
+    /// <summary>
+    /// Converts a function of the SQL date and time types (<see cref="SqlTypes"/>):
+    /// <c>date(s)</c>, <c>date(y, m, d)</c>, <c>time(s)</c>, <c>datetime(s)</c>,
+    /// <c>datetime(d, t)</c>, <c>current_date()</c> and <c>current_datetime(z)</c>, through
+    /// <see cref="IDialect.WriteSqlDateTimeFunction"/>. A function of the same name that does not
+    /// give one of those types is not translated.
+    /// </summary>
+    private void CallSqlDateTime(CelExprNode expr)
+    {
+        CelCallNode call = expr.Call();
+        IReadOnlyList<CelExprNode> args = call.Args;
+        SqlDateTimeFunction? function = call.Target != null || !SqlTypes.IsDateOrTime(GetType(expr))
+            ? null
+            : (call.Function, args.Count) switch
+            {
+                (SQL_DATE, 1) => SqlDateTimeFunction.Date,
+                (SQL_DATE, 3) => SqlDateTimeFunction.DateFromParts,
+                (SQL_TIME, 1) => SqlDateTimeFunction.Time,
+                (SQL_DATETIME, 1) => SqlDateTimeFunction.DateTime,
+                (SQL_DATETIME, 2) => SqlDateTimeFunction.DateTimeFromDateAndTime,
+                (SQL_CURRENT_DATE, 0) => SqlDateTimeFunction.CurrentDate,
+                (SQL_CURRENT_DATETIME, 1) => SqlDateTimeFunction.CurrentDateTime,
+                _ => null,
+            };
+        if (function == null)
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedExpression,
+                    "unsupported function: " + call.Function);
+        }
+        _dialect.WriteSqlDateTimeFunction(_str, function.Value,
+            args.Select(a => (SqlWriter)(() => Visit(a))).ToList());
+    }
+
+    /// <summary>
+    /// Converts <c>interval(n, UNIT)</c> (<see cref="SqlTypes.Interval"/>) to the dialect's
+    /// interval. <c>UNIT</c> must be one of the date part constants (<see cref="SqlTypes.DateParts"/>),
+    /// which is written into the SQL as it is. An integer literal <c>n</c> is written inline,
+    /// in parameterized mode too, as a duration is.
+    /// </summary>
+    private void CallInterval(CelExprNode expr)
+    {
+        CelCallNode call = expr.Call();
+        if (call.Target != null || call.Args.Count != 2 || !SqlTypes.IsInterval(GetType(expr)))
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedExpression,
+                    "unsupported function: " + call.Function);
+        }
+        CelExprNode count = call.Args[0];
+        CelExprNode part = call.Args[1];
+        if (part.Kind != CelExprKind.Ident || !SqlTypes.IsDatePart(GetType(part))
+            || !SqlTypes.DateParts.Contains(part.Ident().Name))
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "interval() takes a date part constant: " + string.Join(", ", SqlTypes.DateParts));
+        }
+        string unit = part.Ident().Name;
+        if (count.Kind == CelExprKind.Constant && count.Constant().Kind == CelConstantKind.Int64Value)
+        {
+            long n = count.Constant().Int64Value;
+            _dialect.WriteInterval(_str, () => _str.Append(n.ToString(CultureInfo.InvariantCulture)), unit);
+            return;
+        }
+        _dialect.WriteInterval(_str, () => Visit(count), unit);
+    }
+
+    /// <summary>
+    /// Converts a date, time, datetime or timestamp plus or minus an interval: the infix
+    /// operator, written as any arithmetic is, or the dialect's own form
+    /// (<see cref="IDialect.DateIntervalArithmeticIsInfix"/>).
+    /// </summary>
+    private void CallDateIntervalOperation(CelExprNode expr, string op)
+    {
+        if (_dialect.DateIntervalArithmeticIsInfix)
+        {
+            VisitCallBinary(expr);
+            return;
+        }
+        CelCallNode call = expr.Call();
+        CelExprNode value = call.Args[0];
+        CelExprNode interval = call.Args[1];
+        CelTypeRef? type = GetType(value);
+        string dateType = IsTimestampType(type) ? "TIMESTAMP" : type!.Name!;
+        _dialect.WriteDateIntervalArithmetic(_str, op, dateType, () => Visit(value), () => Visit(interval));
     }
 
     /// <summary>Converts timestamp +/- duration to dialect timestamp arithmetic.</summary>

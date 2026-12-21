@@ -47,4 +47,10 @@ public enum CelTypeKind
 
     /// <summary>An object type (a table row), declared with <c>CelEnvironmentBuilder.AddObjectType</c>.</summary>
     Struct,
+
+    /// <summary>
+    /// An abstract type, known by its name (<see cref="CelTypeRef.Name"/>): the SQL date and
+    /// time types of <see cref="SqlTypes"/>.
+    /// </summary>
+    Abstract,
 }

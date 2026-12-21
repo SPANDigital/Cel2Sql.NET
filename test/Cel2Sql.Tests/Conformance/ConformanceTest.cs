@@ -173,7 +173,7 @@ public class ConformanceTest
     [InlineData("map<string>")]
     [InlineData("list<string")]
     [InlineData("object<product>")]
-    [InlineData("sql.date")]
+    [InlineData("sql.decimal")]
     public void MapTypeFailsLoudlyOnAnUnknownType(string name) =>
         Assert.Throws<NotSupportedException>(() => ConformanceEnvironments.MapType(name));
 

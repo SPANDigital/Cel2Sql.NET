@@ -300,6 +300,39 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     // --- Timestamps ---
 
+    /// <summary>
+    /// Spark SQL forms of the SQL date and time functions: <c>CAST(s AS TIMESTAMP_NTZ)</c>,
+    /// <c>current_date()</c>, <c>from_utc_timestamp(current_timestamp(), z)</c> and
+    /// <c>to_utc_timestamp(x, z)</c>. Spark before 4.1 has no <c>TIME</c> type, so
+    /// <c>time()</c> and <c>datetime(date, time)</c> throw.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        switch (function)
+        {
+            case SqlDateTimeFunction.Time:
+            case SqlDateTimeFunction.DateTimeFromDateAndTime:
+                throw UnsupportedDateTimeFunction(function);
+            case SqlDateTimeFunction.DateTime:
+                WriteCast(w, args[0], "TIMESTAMP_NTZ");
+                break;
+            case SqlDateTimeFunction.CurrentDate:
+                w.Append("current_date()");
+                break;
+            case SqlDateTimeFunction.CurrentDateTime:
+                w.Append("from_utc_timestamp(current_timestamp(), ");
+                args[0]();
+                w.Append(')');
+                break;
+            case SqlDateTimeFunction.TimestampFromDateTime:
+                WriteCall(w, "to_utc_timestamp", args);
+                break;
+            default:
+                base.WriteSqlDateTimeFunction(w, function, args);
+                break;
+        }
+    }
+
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
         if (part == "MILLISECOND")

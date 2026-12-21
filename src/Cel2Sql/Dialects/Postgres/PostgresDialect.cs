@@ -349,6 +349,33 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     // --- Timestamps ---
 
     /// <summary>
+    /// <c>make_date</c> takes <c>integer</c> parts and has no <c>bigint</c> overload, so a part
+    /// that is not an integer literal (a bound parameter or a column) is cast:
+    /// <c>make_date(CAST($1 AS INTEGER), ...)</c>. The other functions are the defaults.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        if (function != SqlDateTimeFunction.DateFromParts)
+        {
+            base.WriteSqlDateTimeFunction(w, function, args);
+            return;
+        }
+        w.Append("make_date(");
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (i > 0) w.Append(", ");
+            int start = w.Length;
+            args[i]();
+            if (!IsIntegerLiteral(w.ToString(start, w.Length - start)))
+            {
+                w.Insert(start, "CAST(");
+                w.Append(" AS INTEGER)");
+            }
+        }
+        w.Append(')');
+    }
+
+    /// <summary>
     /// Writes a PostgreSQL interval literal (<c>INTERVAL '1 HOUR'</c>). PostgreSQL requires
     /// the quantity and unit to be quoted; the unquoted <c>INTERVAL 1 HOUR</c> that MySQL
     /// and others accept is a syntax error here.

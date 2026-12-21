@@ -87,6 +87,35 @@ public sealed class CelEnvironmentBuilder
     }
 
     /// <summary>
+    /// Declares the SQL date and time types of <see cref="SqlTypes"/> and what uses them, as
+    /// the Go library's <c>sqltypes</c> types and its <c>sql-datetime</c> test environment do
+    /// (conformance capability <c>sql-date-types</c>). Variables are then declared with
+    /// <see cref="SqlTypes.Date"/>, <see cref="SqlTypes.Time"/> or <see cref="SqlTypes.DateTime"/>.
+    /// It declares:
+    /// <list type="bullet">
+    /// <item>the constants <c>YEAR</c>, <c>MONTH</c>, <c>DAY</c>, <c>HOUR</c>, <c>MINUTE</c> and
+    /// <c>SECOND</c>, of type <see cref="SqlTypes.DatePart"/>;</item>
+    /// <item>the functions <c>date(string)</c>, <c>date(int, int, int)</c>, <c>time(string)</c>,
+    /// <c>datetime(string)</c>, <c>datetime(date, time)</c>, <c>timestamp(datetime, string)</c>
+    /// (a date and time in a named zone), <c>interval(int, date_part)</c>,
+    /// <c>current_date()</c> and <c>current_datetime(string)</c> (now, in a named zone);</item>
+    /// <item><c>+</c> and <c>-</c> of a date, time, datetime or timestamp and an interval, and
+    /// <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c> and <c>&gt;=</c> between two dates, times or
+    /// datetimes (CEL's <c>==</c> and <c>!=</c> already apply);</item>
+    /// <item>the accessors <c>getFullYear()</c>, <c>getMonth()</c> and <c>getDayOfMonth()</c> of
+    /// a date or datetime, and <c>getMinutes()</c> of a time or datetime, with the meaning they
+    /// have for a CEL timestamp (<c>getMonth()</c> counts from 0).</item>
+    /// </list>
+    /// Call it once per builder. The functions need no implementation: the expression is only
+    /// type-checked and converted to SQL, never evaluated.
+    /// </summary>
+    public CelEnvironmentBuilder AddSqlDateTypes()
+    {
+        SqlTypes.Declare(this);
+        return this;
+    }
+
+    /// <summary>
     /// Declares an object type: a row of the table <paramref name="name"/>, with one field per
     /// column. A variable of this type is declared with
     /// <c>AddVariable(variable, CelVarType.Object(name))</c>, and then

@@ -282,6 +282,39 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     // --- Timestamps ---
 
+    /// <summary>
+    /// GoogleSQL forms of the SQL date and time functions: <c>DATE(y, m, d)</c>,
+    /// <c>CAST(s AS DATETIME)</c>, <c>DATETIME(d, t)</c>, <c>CURRENT_DATE()</c>,
+    /// <c>CURRENT_DATETIME(z)</c> and <c>TIMESTAMP(x, z)</c>.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        switch (function)
+        {
+            case SqlDateTimeFunction.DateFromParts:
+                WriteCall(w, "DATE", args);
+                break;
+            case SqlDateTimeFunction.DateTime:
+                WriteCast(w, args[0], "DATETIME");
+                break;
+            case SqlDateTimeFunction.DateTimeFromDateAndTime:
+                WriteCall(w, "DATETIME", args);
+                break;
+            case SqlDateTimeFunction.CurrentDate:
+                w.Append("CURRENT_DATE()");
+                break;
+            case SqlDateTimeFunction.CurrentDateTime:
+                WriteCall(w, "CURRENT_DATETIME", args);
+                break;
+            case SqlDateTimeFunction.TimestampFromDateTime:
+                WriteCall(w, "TIMESTAMP", args);
+                break;
+            default:
+                base.WriteSqlDateTimeFunction(w, function, args);
+                break;
+        }
+    }
+
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
         switch (part)
