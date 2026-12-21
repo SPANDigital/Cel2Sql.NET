@@ -299,11 +299,11 @@ public static class ConformanceCapabilities
         new Probe("regex", true,
             "matches() converts to the dialect's regex operator.",
             p => p.Converts("default", false, "name.matches(\"a+\")", "name ~ 'a+'")),
-        new Probe("matches-function", false,
-            "Cel.NET declares matches only as a member function, name.matches(re). The function " +
-            "form matches(name, re) is not in its standard library. Declaring it with AddFunction " +
-            "would not help: the converter accepts only the member form (\"matches() requires a target\").",
-            p => p.Converts("default", false, "matches(name, \"a+\")", "a+")),
+        new Probe("matches-function", true,
+            "Cel.NET declares matches only as a member function, name.matches(re); every " +
+            "CelEnvironment also declares the function form matches(string, string), and the " +
+            "converter translates it as the member form.",
+            p => p.Converts("default", false, "matches(name, \"a+\")", "name ~ 'a+'")),
         new Probe("format", true,
             "format() converts to FORMAT(); the member overload is declared with AddMemberFunction.",
             p => p.Converts("default", true, "\"%s!\".format([name]) == \"a!\"", "FORMAT(")),

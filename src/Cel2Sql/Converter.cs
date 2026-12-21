@@ -2478,15 +2478,30 @@ internal sealed class Converter
     }
 
     /// <summary>
-    /// Converts str.matches(regex) to dialect-specific regex match. <paramref name="negated"/>
-    /// (only where the dialect pushes negation down) writes its negation.
+    /// Converts str.matches(regex), or the function form matches(str, regex), to the
+    /// dialect-specific regex match. <paramref name="negated"/> (only where the dialect pushes
+    /// negation down) writes its negation.
     /// </summary>
     private void CallMatches(CelExprNode expr, bool negated = false)
     {
         CelCallNode call = expr.Call();
-        CelExprNode target = call.Target
-                ?? throw ConversionException.Of(ErrorMessages.InvalidArguments, "matches() requires a target");
-        CelExprNode pattern = call.Args[0];
+        CelExprNode target;
+        CelExprNode pattern;
+        if (call.Target != null && call.Args.Count == 1)
+        {
+            target = call.Target;
+            pattern = call.Args[0];
+        }
+        else if (call.Target == null && call.Args.Count == 2)
+        {
+            target = call.Args[0];
+            pattern = call.Args[1];
+        }
+        else
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                    "matches() takes a string and a pattern: s.matches(re) or matches(s, re)");
+        }
 
         if (!_dialect.SupportsRegex)
         {

@@ -469,7 +469,8 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > comprehension over the result of `map()` or `filter()` reads it as a derived table, because a
 > subquery in the argument of `JSON_TABLE` does not see the row's columns.
 
-> **Regex** &mdash; a `(?i)` pattern ignores case on every dialect that supports regex: `~*` on
+> **Regex** &mdash; the function form `matches(name, "a+")` is the member form `name.matches("a+")`;
+> Cel.NET does not declare it, so every `CelEnvironment` does. A `(?i)` pattern ignores case on every dialect that supports regex: `~*` on
 > PostgreSQL, `REGEXP_LIKE(x, p, 'i')` on MySQL (whose `REGEXP` follows the column's collation),
 > the `'i'` option of `regexp_matches` on DuckDB, and the flag kept in the pattern on BigQuery and
 > Spark, whose engines read it. A pattern that is not a literal, such as a column

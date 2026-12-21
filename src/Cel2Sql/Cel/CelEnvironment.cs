@@ -68,8 +68,8 @@ public sealed class CelEnvironmentBuilder
     /// <summary>
     /// Declares a global (free-standing) function overload: <c>name(args...)</c>. Use it for
     /// a call the CEL standard library does not declare but the converter translates, such as
-    /// the casts <c>int(bool)</c> and <c>bool(int)</c>, or the function form
-    /// <c>matches(string, string)</c>. An overload added to a standard function name is
+    /// the casts <c>int(bool)</c> and <c>bool(int)</c>. (The function form
+    /// <c>matches(string, string)</c> is declared by <see cref="Build"/>.) An overload added to a standard function name is
     /// added beside the standard ones. The function needs no implementation: the expression
     /// is only type-checked and converted to SQL, never evaluated.
     /// </summary>
@@ -181,25 +181,44 @@ public sealed class CelEnvironmentBuilder
     }
 
     /// <summary>
-    /// Builds the environment. The standard library and macros are included by default.
+    /// Builds the environment. The standard library and macros are included by default, and
+    /// the function form <c>matches(string, string)</c>, which Cel.NET's standard library lacks.
     /// </summary>
     /// <exception cref="InvalidOperationException">A variable, field or function uses an
     /// object type that is not declared with <c>AddObjectType</c>.</exception>
     public CelEnvironment Build()
     {
+        // A caller that declared the function form itself (AddFunction("matches", ...)) keeps
+        // its own declaration.
+        bool declared = _decls.Any(d => d.Name == "matches" && d.Function != null
+            && d.Function.Overloads.Any(o => !o.IsInstanceFunction && o.Params.Count == 2));
+        Decl[] decls = declared ? _decls.ToArray() : _decls.Prepend(MatchesFunction).ToArray();
         if (_objectTypes.Count == 0)
         {
             RequireDeclared(null);
-            return new(Env.NewEnv(new[] { EnvOptions.Declarations(_decls.ToArray()) }));
+            return new(Env.NewEnv(new[] { EnvOptions.Declarations(decls) }));
         }
         var provider = new ObjectTypeProvider(ProtoTypeRegistry.NewRegistry(), _objectTypes);
         RequireDeclared(provider);
         return new(Env.NewEnv(new[]
         {
             EnvOptions.CustomTypeProvider(provider),
-            EnvOptions.Declarations(_decls.ToArray()),
+            EnvOptions.Declarations(decls),
         }));
     }
+
+    /// <summary>
+    /// The function form <c>matches(string, string) -&gt; bool</c>, which the CEL language
+    /// definition gives beside the member form <c>string.matches(string)</c> and cel-go
+    /// declares (overload <c>matches</c>), but Cel.NET's standard library does not. Every
+    /// environment declares it (conformance capability <c>matches-function</c>).
+    /// </summary>
+    private static readonly Decl MatchesFunction = Decls.NewFunction("matches", new[]
+    {
+        Decls.NewOverload("matches",
+            new List<ProtoType> { Decls.NewPrimitiveType(ProtoType.Types.PrimitiveType.String), Decls.NewPrimitiveType(ProtoType.Types.PrimitiveType.String) },
+            Decls.NewPrimitiveType(ProtoType.Types.PrimitiveType.Bool)),
+    });
 
     /// <summary>
     /// Fails when a declaration names an object type the environment cannot resolve, which
