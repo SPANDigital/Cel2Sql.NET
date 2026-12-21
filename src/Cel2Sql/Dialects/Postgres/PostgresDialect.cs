@@ -174,6 +174,18 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><c>CARDINALITY(x)</c>, as for a split: NULL for a NULL list, 0 for an empty one.</summary>
+    public override void WriteListLength(StringBuilder w, SqlWriter writeExpr) => WriteSplitLength(w, writeExpr);
+
+    /// <summary>True: <c>v = ANY(NULL)</c> is NULL.</summary>
+    public override bool ListMembershipPropagatesNull => true;
+
+    /// <summary>
+    /// True: <c>v = ANY(ARRAY(SELECT jsonb_array_elements_text(...)))</c> is NULL for a list
+    /// that holds a JSON null and not <c>v</c>.
+    /// </summary>
+    public override bool CoalescesJsonListMembership => true;
+
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
         writeArray();
@@ -443,18 +455,25 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append("CAST(").Append(value).Append(" AS INTEGER)");
     }
 
+    /// <summary>
+    /// <c>regexp_split_to_array(s, '***=' || d)</c>: the director <c>***=</c> makes the rest of
+    /// the pattern a literal string, and the delimiter is concatenated, so that it is written
+    /// and bound as anywhere else. <c>STRING_TO_ARRAY</c> gives <c>{}</c> for an empty string,
+    /// where CEL gives <c>[""]</c>, and does not split at an empty delimiter (conformance
+    /// SPEC.md, "Splitting a string").
+    /// </summary>
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
     {
-        w.Append("STRING_TO_ARRAY(");
+        w.Append("regexp_split_to_array(");
         writeStr();
-        w.Append(", ");
+        w.Append(", '***=' || ");
         writeDelim();
         w.Append(')');
     }
 
     /// <summary>
     /// 0 and 1: <c>CASE WHEN s IS NOT NULL THEN ARRAY[]::text[] | ARRAY[s] END</c>. 2 or more:
-    /// <c>STRING_TO_ARRAY</c> has no limit, so where the whole split <c>A</c> has more than
+    /// the split (<see cref="WriteSplit"/>) has no limit, so where the whole split <c>A</c> has more than
     /// <c>n</c> pieces the first <c>n - 1</c> are kept and the rest joined back with the
     /// delimiter as the last: <c>CASE WHEN CARDINALITY(A) &gt; n THEN (A)[1:n-1] ||
     /// ARRAY_TO_STRING((A)[n:], d) ELSE A END</c> (conformance SPEC.md, "Splitting a string").

@@ -466,9 +466,23 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override bool DateIntervalArithmeticIsInfix => false;
 
-    /// <summary><c>DATE_ADD(x, i)</c> or <c>DATE_SUB(x, i)</c>.</summary>
-    public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval) =>
+    /// <summary>
+    /// <c>DATE_ADD(x, i)</c> or <c>DATE_SUB(x, i)</c>; for a time
+    /// <c>CAST(DATE_ADD(x, i) AS TIME)</c>, since <c>DATE_ADD</c> of a <c>TIME</c> is a
+    /// <c>TIMESTAMP</c> on the current day, which equals no <c>TIME</c> (conformance SPEC.md,
+    /// "Intervals", Times).
+    /// </summary>
+    public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)
+    {
+        if (dateType != Cel.SqlTypes.TimeName)
+        {
+            WriteTimestampArithmetic(w, op, writeDate, writeInterval);
+            return;
+        }
+        w.Append("CAST(");
         WriteTimestampArithmetic(w, op, writeDate, writeInterval);
+        w.Append(" AS TIME)");
+    }
 
     /// <summary>
     /// Writes <c>INTERVAL n UNIT</c>. OpenSearch has no MILLISECOND unit, so millisecond
@@ -631,6 +645,12 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     /// must be the same, but found [LONG, INTEGER]").
     /// </summary>
     public override bool CastsIndexOfOffsetSum => true;
+
+    /// <summary>
+    /// True: the branches of a <c>CASE</c> must have one type, and an int column is a
+    /// <c>LONG</c>, an integer literal an <c>INTEGER</c> (conformance SPEC.md, "Conditionals").
+    /// </summary>
+    public override bool UniformCaseTypes => true;
 
     /// <summary>
     /// Writes <c>0 - x</c>: a unary minus of anything but a number literal does not parse ("err

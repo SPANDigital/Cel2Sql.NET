@@ -88,9 +88,11 @@ public class Cel2SqlSqlDateTypesTest
 
         yield return new object[] { TestDialects.PostgreSql, "fixed_time == time(\"09:00:00\")", "fixed_time = CAST('09:00:00' AS TIME)" };
         yield return new object[] { TestDialects.MySql, "fixed_time == time(\"09:00:00\")", "fixed_time = CAST('09:00:00' AS TIME)" };
-        yield return new object[] { TestDialects.Sqlite, "fixed_time == time(\"09:00:00\")", "fixed_time = time('09:00:00')" };
+        yield return new object[] { TestDialects.Sqlite, "fixed_time == time(\"09:00:00\")", "fixed_time = TIME('09:00:00')" };
         yield return new object[] { TestDialects.BigQuery, "fixed_time == time(\"09:00:00\")", "fixed_time = CAST('09:00:00' AS TIME)" };
         yield return new object[] { OpenSearch, "fixed_time == time(\"09:00:00\")", "fixed_time = CAST('09:00:00' AS TIME)" };
+        // Spark has a TIME type from 4.1 (conformance SPEC.md, "Intervals", Times).
+        yield return new object[] { TestDialects.Spark, "fixed_time == time(\"09:00:00\")", "fixed_time = CAST('09:00:00' AS TIME)" };
 
         yield return new object[] { TestDialects.PostgreSql, "scheduled_at == datetime(\"2024-01-15 09:30:00\")", "scheduled_at = CAST('2024-01-15 09:30:00' AS TIMESTAMP)" };
         yield return new object[] { TestDialects.MySql, "scheduled_at == datetime(\"2024-01-15 09:30:00\")", "scheduled_at = CAST('2024-01-15 09:30:00' AS DATETIME)" };
@@ -135,7 +137,6 @@ public class Cel2SqlSqlDateTypesTest
     [Theory]
     [InlineData(TestDialects.MySql, "birthday == date(2000, 1, 2)")]
     [InlineData(OpenSearch, "birthday == date(2000, 1, 2)")]
-    [InlineData(TestDialects.Spark, "fixed_time == time(\"09:00:00\")")]
     [InlineData(TestDialects.Spark, "scheduled_at == datetime(birthday, fixed_time)")]
     [InlineData(OpenSearch, "scheduled_at == datetime(birthday, fixed_time)")]
     [InlineData(TestDialects.Sqlite, "scheduled_at < current_datetime(\"UTC\")")]
@@ -154,7 +155,12 @@ public class Cel2SqlSqlDateTypesTest
         yield return new object[] { TestDialects.PostgreSql, plusLiteral, "fixed_time + INTERVAL '30 MINUTE' = fixed_time" };
         yield return new object[] { TestDialects.MySql, plusLiteral, "fixed_time + INTERVAL 30 MINUTE = fixed_time" };
         yield return new object[] { TestDialects.Sqlite, plusLiteral, "time(fixed_time, '+'||30||' minutes') = fixed_time" };
-        yield return new object[] { OpenSearch, plusLiteral, "DATE_ADD(fixed_time, INTERVAL 30 MINUTE) = fixed_time" };
+        // A time: OpenSearch casts DATE_ADD's TIMESTAMP back, BigQuery has TIME_ADD (conformance
+        // SPEC.md, "Intervals", Times).
+        yield return new object[] { OpenSearch, plusLiteral, "CAST(DATE_ADD(fixed_time, INTERVAL 30 MINUTE) AS TIME) = fixed_time" };
+        yield return new object[] { TestDialects.BigQuery, plusLiteral, "TIME_ADD(fixed_time, INTERVAL 30 MINUTE) = fixed_time" };
+        yield return new object[] { TestDialects.Spark, plusLiteral, "fixed_time + INTERVAL 30 MINUTE = fixed_time" };
+        yield return new object[] { TestDialects.BigQuery, "fixed_time - interval(n, MINUTE) < fixed_time", "TIME_SUB(fixed_time, INTERVAL n MINUTE) < fixed_time" };
 
         const string minusColumn = "scheduled_at - interval(n, DAY) < scheduled_at";
         yield return new object[] { TestDialects.PostgreSql, minusColumn, "scheduled_at - (n) * INTERVAL '1 DAY' < scheduled_at" };

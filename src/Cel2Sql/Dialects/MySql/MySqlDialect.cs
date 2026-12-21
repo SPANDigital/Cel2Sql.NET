@@ -205,6 +205,34 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><c>JSON_LENGTH(x)</c>: NULL for a NULL list, 0 for an empty one.</summary>
+    public override void WriteListLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("JSON_LENGTH(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>True: <c>JSON_OVERLAPS(JSON_ARRAY(x), NULL)</c> is NULL.</summary>
+    public override bool ListMembershipPropagatesNull => true;
+
+    /// <summary>True: <c>JSON_OVERLAPS(JSON_ARRAY(NULL), list)</c> is false for a list of values.</summary>
+    public override bool ArrayMembershipIsNullSafe => true;
+
+    /// <summary><c>x &lt;=&gt; v</c> and <c>NOT (x &lt;=&gt; v)</c>.</summary>
+    public override void WriteNullSafeComparison(StringBuilder w, bool negate, SqlWriter writeLhs, SqlWriter writeRhs) =>
+        WriteSpaceshipComparison(w, negate, writeLhs, writeRhs);
+
+    /// <summary>Writes <c>x &lt;=&gt; v</c>, or <c>NOT (x &lt;=&gt; v)</c> with <paramref name="negate"/>; Spark shares it.</summary>
+    internal static void WriteSpaceshipComparison(StringBuilder w, bool negate, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        if (negate) w.Append("NOT (");
+        writeLhs();
+        w.Append(" <=> ");
+        writeRhs();
+        if (negate) w.Append(')');
+    }
+
     public override void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr)
     {
         w.Append("COALESCE(JSON_LENGTH(");

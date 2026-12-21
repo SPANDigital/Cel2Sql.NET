@@ -18,7 +18,7 @@ public class Cel2SqlComprehensionTest
     {
         // filter: JSON_ARRAYAGG over JSON_TABLE ... AS x, the element is x.value
         yield return Case("filter", "string_list.filter(x, x != \"bad\")", TestDialects.MySql,
-            "(SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value != 'bad')");
+            "(SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad'))");
 
         // map_transform: JSON_ARRAYAGG with the transform
         yield return Case("map_transform", "string_list.map(x, x + \"_suffix\")", TestDialects.MySql,
@@ -27,11 +27,11 @@ public class Cel2SqlComprehensionTest
         // all() over the result of filter() on MySQL: the filtered elements are a derived
         // table, because a subquery in the argument of JSON_TABLE does not see the row.
         yield return Case("filter_then_all", "string_list.filter(x, x != \"bad\").all(y, y == \"good\")", TestDialects.MySql,
-            "(SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value != 'bad') AS y WHERE NOT (y.value = 'good')) = 0");
+            "(SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad')) AS y WHERE NOT (y.value <=> 'good')) = 0");
 
         // A derived table over a derived table: map() of filter(), then exists().
         yield return Case("filter_map_exists", "string_list.filter(x, x != \"bad\").map(y, y + \"!\").exists(z, z == \"good!\")", TestDialects.MySql,
-            "(SELECT COUNT(*) FROM (SELECT CONCAT(y.value, '!') AS value FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value != 'bad') AS y) AS z WHERE z.value = 'good!') > 0");
+            "(SELECT COUNT(*) FROM (SELECT CONCAT(y.value, '!') AS value FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad')) AS y) AS z WHERE z.value = 'good!') > 0");
 
         // The iteration variable shadows a column of the same name.
         yield return Case("shadowing", "string_list.exists(name, name == \"a\")", TestDialects.Sqlite,

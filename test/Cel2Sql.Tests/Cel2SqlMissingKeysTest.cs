@@ -41,7 +41,7 @@ public class Cel2SqlMissingKeysTest
         // Under NOT, an operand of OR is not at the top.
         yield return Case("product", "!(product.metadata.brand == \"Acme\" || product.name == \"Thing\")", TestDialects.PostgreSql,
             "NOT (CASE WHEN jsonb_typeof(product.metadata->'brand') = 'null' THEN FALSE ELSE product.metadata->>'brand' = 'Acme' END"
-            + " OR product.name = 'Thing')");
+            + " OR product.name IS NOT DISTINCT FROM 'Thing')");
         // all() over a list of objects is FALSE NOT IN wherever it is, the top included.
         yield return Case("product", "product.items.all(i, i.qty < 10) && product.price > 1.0", TestDialects.PostgreSql,
             "FALSE NOT IN (SELECT (i->>'qty')::numeric < 10 FROM " + PgItems + ") AND product.price > 1.0");

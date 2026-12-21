@@ -161,6 +161,9 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(']');
     }
 
+    /// <summary><c>array_length(x)</c>, as for a split: NULL for a NULL list, 0 for an empty one.</summary>
+    public override void WriteListLength(StringBuilder w, SqlWriter writeExpr) => WriteSplitLength(w, writeExpr);
+
     public override void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr)
     {
         w.Append("COALESCE(array_length(");

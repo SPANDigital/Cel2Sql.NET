@@ -161,6 +161,14 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     /// table as an empty one (GoogleSQL data types, "NULLs and the array type"), whose
     /// <c>ARRAY_LENGTH</c> is 0, and <c>ARRAY(SELECT ...)</c> is never NULL.
     /// </summary>
+    /// <summary>False: BigQuery stores a NULL array as an empty one.</summary>
+    public override bool ListColumnsMayBeNull => false;
+
+    /// <summary>
+    /// True: <c>v IN UNNEST(...)</c> is NULL for a list that holds a null and not <c>v</c>.
+    /// </summary>
+    public override bool CoalescesJsonListMembership => true;
+
     public override void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr)
     {
         w.Append("ARRAY_LENGTH(");
@@ -275,6 +283,22 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     /// <c>CAST(s AS DATETIME)</c>, <c>DATETIME(d, t)</c>, <c>CURRENT_DATE()</c>,
     /// <c>CURRENT_DATETIME(z)</c> and <c>TIMESTAMP(x, z)</c>.
     /// </summary>
+    /// <summary>
+    /// False: BigQuery's interval operators take a <c>DATE</c>, a <c>DATETIME</c> or a
+    /// <c>TIMESTAMP</c>, not a <c>TIME</c> (conformance SPEC.md, "Intervals", Times).
+    /// </summary>
+    public override bool TimeIntervalArithmeticIsInfix => false;
+
+    /// <summary><c>TIME_ADD(x, i)</c> or <c>TIME_SUB(x, i)</c>; only a time is written here.</summary>
+    public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)
+    {
+        w.Append(op == "-" ? "TIME_SUB(" : "TIME_ADD(");
+        writeDate();
+        w.Append(", ");
+        writeInterval();
+        w.Append(')');
+    }
+
     public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
     {
         switch (function)

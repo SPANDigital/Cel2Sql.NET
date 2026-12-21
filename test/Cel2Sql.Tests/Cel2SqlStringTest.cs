@@ -80,11 +80,11 @@ public class Cel2SqlStringTest
     /// split 0, where CEL fails on null.split(); on PostgreSQL it is CARDINALITY, as
     /// ARRAY_LENGTH(a, 1) is NULL for an empty array (conformance SPEC.md, "Splitting a
     /// string"). The size of a split with a limit takes the same form (conformance
-    /// strings/split_limit_*). The size of an array column keeps its COALESCE (Cel2SqlArrayTest).
+    /// strings/split_limit_*). The size of a list column takes none either (Cel2SqlArrayTest).
     /// </summary>
     [Theory]
     [InlineData("size(name.split(\" \")) < 1", TestDialects.PostgreSql,
-        "CARDINALITY(STRING_TO_ARRAY(name, ' ')) < 1")]
+        "CARDINALITY(regexp_split_to_array(name, '***=' || ' ')) < 1")]
     [InlineData("size(name.split(\" \")) < 1", TestDialects.DuckDb,
         "array_length(STRING_SPLIT(name, ' ')) < 1")]
     [InlineData("size(name.split(\" \")) < 1", TestDialects.BigQuery,
