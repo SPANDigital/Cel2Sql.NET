@@ -319,6 +319,25 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(' ').Append(unit);
     }
 
+    /// <summary>
+    /// <c>INTERVAL n UNIT</c> for an unsigned integer literal, and the quantity in parentheses
+    /// otherwise, <c>INTERVAL (-2) DAY</c>, <c>INTERVAL (age - 19) DAY</c>,
+    /// <c>INTERVAL ($1) DAY</c>: DuckDB rejects <c>INTERVAL -2 DAY</c> and <c>INTERVAL $1 DAY</c>
+    /// as syntax errors (conformance SPEC.md, "Intervals").
+    /// </summary>
+    public override void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
+    {
+        w.Append("INTERVAL ");
+        int start = w.Length;
+        writeValue();
+        if (!IsUnsignedInteger(w, start))
+        {
+            w.Insert(start, '(');
+            w.Append(')');
+        }
+        w.Append(' ').Append(unit);
+    }
+
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
         if (part == "MILLISECOND")
@@ -358,13 +377,31 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// 0 and 1: <c>CASE WHEN s IS NOT NULL THEN []::text[] | [s] END</c>. 2 or more:
+    /// <c>STRING_SPLIT</c> has no limit, so where the whole split <c>A</c> has more than
+    /// <c>n</c> pieces the first <c>n - 1</c> are kept and the rest joined back with the
+    /// delimiter as the last: <c>CASE WHEN array_length(A) &gt; n THEN A[1:n-1] ||
+    /// [array_to_string(A[n:], d)] ELSE A END</c> (conformance SPEC.md, "Splitting a string").
+    /// </summary>
     public override void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit)
     {
-        w.Append("STRING_SPLIT(");
-        writeStr();
-        w.Append(", ");
+        if (limit <= 1)
+        {
+            WriteSplitOfAtMostOne(w, writeStr, limit, "[]::text[]", "[", "]");
+            return;
+        }
+        w.Append("CASE WHEN array_length(");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(") > ").Append(limit).Append(" THEN ");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append("[1:").Append(limit - 1).Append("] || [array_to_string(");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append('[').Append(limit).Append(":], ");
         writeDelim();
-        w.Append(")[1:").Append(limit).Append(']');
+        w.Append(")] ELSE ");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(" END");
     }
 
     public override void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim)

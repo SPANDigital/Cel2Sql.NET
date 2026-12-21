@@ -295,10 +295,12 @@ public interface IDialect
     void WriteDuration(StringBuilder w, long value, string unit);
 
     /// <summary>
-    /// Writes <c>interval(n, UNIT)</c> (<see cref="Cel.SqlTypes.Interval"/>): <c>INTERVAL n UNIT</c>,
-    /// with <c>n</c> in parentheses unless it is an unsigned integer. <paramref name="unit"/> is
-    /// one of <see cref="Cel.SqlTypes.DateParts"/>; <paramref name="writeValue"/> writes an integer
-    /// literal as its digits.
+    /// Writes <c>interval(n, UNIT)</c> (<see cref="Cel.SqlTypes.Interval"/>) in the form the
+    /// dialect needs for a literal of either sign, an expression or a parameter (conformance
+    /// SPEC.md, "Intervals"): <c>INTERVAL -2 DAY</c>, <c>INTERVAL age - 19 DAY</c> by default.
+    /// <paramref name="unit"/> is one of <see cref="Cel.SqlTypes.DateParts"/>;
+    /// <paramref name="writeValue"/> writes the quantity as any value is written, an integer
+    /// literal as its digits, or a placeholder in the parameterized conversion.
     /// </summary>
     void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit);
 
@@ -390,7 +392,15 @@ public interface IDialect
     /// <summary>Writes a string split expression.</summary>
     void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
 
-    /// <summary>Writes a string split expression with a limit.</summary>
+    /// <summary>
+    /// Writes CEL's <c>split(s, d, limit)</c> for a literal limit of 0 or more: at most
+    /// <paramref name="limit"/> pieces, the last holding the rest of the string (conformance
+    /// SPEC.md, "Splitting a string", "A limit"). 0 is the empty list and 1 the list of
+    /// <c>s</c>, each NULL where <c>s</c> is; 2 or more keep the rest of the string in the last
+    /// piece. The converter writes a negative limit with <see cref="WriteSplit"/>, and refuses a
+    /// limit that is not a literal. The delimiter is written, and bound in the parameterized
+    /// conversion, each time the form needs it.
+    /// </summary>
     void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit);
 
     /// <summary>Writes an array join expression.</summary>

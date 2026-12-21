@@ -263,15 +263,20 @@ Cel2SqlConverter.Convert(env.Compile("scheduled_at.getMonth() == 0"));
 | `timestamp(dt, "Asia/Tokyo")` | `(dt AT TIME ZONE 'Asia/Tokyo')` | the instant the zone's clocks show `dt`: `CONVERT_TZ` on MySQL, `TIMESTAMP(dt, z)` on BigQuery, `to_utc_timestamp` on Spark; SQLite and OpenSearch throw |
 | `current_date()` | `CURRENT_DATE` | |
 | `current_datetime("UTC")` | `(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')` | SQLite and OpenSearch throw |
-| `interval(1, MONTH)` | `INTERVAL '1 MONTH'` | `INTERVAL 1 MONTH`; a quantity that is not an unsigned integer in parentheses; `'+'\|\|1\|\|' months'` on SQLite |
+| `interval(1, MONTH)` | `INTERVAL '1 MONTH'` | `INTERVAL 1 MONTH`; `'+'\|\|1\|\|' months'` on SQLite |
+| `interval(-2, DAY)` | `INTERVAL '-2 DAY'` | `INTERVAL -2 DAY`; `INTERVAL (-2) DAY` on DuckDB; `(-2)\|\|' days'` on SQLite |
+| `interval(age - 19, DAY)` | `(age - 19) * INTERVAL '1 DAY'` | `INTERVAL age - 19 DAY` on MySQL, BigQuery and OpenSearch; `INTERVAL (age - 19) DAY` on DuckDB; `(age - 19) * INTERVAL 1 DAY` on Spark; `(age - 19)\|\|' days'` on SQLite |
 | `birthday + interval(1, MONTH)` | `birthday + INTERVAL '1 MONTH'` | `DATE_ADD(...)` on OpenSearch, `date(birthday, '+'\|\|1\|\|' months')` on SQLite |
+| `birthday - interval(-2, DAY)` | `birthday - INTERVAL '-2 DAY'` | `DATE_SUB(...)` on OpenSearch, `date(birthday, -(-2)\|\|' days')` on SQLite |
 
 The date parts are the constants `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE` and `SECOND`. `+` and `-`
 of a date, time, datetime or timestamp and an interval, `<`, `<=`, `>`, `>=` between two values of
 the same type, and the accessors `getFullYear()`, `getMonth()`, `getDayOfMonth()` (dates and
 datetimes) and `getHours()`, `getMinutes()` and `getSeconds()` (times and datetimes) are declared; the accessors count as they do
-for a timestamp. The quantity of an interval literal is written inline, in the parameterized
-conversion too, as a duration's is.
+for a timestamp. The quantity of an interval is bound in the parameterized conversion, a literal
+too: `($1) * INTERVAL '1 MONTH'` on PostgreSQL, `INTERVAL ? MONTH` on MySQL, `INTERVAL ($1) MONTH`
+on DuckDB, `(?) * INTERVAL 1 MONTH` on Spark, `(?)||' months'` on SQLite (conformance SPEC.md,
+"Intervals").
 
 ### OpenSearch Index Mappings
 
@@ -423,6 +428,15 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `CARDINALITY(STRING_TO_ARRAY(name, ' '))` on PostgreSQL (`ARRAY_LENGTH(a, 1)` is NULL for an
 > empty array), `array_length(STRING_SPLIT(...))` on DuckDB, `ARRAY_LENGTH(SPLIT(...))` on
 > BigQuery and `size(split(...))` on Spark (conformance SPEC.md, "Splitting a string").
+>
+> `split(d, n)` takes an integer literal `n`, written into the SQL as a number; any other limit
+> throws ("Unsupported expression type"). A negative limit is no limit; 0 is
+> `CASE WHEN s IS NOT NULL THEN ARRAY[]::text[] END` and 1 `CASE WHEN s IS NOT NULL THEN ARRAY[s] END`
+> (the empty list and the list of `s` in each dialect's form); 2 or more keep the rest of the
+> string in the last piece: `split(s, d, n)` on Spark, and elsewhere
+> `CASE WHEN CARDINALITY(A) > n THEN (A)[1:n-1] || ARRAY_TO_STRING((A)[n:], d) ELSE A END` with
+> `A` the split without a limit (DuckDB and BigQuery in their own forms). The delimiter is bound
+> each time it is written.
 
 > **Not on SQLite** &mdash; list concatenation (`a + b` on lists), `reverse()` and `lastIndexOf()`
 > throw a `ConversionException` ("Unsupported operation") on SQLite: its lists are JSON text and it

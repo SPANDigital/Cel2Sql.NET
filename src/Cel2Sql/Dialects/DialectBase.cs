@@ -45,6 +45,33 @@ public abstract class DialectBase : IDialect
     public abstract void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle);
     public abstract void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
     public abstract void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit);
+
+    /// <summary>
+    /// The split of <c>s</c> with a limit of 0 or 1 (conformance SPEC.md, "Splitting a
+    /// string", "A limit"): <c>CASE WHEN s IS NOT NULL THEN &lt;list&gt; END</c>, with
+    /// <paramref name="emptyList"/> for 0 and <paramref name="listOpen"/> <c>s</c>
+    /// <paramref name="listClose"/> for 1, so the list is NULL where <c>s</c> is, as CEL fails
+    /// on <c>null.split(d, n)</c>. The delimiter is not written.
+    /// </summary>
+    protected static void WriteSplitOfAtMostOne(StringBuilder w, SqlWriter writeStr, long limit,
+        string emptyList, string listOpen, string listClose)
+    {
+        w.Append("CASE WHEN ");
+        writeStr();
+        w.Append(" IS NOT NULL THEN ");
+        if (limit == 0)
+        {
+            w.Append(emptyList);
+        }
+        else
+        {
+            w.Append(listOpen);
+            writeStr();
+            w.Append(listClose);
+        }
+        w.Append(" END");
+    }
+
     public abstract void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim);
     public abstract void WriteFormat(StringBuilder w, string formatSpec, IReadOnlyList<SqlWriter> writeArgs);
     public abstract void WriteUnnest(StringBuilder w, SqlWriter writeSource);
@@ -412,21 +439,35 @@ public abstract class DialectBase : IDialect
     }
 
     /// <summary>
-    /// Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>, the value in
-    /// parentheses unless it is an unsigned integer (<c>INTERVAL (age) DAY</c>). PostgreSQL and
-    /// SQLite override.
+    /// Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c> with the value as
+    /// it is written, <c>INTERVAL -2 DAY</c>, <c>INTERVAL age - 19 DAY</c>, <c>INTERVAL ? DAY</c>:
+    /// MySQL and OpenSearch read the whole expression as the quantity, and BigQuery's grammar is
+    /// <c>INTERVAL int64_expression datetime_part</c> (conformance SPEC.md, "Intervals").
+    /// PostgreSQL, SQLite, DuckDB and Spark override.
     /// </summary>
     public virtual void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
     {
         w.Append("INTERVAL ");
-        int start = w.Length;
         writeValue();
-        if (!IsUnsignedInteger(w, start))
-        {
-            w.Insert(start, '(');
-            w.Append(')');
-        }
         w.Append(' ').Append(unit);
+    }
+
+    /// <summary>Reports whether <paramref name="s"/> is an optionally signed run of ASCII digits.</summary>
+    protected static bool IsIntegerLiteral(string s)
+    {
+        int i = s.StartsWith('-') ? 1 : 0;
+        if (i == s.Length)
+        {
+            return false;
+        }
+        for (; i < s.Length; i++)
+        {
+            if (s[i] < '0' || s[i] > '9')
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>True when what is written from <paramref name="start"/> on is one or more ASCII digits.</summary>

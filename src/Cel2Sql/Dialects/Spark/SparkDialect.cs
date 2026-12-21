@@ -388,6 +388,29 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(") > 0");
     }
 
+    /// <summary>
+    /// A Spark interval literal takes a number, signed or not, and nothing else (Spark SQL
+    /// reference, literals): an integer literal is <c>INTERVAL n UNIT</c>, and any other
+    /// quantity, a parameter included, multiplies an interval of one unit,
+    /// <c>(expr) * INTERVAL 1 UNIT</c>, which ANSI intervals allow (Spark 3.2 and later;
+    /// conformance SPEC.md, "Intervals").
+    /// </summary>
+    public override void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
+    {
+        int start = w.Length;
+        writeValue();
+        string quantity = w.ToString(start, w.Length - start);
+        w.Length = start;
+        if (IsIntegerLiteral(quantity))
+        {
+            w.Append("INTERVAL ").Append(quantity).Append(' ').Append(unit);
+        }
+        else
+        {
+            w.Append('(').Append(quantity).Append(") * INTERVAL 1 ").Append(unit);
+        }
+    }
+
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)
     {
         w.Append("split(");
@@ -397,9 +420,19 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// 0 and 1: <c>CASE WHEN s IS NOT NULL THEN CAST(array() AS ARRAY&lt;STRING&gt;) | array(s)
+    /// END</c>; <c>split(s, d, 0)</c> would be no limit. 2 or more: <c>split(s, d, n)</c>,
+    /// whose last entry holds the rest of the string, as CEL's (conformance SPEC.md,
+    /// "Splitting a string").
+    /// </summary>
     public override void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit)
     {
-        // Spark 3.x+ supports the 3-arg split.
+        if (limit <= 1)
+        {
+            WriteSplitOfAtMostOne(w, writeStr, limit, "CAST(array() AS ARRAY<STRING>)", "array(", ")");
+            return;
+        }
         w.Append("split(");
         writeStr();
         w.Append(", ");
