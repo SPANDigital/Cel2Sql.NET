@@ -2,8 +2,12 @@
 
 A .NET library that converts [CEL (Common Expression Language)](https://cel.dev/) expressions into SQL WHERE clauses. Write filter expressions once in CEL and target any supported SQL dialect.
 
+Cel2Sql.NET is a .NET port of [cel2sql](https://github.com/SPANDigital/cel2sql), the original Go library, with the same API design, dialect coverage and test cases. CEL parsing and type-checking are provided by the [Cel.NET](https://github.com/rayokota/cel.net) library (a .NET port of cel-java). See [The cel2sql family](#the-cel2sql-family) for the other implementations.
+
+<!-- Restore when Cel2Sql is published to NuGet:
 [![NuGet](https://img.shields.io/nuget/v/Cel2Sql.svg)](https://www.nuget.org/packages/Cel2Sql)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/Cel2Sql.svg)](https://www.nuget.org/packages/Cel2Sql)
+-->
 [![CI](https://github.com/SPANDigital/Cel2Sql.NET/actions/workflows/ci.yml/badge.svg)](https://github.com/SPANDigital/Cel2Sql.NET/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![.NET 8.0](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
@@ -661,7 +665,7 @@ the CWE-209 pattern.
 ## Conformance Suite
 
 Cel2Sql.NET is checked against the [cel2sql conformance suite](https://github.com/SPANDigital/cel2sql-conformance),
-the test cases it shares with the Go original and the Java and Python ports. Each case is a CEL
+the test cases it shares with the rest of [the cel2sql family](#the-cel2sql-family). Each case is a CEL
 expression, the SQL it must become on each dialect, and the rows that SQL must select on a real
 database.
 
@@ -686,14 +690,23 @@ A case the library is known to fail, and a case that is not asserted (a capabili
 lacks), is reported as a skipped test with the reason; so are the OpenSearch rows checks
 without a node. Add `--logger "console;verbosity=detailed"` to see the per-dialect summary.
 
-## Origin
+## Contributing
 
-Cel2Sql.NET is a C# port of [cel2sql4j](https://github.com/SPANDigital/cel2sql4j) (the Java port),
-which is itself a port of [cel2sql](https://github.com/spandigital/cel2sql), originally written in Go.
-It preserves the same API design, dialect coverage, and test cases.
+Issues and pull requests are welcome on [GitHub](https://github.com/SPANDigital/Cel2Sql.NET). Run the unit and integration tests, the conformance checks included (see [Conformance Suite](#conformance-suite)), before opening a pull request. `conformance/cases/`, `environments.yaml` and `fixtures/` are a copy of the suite and are never edited here: if a case looks wrong, report it to [cel2sql-conformance](https://github.com/SPANDigital/cel2sql-conformance).
 
-CEL parsing and type-checking are provided by the [Cel.NET](https://github.com/rayokota/cel.net)
-library (a .NET port of cel-java).
+## The cel2sql family
+
+cel2sql is implemented in five languages. Every implementation converts CEL to SQL for the same seven dialects — PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch — and is held to the same [conformance suite](https://github.com/SPANDigital/cel2sql-conformance): each case is a CEL expression, the SQL it must become on each dialect, and the rows that SQL must select on a real database.
+
+| Language | Repository | Package | Install |
+|---|---|---|---|
+| Go (the original) | [cel2sql](https://github.com/SPANDigital/cel2sql) | [`github.com/spandigital/cel2sql/v4`](https://pkg.go.dev/github.com/spandigital/cel2sql/v4) | `go get github.com/spandigital/cel2sql/v4` |
+| Python | [pycel2sql](https://github.com/SPANDigital/pycel2sql) | [`pycel2sql`](https://pypi.org/project/pycel2sql/) | `pip install pycel2sql` |
+| Java | [cel2sql4j](https://github.com/SPANDigital/cel2sql4j) | [`com.spandigital:cel2sql4j`](https://central.sonatype.com/artifact/com.spandigital/cel2sql4j) | Gradle or Maven, see the cel2sql4j README |
+| .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
+| Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | `cel2sql` (in development) | not yet on crates.io |
+
+This library pins suite [v0.16.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.16.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
