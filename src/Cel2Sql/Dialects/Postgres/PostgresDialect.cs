@@ -381,24 +381,6 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         }
     }
 
-    /// <summary>Reports whether <paramref name="s"/> is an optionally signed run of ASCII digits.</summary>
-    private static bool IsIntegerLiteral(string s)
-    {
-        int i = s.StartsWith('-') ? 1 : 0;
-        if (i == s.Length)
-        {
-            return false;
-        }
-        for (; i < s.Length; i++)
-        {
-            if (s[i] < '0' || s[i] > '9')
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {
         switch (part)
@@ -470,13 +452,31 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// 0 and 1: <c>CASE WHEN s IS NOT NULL THEN ARRAY[]::text[] | ARRAY[s] END</c>. 2 or more:
+    /// <c>STRING_TO_ARRAY</c> has no limit, so where the whole split <c>A</c> has more than
+    /// <c>n</c> pieces the first <c>n - 1</c> are kept and the rest joined back with the
+    /// delimiter as the last: <c>CASE WHEN CARDINALITY(A) &gt; n THEN (A)[1:n-1] ||
+    /// ARRAY_TO_STRING((A)[n:], d) ELSE A END</c> (conformance SPEC.md, "Splitting a string").
+    /// </summary>
     public override void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit)
     {
-        w.Append("(STRING_TO_ARRAY(");
-        writeStr();
-        w.Append(", ");
+        if (limit <= 1)
+        {
+            WriteSplitOfAtMostOne(w, writeStr, limit, "ARRAY[]::text[]", "ARRAY[", "]");
+            return;
+        }
+        w.Append("CASE WHEN CARDINALITY(");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(") > ").Append(limit).Append(" THEN (");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(")[1:").Append(limit - 1).Append("] || ARRAY_TO_STRING((");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(")[").Append(limit).Append(":], ");
         writeDelim();
-        w.Append("))[1:").Append(limit).Append(']');
+        w.Append(") ELSE ");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(" END");
     }
 
     public override void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim)

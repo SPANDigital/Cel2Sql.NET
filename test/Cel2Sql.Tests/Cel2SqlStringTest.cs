@@ -79,18 +79,10 @@ public class Cel2SqlStringTest
     /// size() of a split() takes no COALESCE(..., 0), which made the length of a NULL string's
     /// split 0, where CEL fails on null.split(); on PostgreSQL it is CARDINALITY, as
     /// ARRAY_LENGTH(a, 1) is NULL for an empty array (conformance SPEC.md, "Splitting a
-    /// string"). The suite has no split with a limit, whose size takes the same form. The size
-    /// of an array column keeps its COALESCE (Cel2SqlArrayTest).
+    /// string"). The size of a split with a limit takes the same form (conformance
+    /// strings/split_limit_*). The size of an array column keeps its COALESCE (Cel2SqlArrayTest).
     /// </summary>
     [Theory]
-    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.PostgreSql,
-        "CARDINALITY((STRING_TO_ARRAY(name, ' '))[1:2]) = 2")]
-    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.DuckDb,
-        "array_length(STRING_SPLIT(name, ' ')[1:2]) = 2")]
-    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.BigQuery,
-        "ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(SPLIT(name, ' ')) AS x WITH OFFSET WHERE OFFSET < 2)) = 2")]
-    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.Spark,
-        "size(split(name, ' ', 2)) = 2")]
     [InlineData("size(name.split(\" \")) < 1", TestDialects.PostgreSql,
         "CARDINALITY(STRING_TO_ARRAY(name, ' ')) < 1")]
     [InlineData("size(name.split(\" \")) < 1", TestDialects.DuckDb,
@@ -102,6 +94,59 @@ public class Cel2SqlStringTest
     public void SplitSizeTakesNoCoalesce(string cel, string dialect, string expected) =>
         Cel2SqlConverter.Convert(CelTestEnv.Compile(SplitEnv, cel), o => o.WithDialect(TestDialects.Get(dialect)))
             .Should().Be(expected);
+
+    /// <summary>
+    /// A split with a limit of 0 or 1 is a CASE, which an index puts in parentheses on every
+    /// dialect, Spark included (conformance SPEC.md, "Splitting a string"; the suite indexes
+    /// only a limit of 2).
+    /// </summary>
+    [Theory]
+    [InlineData("name.split(\" \", 1)[0] == name", TestDialects.PostgreSql,
+        "(CASE WHEN name IS NOT NULL THEN ARRAY[name] END)[1] = name")]
+    [InlineData("name.split(\" \", 1)[0] == name", TestDialects.DuckDb,
+        "(CASE WHEN name IS NOT NULL THEN [name] END)[1] = name")]
+    [InlineData("name.split(\" \", 1)[0] == name", TestDialects.BigQuery,
+        "(CASE WHEN name IS NOT NULL THEN [name] END)[OFFSET(0)] = name")]
+    [InlineData("name.split(\" \", 1)[0] == name", TestDialects.Spark,
+        "(CASE WHEN name IS NOT NULL THEN array(name) END)[0] = name")]
+    [InlineData("\"a\" in name.split(\" \", 0)", TestDialects.Spark,
+        "array_contains(CASE WHEN name IS NOT NULL THEN CAST(array() AS ARRAY<STRING>) END, 'a')")]
+    public void SplitWithLimitOfAtMostOne(string cel, string dialect, string expected) =>
+        Cel2SqlConverter.Convert(CelTestEnv.Compile(SplitEnv, cel), o => o.WithDialect(TestDialects.Get(dialect)))
+            .Should().Be(expected);
+
+    /// <summary>
+    /// The limit of a split is never bound: it decides the form. On Spark, whose split takes it,
+    /// it is a number in the SQL; the delimiter is bound (the suite does not assert Spark's
+    /// parameters for strings/split_limit_rest).
+    /// </summary>
+    [Fact]
+    public void SplitLimitIsNotBound()
+    {
+        ConvertResult r = Cel2SqlConverter.ConvertParameterized(
+            CelTestEnv.Compile(SplitEnv, "name.split(\" \", 2)[1] == \"test now\""),
+            o => o.WithDialect(TestDialects.Get(TestDialects.Spark)));
+        r.Sql.Should().Be("split(name, ?, 2)[1] = ?");
+        r.Parameters.Should().Equal(" ", "test now");
+    }
+
+    /// <summary>
+    /// A limit that is not a literal is refused on every dialect (conformance
+    /// strings/split_limit_expression asserts the four that split), with the user message of
+    /// an unsupported expression where the dialect splits.
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql)]
+    [InlineData(TestDialects.DuckDb)]
+    [InlineData(TestDialects.BigQuery)]
+    [InlineData(TestDialects.Spark)]
+    public void SplitLimitMustBeALiteral(string dialect)
+    {
+        var ast = CelTestEnv.Compile(SplitEnv, "name.split(\" \", size(name)).size() == 2");
+        var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialect)));
+        convert.Should().Throw<Cel2Sql.Errors.ConversionException>()
+            .Which.UserMessage.Should().Be(Cel2Sql.Errors.ErrorMessages.UnsupportedExpression);
+    }
 
     private static readonly Cel2Sql.Cel.CelEnvironment ExtEnv = BuildExtEnv();
 

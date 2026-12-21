@@ -373,13 +373,33 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// 0 and 1: <c>CASE WHEN s IS NOT NULL THEN ARRAY&lt;STRING&gt;[] | [s] END</c>. 2 or more:
+    /// <c>SPLIT</c> has no limit, so where the whole split <c>A</c> has more than <c>n</c>
+    /// pieces the first <c>n - 1</c> are kept and the rest joined back with the delimiter as
+    /// the last (<c>ARRAY_SLICE</c> counts from 0 and takes -1 for the last element):
+    /// <c>CASE WHEN ARRAY_LENGTH(A) &gt; n THEN ARRAY_CONCAT(ARRAY_SLICE(A, 0, n-2),
+    /// [ARRAY_TO_STRING(ARRAY_SLICE(A, n-1, -1), d)]) ELSE A END</c> (conformance SPEC.md,
+    /// "Splitting a string").
+    /// </summary>
     public override void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit)
     {
-        w.Append("ARRAY(SELECT x FROM UNNEST(SPLIT(");
-        writeStr();
-        w.Append(", ");
+        if (limit <= 1)
+        {
+            WriteSplitOfAtMostOne(w, writeStr, limit, "ARRAY<STRING>[]", "[", "]");
+            return;
+        }
+        w.Append("CASE WHEN ARRAY_LENGTH(");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(") > ").Append(limit).Append(" THEN ARRAY_CONCAT(ARRAY_SLICE(");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(", 0, ").Append(limit - 2).Append("), [ARRAY_TO_STRING(ARRAY_SLICE(");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(", ").Append(limit - 1).Append(", -1), ");
         writeDelim();
-        w.Append(")) AS x WITH OFFSET WHERE OFFSET < ").Append(limit).Append(')');
+        w.Append(")]) ELSE ");
+        WriteSplit(w, writeStr, writeDelim);
+        w.Append(" END");
     }
 
     public override void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim)

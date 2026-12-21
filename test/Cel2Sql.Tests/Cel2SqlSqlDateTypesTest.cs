@@ -158,15 +158,19 @@ public class Cel2SqlSqlDateTypesTest
 
         const string minusColumn = "scheduled_at - interval(n, DAY) < scheduled_at";
         yield return new object[] { TestDialects.PostgreSql, minusColumn, "scheduled_at - (n) * INTERVAL '1 DAY' < scheduled_at" };
-        yield return new object[] { TestDialects.MySql, minusColumn, "scheduled_at - INTERVAL (n) DAY < scheduled_at" };
+        yield return new object[] { TestDialects.MySql, minusColumn, "scheduled_at - INTERVAL n DAY < scheduled_at" };
         yield return new object[] { TestDialects.DuckDb, minusColumn, "scheduled_at - INTERVAL (n) DAY < scheduled_at" };
         yield return new object[] { TestDialects.Sqlite, minusColumn, "datetime(scheduled_at, -(n)||' days') < scheduled_at" };
-        yield return new object[] { OpenSearch, minusColumn, "DATE_SUB(scheduled_at, INTERVAL (n) DAY) < scheduled_at" };
+        yield return new object[] { OpenSearch, minusColumn, "DATE_SUB(scheduled_at, INTERVAL n DAY) < scheduled_at" };
+        yield return new object[] { TestDialects.BigQuery, minusColumn, "scheduled_at - INTERVAL n DAY < scheduled_at" };
+        yield return new object[] { TestDialects.Spark, minusColumn, "scheduled_at - (n) * INTERVAL 1 DAY < scheduled_at" };
 
         const string negative = "birthday + interval(-1, DAY) == birthday";
         yield return new object[] { TestDialects.PostgreSql, negative, "birthday + INTERVAL '-1 DAY' = birthday" };
         yield return new object[] { TestDialects.DuckDb, negative, "birthday + INTERVAL (-1) DAY = birthday" };
         yield return new object[] { TestDialects.Sqlite, negative, "date(birthday, (-1)||' days') = birthday" };
+        yield return new object[] { TestDialects.MySql, negative, "birthday + INTERVAL -1 DAY = birthday" };
+        yield return new object[] { TestDialects.Spark, negative, "birthday + INTERVAL -1 DAY = birthday" };
 
         // A timestamp and an interval: the infix operator, as for a date (BigQuery's
         // TIMESTAMP_ADD, used for a duration, has no MONTH or YEAR).
@@ -186,15 +190,26 @@ public class Cel2SqlSqlDateTypesTest
     public void ArithmeticPerDialect(string dialect, string cel, string expected) =>
         Sql(cel, dialect).Should().Be(expected);
 
-    /// <summary>The quantity of an interval is written inline in parameterized mode, as a duration is.</summary>
-    [Fact]
-    public void IntervalQuantityIsInlineWhenParameterized()
+    /// <summary>
+    /// The quantity of an interval is bound in the parameterized conversion, an unsigned
+    /// literal too, and written in the form a parameter takes (conformance SPEC.md,
+    /// "Intervals"; the suite asserts it for a negative literal and an expression only).
+    /// </summary>
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "birthday + ($1) * INTERVAL '1 MONTH' > DATE($2)")]
+    [InlineData(TestDialects.MySql, "birthday + INTERVAL ? MONTH > DATE(?)")]
+    [InlineData(TestDialects.Sqlite, "date(birthday, (?)||' months') > DATE(?)")]
+    [InlineData(TestDialects.DuckDb, "birthday + INTERVAL ($1) MONTH > DATE($2)")]
+    [InlineData(TestDialects.BigQuery, "birthday + INTERVAL @p1 MONTH > DATE(@p2)")]
+    [InlineData(TestDialects.Spark, "birthday + (?) * INTERVAL 1 MONTH > DATE(?)")]
+    [InlineData(OpenSearch, "DATE_ADD(birthday, INTERVAL ? MONTH) > DATE(?)")]
+    public void IntervalQuantityIsBoundWhenParameterized(string dialect, string expected)
     {
         ConvertResult r = Cel2SqlConverter.ConvertParameterized(
             Env.Compile("birthday + interval(1, MONTH) > date(\"2000-01-01\")"),
-            o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)));
-        r.Sql.Should().Be("birthday + INTERVAL '1 MONTH' > DATE($1)");
-        r.Parameters.Should().Equal("2000-01-01");
+            o => o.WithDialect(Dialect(dialect)));
+        r.Sql.Should().Be(expected);
+        r.Parameters.Should().Equal(1L, "2000-01-01");
     }
 
     /// <summary>The accessors of the declared types, as for a timestamp.</summary>

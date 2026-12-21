@@ -1839,7 +1839,9 @@ internal sealed class Converter
     /// (<c>(a || b)[1]</c>), on every dialect, as the Go library does, and, where
     /// <see cref="IDialect.ParenthesizesListIndexOperand"/> (PostgreSQL), if it is anything but a
     /// variable or a field: <c>string_list[1]</c> but <c>(ARRAY[1, 2, 3])[1]</c>
-    /// (conformance arrays/list_var_index, arrays/list_index_literal).
+    /// (conformance arrays/list_var_index, arrays/list_index_literal). A list written as a
+    /// <c>CASE</c>, as a split with a limit is, is parenthesized on every dialect:
+    /// <c>(CASE ... END)[2]</c> (conformance SPEC.md, "Splitting a string").
     /// </summary>
     private void VisitListIndexOperand(CelExprNode operand)
     {
@@ -1849,7 +1851,13 @@ internal sealed class Converter
             && operand.Kind != CelExprKind.Ident && operand.Kind != CelExprKind.Select);
         if (!parens)
         {
+            int start = _str.Length;
             Visit(operand);
+            if (_str.Length - start > 5 && _str.ToString(start, 5) == "CASE ")
+            {
+                _str.Insert(start, '(');
+                _str.Append(')');
+            }
             return;
         }
         _str.Append('(');
@@ -2970,8 +2978,12 @@ internal sealed class Converter
     }
 
     /// <summary>
-    /// Converts str.split(delim) to STRING_TO_ARRAY(str, delim).
-    /// With limit: (STRING_TO_ARRAY(str, delim))[1:limit]
+    /// Converts <c>str.split(delim)</c> through <see cref="IDialect.WriteSplit"/> and
+    /// <c>str.split(delim, n)</c> by the limit (conformance SPEC.md, "Splitting a string", "A
+    /// limit"): the limit decides the form, so it must be an integer literal, written as a
+    /// number and never bound; anything else throws <see cref="ErrorMessages.UnsupportedExpression"/>.
+    /// A negative limit is no limit (<see cref="IDialect.WriteSplit"/>); 0 and more go to
+    /// <see cref="IDialect.WriteSplitWithLimit"/>.
     /// </summary>
     private void CallSplit(CelExprNode expr)
     {
@@ -2983,16 +2995,20 @@ internal sealed class Converter
         if (call.Args.Count > 1)
         {
             CelExprNode limit = call.Args[1];
-            if (limit.Kind == CelExprKind.Constant && limit.Constant().Kind == CelConstantKind.Int64Value)
+            if (limit.Kind != CelExprKind.Constant || limit.Constant().Kind != CelConstantKind.Int64Value)
             {
-                long limitVal = limit.Constant().Int64Value;
+                throw ConversionException.Of(ErrorMessages.UnsupportedExpression,
+                        "the limit of split() must be an integer literal");
+            }
+            long limitVal = limit.Constant().Int64Value;
+            if (limitVal >= 0)
+            {
                 _dialect.WriteSplitWithLimit(_str,
                         () => Visit(target),
                         () => Visit(delim),
                         limitVal);
                 return;
             }
-            // Dynamic limit: just use split without limit
         }
 
         _dialect.WriteSplit(_str,
@@ -3347,8 +3363,10 @@ internal sealed class Converter
     /// <summary>
     /// Converts <c>interval(n, UNIT)</c> (<see cref="SqlTypes.Interval"/>) to the dialect's
     /// interval. <c>UNIT</c> must be one of the date part constants (<see cref="SqlTypes.DateParts"/>),
-    /// which is written into the SQL as it is. An integer literal <c>n</c> is written inline,
-    /// in parameterized mode too, as a duration is.
+    /// which is written into the SQL as it is. The quantity <c>n</c> is visited as any value
+    /// is, so a literal is bound in the parameterized conversion, and the dialect writes the
+    /// form a literal of either sign, an expression or a parameter needs (conformance SPEC.md,
+    /// "Intervals").
     /// </summary>
     private void CallInterval(CelExprNode expr)
     {
@@ -3367,12 +3385,6 @@ internal sealed class Converter
                     "interval() takes a date part constant: " + string.Join(", ", SqlTypes.DateParts));
         }
         string unit = part.Ident().Name;
-        if (count.Kind == CelExprKind.Constant && count.Constant().Kind == CelConstantKind.Int64Value)
-        {
-            long n = count.Constant().Int64Value;
-            _dialect.WriteInterval(_str, () => _str.Append(n.ToString(CultureInfo.InvariantCulture)), unit);
-            return;
-        }
         _dialect.WriteInterval(_str, () => Visit(count), unit);
     }
 
