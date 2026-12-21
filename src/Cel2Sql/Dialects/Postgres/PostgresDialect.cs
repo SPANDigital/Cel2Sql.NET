@@ -164,18 +164,61 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
-        w.Append('(');
-        writeArray();
-        w.Append(")[");
+        WriteSubscripted(w, writeArray);
+        w.Append('[');
         writeIndex();
         w.Append(" + 1]");
     }
 
     public override void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index)
     {
-        w.Append('(');
+        WriteSubscripted(w, writeArray);
+        w.Append('[').Append(index + 1).Append(']');
+    }
+
+    /// <summary>
+    /// Writes the array of a subscript. A column reference (<c>string_list</c>,
+    /// <c>product.tags</c>) is subscripted as it is, <c>string_list[1]</c>, as the conformance
+    /// suite expects (arrays/list_var_index); anything else, such as <c>ARRAY[1, 2, 3]</c> or a
+    /// function call, is put in parentheses, which PostgreSQL requires before a subscript.
+    /// </summary>
+    private static void WriteSubscripted(StringBuilder w, SqlWriter writeArray)
+    {
+        int start = w.Length;
         writeArray();
-        w.Append(")[").Append(index + 1).Append(']');
+        if (!IsColumnReference(w, start))
+        {
+            w.Insert(start, '(');
+            w.Append(')');
+        }
+    }
+
+    /// <summary>
+    /// True when what is written from <paramref name="start"/> on is one identifier or a
+    /// dotted chain of them: the form of a column reference, which PostgreSQL subscripts
+    /// without parentheses.
+    /// </summary>
+    private static bool IsColumnReference(StringBuilder w, int start)
+    {
+        bool expectStart = true;
+        for (int i = start; i < w.Length; i++)
+        {
+            char c = w[i];
+            if (expectStart)
+            {
+                if (!(char.IsAsciiLetter(c) || c == '_')) return false;
+                expectStart = false;
+            }
+            else if (c == '.')
+            {
+                expectStart = true;
+            }
+            else if (!(char.IsAsciiLetterOrDigit(c) || c == '_'))
+            {
+                return false;
+            }
+        }
+        return !expectStart;
     }
 
     public override void WriteEmptyTypedArray(StringBuilder w, string typeName)

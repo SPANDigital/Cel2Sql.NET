@@ -20,11 +20,4 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# --- Arrays -----------------------------------------------------------------------------
-
-- id: arrays/list_var_index
-  dialects: [postgresql]
-  reason: >-
-    Text-only. Emits (string_list)[1] = 'a'; the suite expects string_list[1] = 'a'. The
-    subscripted expression is always parenthesized, which a column reference does not need.
-    The rows match: both select [1] on PostgreSQL 16 and 17.
+# No entries: every case of v0.14.0 that this library is asked to run passes.

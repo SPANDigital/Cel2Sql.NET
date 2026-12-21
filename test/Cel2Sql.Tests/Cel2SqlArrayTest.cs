@@ -93,14 +93,29 @@ public class Cel2SqlArrayTest
         convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
     }
 
-    // DuckDB, BigQuery and Spark: arrays/list_var_index in the conformance suite, which expects
-    // string_list[1] = 'a' on PostgreSQL (a gap).
+    // arrays/list_var_index in the conformance suite covers the other dialects.
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "(string_list)[1] = 'a'")]
+    [InlineData(TestDialects.PostgreSql, "string_list[1] = 'a'")]
     public void ConstantIndexZero_IsStillConverted(string dialectName, string expectedSql)
     {
         var ast = CelTestEnv.Compile("string_list[0] == \"a\"");
         Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)))
+            .Should().Be(expectedSql);
+    }
+
+    /// <summary>
+    /// PostgreSQL subscripts a column reference as it is (arrays/list_var_index) and puts
+    /// anything else in parentheses, which it needs before a subscript: an array literal
+    /// (arrays/list_index_literal), a concatenation, a function call.
+    /// </summary>
+    [Theory]
+    [InlineData("string_list[age] == \"a\"", "string_list[age + 1] = 'a'")]
+    [InlineData("[1, 2, 3][0] == 1", "(ARRAY[1, 2, 3])[1] = 1")]
+    [InlineData("(string_list + [\"z\"])[0] == \"a\"", "(string_list || ARRAY['z'])[1] = 'a'")]
+    public void PostgresParenthesizesOnlyWhatIsNotAColumn(string cel, string expectedSql)
+    {
+        var ast = CelTestEnv.Compile(cel);
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)))
             .Should().Be(expectedSql);
     }
 
