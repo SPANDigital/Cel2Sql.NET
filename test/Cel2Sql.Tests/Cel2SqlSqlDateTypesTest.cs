@@ -57,6 +57,7 @@ public class Cel2SqlSqlDateTypesTest
     [InlineData("interval(1.5, MONTH)")]
     [InlineData("fixed_time.getFullYear() == 1")]
     [InlineData("birthday.getMinutes() == 1")]
+    [InlineData("birthday.getHours() == 1")]
     [InlineData("interval(1, MONTH) + birthday > birthday")]
     public void IllTypedExpressionsAreRejected(string cel)
     {
@@ -202,6 +203,8 @@ public class Cel2SqlSqlDateTypesTest
     [InlineData(TestDialects.Sqlite, "fixed_time.getMinutes() == 30", "CAST(strftime('%M', fixed_time) AS INTEGER) = 30")]
     [InlineData(TestDialects.MySql, "scheduled_at.getMinutes() * 2 == 60", "EXTRACT(MINUTE FROM scheduled_at) * 2 = 60")]
     [InlineData(TestDialects.PostgreSql, "birthday.getMonth() * 2 == 0", "(EXTRACT(MONTH FROM birthday) - 1) * 2 = 0")]
+    [InlineData(TestDialects.DuckDb, "fixed_time.getHours() == 8", "EXTRACT(HOUR FROM fixed_time) = 8")]
+    [InlineData(TestDialects.PostgreSql, "scheduled_at.getSeconds() == 59", "FLOOR(EXTRACT(SECOND FROM scheduled_at)) = 59")]
     public void Accessors(string dialect, string cel, string expected) =>
         Sql(cel, dialect).Should().Be(expected);
 

@@ -103,7 +103,8 @@ public sealed class CelEnvironmentBuilder
     /// <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c> and <c>&gt;=</c> between two dates, times or
     /// datetimes (CEL's <c>==</c> and <c>!=</c> already apply);</item>
     /// <item>the accessors <c>getFullYear()</c>, <c>getMonth()</c> and <c>getDayOfMonth()</c> of
-    /// a date or datetime, and <c>getMinutes()</c> of a time or datetime, with the meaning they
+    /// a date or datetime, and <c>getHours()</c>, <c>getMinutes()</c> and <c>getSeconds()</c> of
+    /// a time or datetime, with the meaning they
     /// have for a CEL timestamp (<c>getMonth()</c> counts from 0).</item>
     /// </list>
     /// Call it once per builder. The functions need no implementation: the expression is only

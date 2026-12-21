@@ -108,7 +108,11 @@ public static class SqlTypes
             b.AddMemberFunction("getMonth", prefix + "_getMonth", i, type);
             b.AddMemberFunction("getDayOfMonth", prefix + "_getDayOfMonth", i, type);
         }
-        b.AddMemberFunction("getMinutes", "time_getMinutes", i, Time);
-        b.AddMemberFunction("getMinutes", "datetime_getMinutes", i, DateTime);
+        foreach ((string prefix, CelVarType type) in new[] { ("time", Time), ("datetime", DateTime) })
+        {
+            b.AddMemberFunction("getHours", prefix + "_getHours", i, type);
+            b.AddMemberFunction("getMinutes", prefix + "_getMinutes", i, type);
+            b.AddMemberFunction("getSeconds", prefix + "_getSeconds", i, type);
+        }
     }
 }

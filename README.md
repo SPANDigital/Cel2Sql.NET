@@ -269,7 +269,7 @@ Cel2SqlConverter.Convert(env.Compile("scheduled_at.getMonth() == 0"));
 The date parts are the constants `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE` and `SECOND`. `+` and `-`
 of a date, time, datetime or timestamp and an interval, `<`, `<=`, `>`, `>=` between two values of
 the same type, and the accessors `getFullYear()`, `getMonth()`, `getDayOfMonth()` (dates and
-datetimes) and `getMinutes()` (times and datetimes) are declared; the accessors count as they do
+datetimes) and `getHours()`, `getMinutes()` and `getSeconds()` (times and datetimes) are declared; the accessors count as they do
 for a timestamp. The quantity of an interval literal is written inline, in the parameterized
 conversion too, as a duration's is.
 

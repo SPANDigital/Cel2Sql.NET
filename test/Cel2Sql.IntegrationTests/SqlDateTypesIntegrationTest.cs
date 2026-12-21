@@ -123,6 +123,7 @@ public abstract class SqlDateTypesTestBase
     {
         AssertSelects("fixed_time > time(\"12:00:00\")", 2);
         AssertSelects("fixed_time.getMinutes() == 45", 2);
+        AssertSelects("fixed_time.getHours() == 17 && fixed_time.getSeconds() == 10", 2);
         AssertSelects("fixed_time + interval(30, MINUTE) == time(\"09:00:00\")", 1);
         AssertSelects("fixed_time - interval(2, HOUR) < time(\"07:00:00\")", 1);
     }
@@ -133,6 +134,7 @@ public abstract class SqlDateTypesTestBase
     {
         AssertSelects("scheduled_at.getMonth() == 0", 1);
         AssertSelects("scheduled_at.getMinutes() == 59", 3);
+        AssertSelects("scheduled_at.getHours() == 23 && scheduled_at.getSeconds() == 59", 3);
         AssertSelects("scheduled_at.getFullYear() == 2023", 3);
         AssertSelects("scheduled_at - interval(1, DAY) < datetime(\"2024-01-01 00:00:00\")", 3);
         AssertSelects("scheduled_at + interval(2, HOUR) > datetime(\"2024-03-01 19:00:00\")", 2);
