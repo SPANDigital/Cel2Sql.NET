@@ -2590,8 +2590,8 @@ internal sealed class Converter
             return;
         }
 
-        // The size of a split(): the suite writes it as the length of a native array, but with
-        // COALESCE on BigQuery too (strings/split_size), which a column does not take there.
+        // The size of a split(): NULL for a NULL string, as CEL fails on null.split(), so no
+        // COALESCE(..., 0) (conformance SPEC.md, "Splitting a string"; strings/split_size).
         if (IsListType(targetType) && target.Kind == CelExprKind.Call && target.Call().Function == SPLIT)
         {
             _dialect.WriteSplitLength(_str, () => Visit(target));

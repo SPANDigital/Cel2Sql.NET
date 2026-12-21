@@ -75,6 +75,34 @@ public class Cel2SqlStringTest
             .Which.UserMessage.Should().Be("Unsupported operation");
     }
 
+    /// <summary>
+    /// size() of a split() takes no COALESCE(..., 0), which made the length of a NULL string's
+    /// split 0, where CEL fails on null.split(); on PostgreSQL it is CARDINALITY, as
+    /// ARRAY_LENGTH(a, 1) is NULL for an empty array (conformance SPEC.md, "Splitting a
+    /// string"). The suite has no split with a limit, whose size takes the same form. The size
+    /// of an array column keeps its COALESCE (Cel2SqlArrayTest).
+    /// </summary>
+    [Theory]
+    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.PostgreSql,
+        "CARDINALITY((STRING_TO_ARRAY(name, ' '))[1:2]) = 2")]
+    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.DuckDb,
+        "array_length(STRING_SPLIT(name, ' ')[1:2]) = 2")]
+    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.BigQuery,
+        "ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(SPLIT(name, ' ')) AS x WITH OFFSET WHERE OFFSET < 2)) = 2")]
+    [InlineData("name.split(\" \", 2).size() == 2", TestDialects.Spark,
+        "size(split(name, ' ', 2)) = 2")]
+    [InlineData("size(name.split(\" \")) < 1", TestDialects.PostgreSql,
+        "CARDINALITY(STRING_TO_ARRAY(name, ' ')) < 1")]
+    [InlineData("size(name.split(\" \")) < 1", TestDialects.DuckDb,
+        "array_length(STRING_SPLIT(name, ' ')) < 1")]
+    [InlineData("size(name.split(\" \")) < 1", TestDialects.BigQuery,
+        "ARRAY_LENGTH(SPLIT(name, ' ')) < 1")]
+    [InlineData("size(name.split(\" \")) < 1", TestDialects.Spark,
+        "size(split(name, ' ')) < 1")]
+    public void SplitSizeTakesNoCoalesce(string cel, string dialect, string expected) =>
+        Cel2SqlConverter.Convert(CelTestEnv.Compile(SplitEnv, cel), o => o.WithDialect(TestDialects.Get(dialect)))
+            .Should().Be(expected);
+
     private static readonly Cel2Sql.Cel.CelEnvironment ExtEnv = BuildExtEnv();
 
     private static Cel2Sql.Cel.CelEnvironment BuildExtEnv()

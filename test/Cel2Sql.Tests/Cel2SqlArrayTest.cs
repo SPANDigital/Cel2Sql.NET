@@ -23,6 +23,7 @@ public class Cel2SqlArrayTest
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.PostgreSql, "COALESCE(ARRAY_LENGTH(string_list, 1), 0)");
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.DuckDb, "COALESCE(array_length(string_list), 0)");
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.BigQuery, "ARRAY_LENGTH(string_list)");
+        yield return Case("size_list_var_method", "string_list.size()", TestDialects.Spark, "COALESCE(size(string_list), 0)");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>

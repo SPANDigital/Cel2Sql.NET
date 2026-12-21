@@ -181,10 +181,14 @@ public interface IDialect
     void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
 
     /// <summary>
-    /// Writes the length of the array a <c>split()</c> gives, <c>size(s.split(d))</c>. The
-    /// default is <see cref="WriteArrayLength"/> of a one-dimensional array; BigQuery keeps
-    /// <c>COALESCE(ARRAY_LENGTH(...), 0)</c> here, as the conformance suite expects
-    /// (strings/split_size), where its <see cref="WriteArrayLength"/> has none.
+    /// Writes the length of the array a <c>split()</c> gives, <c>size(s.split(d))</c>: NULL for
+    /// the split of a NULL string, as CEL fails on <c>null.split(d)</c>, and 0 for an empty
+    /// array (conformance SPEC.md, "Splitting a string"). So it takes no
+    /// <c>COALESCE(..., 0)</c>, which made the length of a NULL string's split 0. The default is
+    /// <see cref="WriteArrayLength"/> of a one-dimensional array, right where that writes no
+    /// <c>COALESCE</c> (BigQuery <c>ARRAY_LENGTH</c>); PostgreSQL writes <c>CARDINALITY(x)</c>, as
+    /// <c>ARRAY_LENGTH(x, 1)</c> is NULL for an empty array, DuckDB <c>array_length(x)</c> and
+    /// Spark <c>size(x)</c>.
     /// </summary>
     void WriteSplitLength(StringBuilder w, SqlWriter writeSplit);
 

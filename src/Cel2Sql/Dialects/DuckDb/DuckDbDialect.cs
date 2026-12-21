@@ -168,6 +168,17 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append("), 0)");
     }
 
+    /// <summary>
+    /// <c>array_length(x)</c>: NULL for the split of a NULL string, where the <c>COALESCE</c>
+    /// of <see cref="WriteArrayLength"/> made it 0 (conformance SPEC.md, "Splitting a string").
+    /// </summary>
+    public override void WriteSplitLength(StringBuilder w, SqlWriter writeSplit)
+    {
+        w.Append("array_length(");
+        writeSplit();
+        w.Append(')');
+    }
+
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
         writeArray();
