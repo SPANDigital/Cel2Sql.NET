@@ -25,6 +25,12 @@ public abstract class DialectBase : IDialect
     public abstract void WriteArrayLiteralOpen(StringBuilder w);
     public abstract void WriteArrayLiteralClose(StringBuilder w);
     public abstract void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
+
+    /// <summary>Default false: only an operator expression is parenthesized before an index. PostgreSQL overrides.</summary>
+    public virtual bool ParenthesizesListIndexOperand => false;
+
+    /// <summary>Default: <see cref="WriteArrayLength"/> of a one-dimensional array. BigQuery overrides.</summary>
+    public virtual void WriteSplitLength(StringBuilder w, SqlWriter writeSplit) => WriteArrayLength(w, 1, writeSplit);
     public abstract void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex);
     public abstract void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index);
     public abstract void WriteEmptyTypedArray(StringBuilder w, string typeName);
@@ -164,12 +170,20 @@ public abstract class DialectBase : IDialect
         w.Append('\'').Append(escaped).Append('\'');
     }
 
-    /// <summary>Default remainder: the infix <c>%</c> operator. BigQuery, which has no <c>%</c>, overrides.</summary>
+    /// <summary>
+    /// The remainder as the function <c>MOD(lhs, rhs)</c>, the form the conformance suite
+    /// expects on every dialect (operators/modulo), as the Go library writes it. Every engine
+    /// has it with the sign of the dividend, as CEL's <c>%</c> and the infix <c>%</c> of those
+    /// that have one; BigQuery has no <c>%</c> operator. An operand keeps the parentheses an
+    /// infix <c>%</c> would need: <c>MOD((7 + 1), 3)</c>.
+    /// </summary>
     public virtual void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {
+        w.Append("MOD(");
         writeLhs();
-        w.Append(" % ");
+        w.Append(", ");
         writeRhs();
+        w.Append(')');
     }
 
     /// <summary>Default list concat: the <c>||</c> operator on arrays. MySQL, whose lists are JSON, overrides.</summary>
@@ -397,12 +411,118 @@ public abstract class DialectBase : IDialect
         w.Append("INTERVAL ").Append(value).Append(' ').Append(unit);
     }
 
-    /// <summary>Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. PostgreSQL and SQLite override.</summary>
+    /// <summary>
+    /// Default interval expression: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>, the value in
+    /// parentheses unless it is an unsigned integer (<c>INTERVAL (age) DAY</c>). PostgreSQL and
+    /// SQLite override.
+    /// </summary>
     public virtual void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
     {
         w.Append("INTERVAL ");
+        int start = w.Length;
         writeValue();
+        if (!IsUnsignedInteger(w, start))
+        {
+            w.Insert(start, '(');
+            w.Append(')');
+        }
         w.Append(' ').Append(unit);
+    }
+
+    /// <summary>True when what is written from <paramref name="start"/> on is one or more ASCII digits.</summary>
+    protected static bool IsUnsignedInteger(StringBuilder w, int start)
+    {
+        if (w.Length == start) return false;
+        for (int i = start; i < w.Length; i++)
+        {
+            if (!char.IsAsciiDigit(w[i])) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Default forms of the SQL date and time functions, which PostgreSQL and DuckDB use:
+    /// <c>DATE(s)</c>, <c>make_date(y, m, d)</c>, <c>CAST(s AS TIME)</c>,
+    /// <c>CAST(s AS TIMESTAMP)</c>, <c>(d + t)</c>, <c>CURRENT_DATE</c>,
+    /// <c>(CURRENT_TIMESTAMP AT TIME ZONE z)</c> and <c>(x AT TIME ZONE z)</c>.
+    /// </summary>
+    public virtual void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        switch (function)
+        {
+            case SqlDateTimeFunction.Date:
+                WriteCall(w, "DATE", args);
+                break;
+            case SqlDateTimeFunction.DateFromParts:
+                WriteCall(w, "make_date", args);
+                break;
+            case SqlDateTimeFunction.Time:
+                WriteCast(w, args[0], "TIME");
+                break;
+            case SqlDateTimeFunction.DateTime:
+                WriteCast(w, args[0], "TIMESTAMP");
+                break;
+            case SqlDateTimeFunction.DateTimeFromDateAndTime:
+                w.Append('(');
+                args[0]();
+                w.Append(" + ");
+                args[1]();
+                w.Append(')');
+                break;
+            case SqlDateTimeFunction.CurrentDate:
+                w.Append("CURRENT_DATE");
+                break;
+            case SqlDateTimeFunction.CurrentDateTime:
+                w.Append("(CURRENT_TIMESTAMP AT TIME ZONE ");
+                args[0]();
+                w.Append(')');
+                break;
+            case SqlDateTimeFunction.TimestampFromDateTime:
+                w.Append('(');
+                args[0]();
+                w.Append(" AT TIME ZONE ");
+                args[1]();
+                w.Append(')');
+                break;
+            default:
+                throw UnsupportedDateTimeFunction(function);
+        }
+    }
+
+    /// <summary>Writes <c>name(a, b, ...)</c>.</summary>
+    protected static void WriteCall(StringBuilder w, string name, IReadOnlyList<SqlWriter> args)
+    {
+        w.Append(name).Append('(');
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (i > 0) w.Append(", ");
+            args[i]();
+        }
+        w.Append(')');
+    }
+
+    /// <summary>Writes <c>CAST(x AS type)</c>.</summary>
+    protected static void WriteCast(StringBuilder w, SqlWriter writeValue, string type)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS ").Append(type).Append(')');
+    }
+
+    /// <summary>The error for a SQL date and time function the dialect has no form for.</summary>
+    protected ConversionException UnsupportedDateTimeFunction(SqlDateTimeFunction function) =>
+        ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            $"{function} of the SQL date and time types is not supported by dialect {Name}");
+
+    /// <summary>Default: the infix operator. OpenSearch and SQLite override.</summary>
+    public virtual bool DateIntervalArithmeticIsInfix => true;
+
+    /// <summary>Default: <c>x op i</c>. Used only where <see cref="DateIntervalArithmeticIsInfix"/> is false.</summary>
+    public virtual void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)
+    {
+        writeDate();
+        w.Append(' ').Append(op).Append(' ');
+        writeInterval();
     }
 
     /// <summary>Default timestamp arithmetic: <c>&lt;ts&gt; &lt;op&gt; &lt;dur&gt;</c>. BigQuery and SQLite override.</summary>

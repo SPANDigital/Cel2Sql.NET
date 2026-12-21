@@ -255,11 +255,95 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(string.Format(CultureInfo.InvariantCulture, "'{0:+0;-0} {1}s'", value, unit.ToLowerInvariant()));
     }
 
+    /// <summary>
+    /// A <c>datetime()</c> modifier: <c>'+'||n||' months'</c> for an unsigned integer
+    /// <c>n</c>, as the conformance suite writes it (timestamps/interval_month), and
+    /// <c>(n)||' months'</c> for anything else, whose sign is its own.
+    /// </summary>
     public override void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit)
     {
-        w.Append("'+'||");
+        int start = w.Length;
         writeValue();
+        if (IsUnsignedInteger(w, start))
+        {
+            w.Insert(start, "'+'||");
+        }
+        else
+        {
+            w.Insert(start, '(');
+            w.Append(')');
+        }
         w.Append("||' ").Append(unit.ToLowerInvariant()).Append("s'");
+    }
+
+    /// <summary>
+    /// SQLite forms of the SQL date and time functions: dates and times are text, made by
+    /// <c>DATE(s)</c>, <c>date(printf('%04d-%02d-%02d', y, m, d))</c>, <c>time(s)</c>,
+    /// <c>datetime(s)</c> and <c>datetime(d || ' ' || t)</c>. SQLite has no time zone data, so
+    /// <c>current_datetime(z)</c> and <c>timestamp(x, z)</c> throw.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        switch (function)
+        {
+            case SqlDateTimeFunction.DateFromParts:
+                w.Append("date(printf('%04d-%02d-%02d', ");
+                args[0]();
+                w.Append(", ");
+                args[1]();
+                w.Append(", ");
+                args[2]();
+                w.Append("))");
+                break;
+            case SqlDateTimeFunction.Time:
+                WriteCall(w, "time", args);
+                break;
+            case SqlDateTimeFunction.DateTime:
+                WriteCall(w, "datetime", args);
+                break;
+            case SqlDateTimeFunction.DateTimeFromDateAndTime:
+                w.Append("datetime(");
+                args[0]();
+                w.Append(" || ' ' || ");
+                args[1]();
+                w.Append(')');
+                break;
+            case SqlDateTimeFunction.CurrentDateTime:
+            case SqlDateTimeFunction.TimestampFromDateTime:
+                throw UnsupportedDateTimeFunction(function);
+            default:
+                base.WriteSqlDateTimeFunction(w, function, args);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// False: a date, time or datetime is text, and <c>+</c> would add numbers. An interval is
+    /// a modifier of the function that reads the value.
+    /// </summary>
+    public override bool DateIntervalArithmeticIsInfix => false;
+
+    /// <summary>
+    /// <c>date(x, modifier)</c>, <c>time(x, modifier)</c> or <c>datetime(x, modifier)</c> by
+    /// <paramref name="dateType"/>, the modifier negated for <c>-</c>.
+    /// </summary>
+    public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)
+    {
+        w.Append(dateType switch
+        {
+            Cel.SqlTypes.DateName => "date(",
+            Cel.SqlTypes.TimeName => "time(",
+            _ => "datetime(",
+        });
+        writeDate();
+        w.Append(", ");
+        int start = w.Length;
+        writeInterval();
+        if ("-".Equals(op, StringComparison.Ordinal))
+        {
+            NegateModifier(w, start);
+        }
+        w.Append(')');
     }
 
     /// <summary>
@@ -332,11 +416,18 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// <summary>
     /// Flips the sign of the <c>datetime()</c> modifier that begins at offset
     /// <paramref name="start"/> in <paramref name="w"/>. Modifiers are written by
-    /// <see cref="WriteDuration"/> and <see cref="WriteInterval"/>, which both open with a
-    /// quote followed by an explicit sign.
+    /// <see cref="WriteDuration"/> and <see cref="WriteInterval"/>, which open with a quote
+    /// followed by an explicit sign, or, for an interval of a value that is not an unsigned
+    /// integer, with that value in parentheses.
     /// </summary>
     private static void NegateModifier(StringBuilder w, int start)
     {
+        if (w.Length > start && w[start] == '(')
+        {
+            // (n)||' months' from WriteInterval: -(n)||' months', the unary minus binding first.
+            w.Insert(start, '-');
+            return;
+        }
         if (w.Length - start < 2 || w[start] != '\'')
         {
             return;

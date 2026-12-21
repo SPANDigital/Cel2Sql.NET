@@ -161,7 +161,7 @@ public class Cel2SqlStringTest
     [InlineData("name.lastIndexOf(\"o\", 2) == 1",
         "CASE WHEN LENGTH(name) > 2 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 2 + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = 1")]
     [InlineData("name.lastIndexOf(\"o\", age % 7) == 3",
-        "CASE WHEN LENGTH(name) > age % 7 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, CAST(age % 7 AS INTEGER) + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, CAST(age % 7 AS INTEGER) + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, CAST(age % 7 AS INTEGER) + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = 3")]
+        "CASE WHEN LENGTH(name) > MOD(age, 7) AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, CAST(MOD(age, 7) AS INTEGER) + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, CAST(MOD(age, 7) AS INTEGER) + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, CAST(MOD(age, 7) AS INTEGER) + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = 3")]
     [InlineData("name.charAt(age) == \"o\"", "SUBSTRING(name, CAST(age AS INTEGER) + 1, 1) = 'o'")]
     public void PostgresInlineSubstringArguments(string cel, string expected) =>
         ExtSql(cel, TestDialects.PostgreSql).Should().Be(expected);
@@ -199,7 +199,7 @@ public class Cel2SqlStringTest
     /// </summary>
     [Theory]
     [InlineData(TestDialects.MySql,
-        "CASE WHEN CHAR_LENGTH(name) > age % 7 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, age % 7 + CHAR_LENGTH('o')))) > 0 THEN CHAR_LENGTH(SUBSTRING(name, 1, age % 7 + CHAR_LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, age % 7 + CHAR_LENGTH('o')))) - CHAR_LENGTH('o') + 1 ELSE -1 END = 3")]
+        "CASE WHEN CHAR_LENGTH(name) > MOD(age, 7) AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, MOD(age, 7) + CHAR_LENGTH('o')))) > 0 THEN CHAR_LENGTH(SUBSTRING(name, 1, MOD(age, 7) + CHAR_LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, MOD(age, 7) + CHAR_LENGTH('o')))) - CHAR_LENGTH('o') + 1 ELSE -1 END = 3")]
     [InlineData(TestDialects.BigQuery,
         "CASE WHEN LENGTH(name) > MOD(age, 7) AND STRPOS(REVERSE(SUBSTRING(name, 1, MOD(age, 7) + LENGTH('o'))), REVERSE('o')) > 0 THEN LENGTH(SUBSTRING(name, 1, MOD(age, 7) + LENGTH('o'))) - STRPOS(REVERSE(SUBSTRING(name, 1, MOD(age, 7) + LENGTH('o'))), REVERSE('o')) - LENGTH('o') + 1 ELSE -1 END = 3")]
     public void LastIndexOfWithAnExpressionOffset(string dialect, string expected) =>

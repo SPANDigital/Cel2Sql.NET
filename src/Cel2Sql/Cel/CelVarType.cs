@@ -44,6 +44,22 @@ public sealed class CelVarType
         return new(Decls.NewObjectType(name));
     }
 
+    /// <summary>
+    /// An abstract type: a type known to the type checker only by its name, with no fields and
+    /// no operations but those declared for it. The SQL date and time types of
+    /// <see cref="SqlTypes"/> are abstract types.
+    /// </summary>
+    /// <exception cref="ArgumentException">The name is empty or blank.</exception>
+    public static CelVarType Abstract(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("An abstract type needs a name.", nameof(name));
+        }
+        return new(Decls.NewAbstractType(name, new List<ProtoType>()));
+    }
+
     private static CelVarType Prim(ProtoType.Types.PrimitiveType p) => new(Decls.NewPrimitiveType(p));
 
     /// <summary>
@@ -76,6 +92,7 @@ public sealed class CelVarType
         ProtoType.TypeKindOneofCase.ListType => "list(" + Describe(t.ListType.ElemType) + ")",
         ProtoType.TypeKindOneofCase.MapType => "map(" + Describe(t.MapType.KeyType) + ", " + Describe(t.MapType.ValueType) + ")",
         ProtoType.TypeKindOneofCase.MessageType => t.MessageType,
+        ProtoType.TypeKindOneofCase.AbstractType => t.AbstractType.Name,
         _ => t.TypeKindCase.ToString(),
     };
 }

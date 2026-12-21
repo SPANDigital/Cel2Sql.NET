@@ -164,19 +164,24 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
-        w.Append('(');
         writeArray();
-        w.Append(")[");
+        w.Append('[');
         writeIndex();
         w.Append(" + 1]");
     }
 
     public override void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index)
     {
-        w.Append('(');
         writeArray();
-        w.Append(")[").Append(index + 1).Append(']');
+        w.Append('[').Append(index + 1).Append(']');
     }
+
+    /// <summary>
+    /// <c>ARRAY[1, 2, 3][1]</c> does not parse: anything but a column (a variable or a field) is
+    /// put in parentheses before a subscript, <c>(ARRAY[1, 2, 3])[1]</c>; a column is not,
+    /// <c>string_list[1]</c> (conformance arrays/list_var_index).
+    /// </summary>
+    public override bool ParenthesizesListIndexOperand => true;
 
     public override void WriteEmptyTypedArray(StringBuilder w, string typeName)
     {
@@ -304,6 +309,33 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     }
 
     // --- Timestamps ---
+
+    /// <summary>
+    /// <c>make_date</c> takes <c>integer</c> parts and has no <c>bigint</c> overload, so a part
+    /// that is not an integer literal (a bound parameter or a column) is cast:
+    /// <c>make_date(CAST($1 AS INTEGER), ...)</c>. The other functions are the defaults.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        if (function != SqlDateTimeFunction.DateFromParts)
+        {
+            base.WriteSqlDateTimeFunction(w, function, args);
+            return;
+        }
+        w.Append("make_date(");
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (i > 0) w.Append(", ");
+            int start = w.Length;
+            args[i]();
+            if (!IsIntegerLiteral(w.ToString(start, w.Length - start)))
+            {
+                w.Insert(start, "CAST(");
+                w.Append(" AS INTEGER)");
+            }
+        }
+        w.Append(')');
+    }
 
     /// <summary>
     /// Writes a PostgreSQL interval literal (<c>INTERVAL '1 HOUR'</c>). PostgreSQL requires

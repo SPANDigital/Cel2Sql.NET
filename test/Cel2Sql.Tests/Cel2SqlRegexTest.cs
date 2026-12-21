@@ -36,6 +36,13 @@ public class Cel2SqlRegexTest
         yield return Case("pattern_from_column", "name.matches(email)", TestDialects.DuckDb, "regexp_matches(name, email)");
         yield return Case("pattern_from_column", "name.matches(email)", TestDialects.BigQuery, "REGEXP_CONTAINS(name, email)");
         yield return Case("pattern_from_column", "name.matches(email)", TestDialects.Spark, "name RLIKE email");
+
+        // The function form matches(s, re), which every CelEnvironment declares, is the member
+        // form (regex/function_style in the suite has a literal pattern).
+        yield return Case("function_form", "matches(name, \"(?i)^ali\")", TestDialects.PostgreSql, "name ~* '^ali'");
+        yield return Case("function_form", "matches(name, email)", TestDialects.MySql, "name REGEXP email");
+        yield return Case("function_form", "!matches(name, \"a+\")", TestDialects.DuckDb, "NOT regexp_matches(name, 'a+')");
+        yield return Case("function_form", "matches(name + \"x\", email)", TestDialects.PostgreSql, "name || 'x' ~ email");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>
@@ -58,5 +65,29 @@ public class Cel2SqlRegexTest
         var ast = CelTestEnv.Compile(celExpr);
         var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)));
         convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
+    }
+
+    /// <summary>The function form is declared once, also where the caller declared it too.</summary>
+    [Fact]
+    public void FunctionForm_CompilesWhenTheCallerDeclaresItToo()
+    {
+        var env = Cel2Sql.Cel.CelEnvironment.NewBuilder()
+            .AddVariable("name", Cel2Sql.Cel.CelVarType.String)
+            .AddFunction("matches", "my_matches", Cel2Sql.Cel.CelVarType.Bool, Cel2Sql.Cel.CelVarType.String, Cel2Sql.Cel.CelVarType.String)
+            .Build();
+        Cel2SqlConverter.Convert(env.Compile("matches(name, \"a+\")")).Should().Be("name ~ 'a+'");
+        var illTyped = () => env.Compile("matches(name, 1)");
+        illTyped.Should().Throw<Cel2Sql.Errors.ConversionException>();
+    }
+
+    /// <summary>On OpenSearch the negation of the function form is pushed down as the member form's is.</summary>
+    [Fact]
+    public void FunctionForm_NegatedOnOpenSearch()
+    {
+        var ast = CelTestEnv.Compile("!matches(name, \"a+\")");
+        var member = CelTestEnv.Compile("!name.matches(\"a+\")");
+        var os = new Cel2Sql.Dialects.OpenSearch.OpenSearchDialect();
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(os))
+            .Should().Be(Cel2SqlConverter.Convert(member, o => o.WithDialect(os)));
     }
 }

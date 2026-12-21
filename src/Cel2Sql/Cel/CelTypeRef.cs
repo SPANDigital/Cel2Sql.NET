@@ -15,11 +15,22 @@ public sealed class CelTypeRef
     /// <summary>For list types, the element type (null otherwise).</summary>
     public CelTypeRef? ElemType { get; }
 
-    private CelTypeRef(CelTypeKind kind, CelTypeRef? elemType)
+    /// <summary>
+    /// For an abstract type (<see cref="CelTypeKind.Abstract"/>), its name, such as
+    /// <see cref="SqlTypes.DateName"/>; null otherwise.
+    /// </summary>
+    public string? Name { get; }
+
+    private CelTypeRef(CelTypeKind kind, CelTypeRef? elemType, string? name = null)
     {
         Kind = kind;
         ElemType = elemType;
+        Name = name;
     }
+
+    /// <summary>True when this is the abstract type named <paramref name="name"/>.</summary>
+    internal bool IsAbstract(string name) =>
+        Kind == CelTypeKind.Abstract && string.Equals(Name, name, StringComparison.Ordinal);
 
     /// <summary>True when this is a list type carrying an element type.</summary>
     public bool HasElemType => Kind == CelTypeKind.List && ElemType != null;
@@ -45,6 +56,8 @@ public sealed class CelTypeRef
                 return new CelTypeRef(CelTypeKind.Dyn, null);
             case ProtoType.TypeKindOneofCase.MessageType:
                 return new CelTypeRef(CelTypeKind.Struct, null);
+            case ProtoType.TypeKindOneofCase.AbstractType:
+                return new CelTypeRef(CelTypeKind.Abstract, null, t.AbstractType.Name);
             default:
                 return new CelTypeRef(CelTypeKind.Unknown, null);
         }

@@ -39,8 +39,9 @@ public interface IDialect
     void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
     /// <summary>
-    /// Writes the remainder of an integer division, CEL's <c>%</c>. The writers put an operand
-    /// in parentheses where an infix <c>%</c> needs them.
+    /// Writes the remainder of an integer division, CEL's <c>%</c>: <c>MOD(lhs, rhs)</c> on every
+    /// dialect (<see cref="DialectBase"/>). The writers put an operand in parentheses where an
+    /// infix <c>%</c> would need them.
     /// </summary>
     void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
@@ -168,8 +169,24 @@ public interface IDialect
     /// <summary>Writes the closing of an array literal.</summary>
     void WriteArrayLiteralClose(StringBuilder w);
 
+    /// <summary>
+    /// True when a list that is indexed is written in parentheses unless it is a variable or a
+    /// field. The converter always parenthesizes an operator expression (<c>(a || b)[1]</c>); a
+    /// dialect that returns true also parenthesizes anything else, such as a list literal or a
+    /// function call. PostgreSQL: <c>(ARRAY[1, 2, 3])[1]</c>, but <c>string_list[1]</c>.
+    /// </summary>
+    bool ParenthesizesListIndexOperand { get; }
+
     /// <summary>Writes an array length expression.</summary>
     void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
+
+    /// <summary>
+    /// Writes the length of the array a <c>split()</c> gives, <c>size(s.split(d))</c>. The
+    /// default is <see cref="WriteArrayLength"/> of a one-dimensional array; BigQuery keeps
+    /// <c>COALESCE(ARRAY_LENGTH(...), 0)</c> here, as the conformance suite expects
+    /// (strings/split_size), where its <see cref="WriteArrayLength"/> has none.
+    /// </summary>
+    void WriteSplitLength(StringBuilder w, SqlWriter writeSplit);
 
     /// <summary>Writes a list index expression with dynamic index.</summary>
     void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex);
@@ -273,8 +290,38 @@ public interface IDialect
     /// <summary>Writes a duration/interval literal.</summary>
     void WriteDuration(StringBuilder w, long value, string unit);
 
-    /// <summary>Writes an INTERVAL expression from a variable.</summary>
+    /// <summary>
+    /// Writes <c>interval(n, UNIT)</c> (<see cref="Cel.SqlTypes.Interval"/>): <c>INTERVAL n UNIT</c>,
+    /// with <c>n</c> in parentheses unless it is an unsigned integer. <paramref name="unit"/> is
+    /// one of <see cref="Cel.SqlTypes.DateParts"/>; <paramref name="writeValue"/> writes an integer
+    /// literal as its digits.
+    /// </summary>
     void WriteInterval(StringBuilder w, SqlWriter writeValue, string unit);
+
+    /// <summary>
+    /// Writes a function of the SQL date and time types (<see cref="Cel.SqlTypes"/>), with
+    /// <paramref name="args"/> writing its arguments in order. Throws
+    /// <see cref="Errors.ConversionException"/> with <see cref="Errors.ErrorMessages.UnsupportedDialectFeature"/>
+    /// where the dialect has no form for it.
+    /// </summary>
+    void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args);
+
+    /// <summary>
+    /// True when a date, time, datetime or timestamp plus or minus an interval is written with the infix
+    /// operator, <c>birthday + INTERVAL '1 MONTH'</c>, as the converter writes any arithmetic.
+    /// Otherwise it is written by <see cref="WriteDateIntervalArithmetic"/>.
+    /// </summary>
+    bool DateIntervalArithmeticIsInfix { get; }
+
+    /// <summary>
+    /// Writes a date, time, datetime or timestamp (<paramref name="dateType"/>:
+    /// <see cref="Cel.SqlTypes.DateName"/>, <see cref="Cel.SqlTypes.TimeName"/>,
+    /// <see cref="Cel.SqlTypes.DateTimeName"/> or <c>TIMESTAMP</c>) plus
+    /// (<paramref name="op"/> <c>+</c>) or minus (<c>-</c>) an interval, where
+    /// <see cref="DateIntervalArithmeticIsInfix"/> is false: OpenSearch <c>DATE_ADD(x, i)</c>,
+    /// SQLite <c>date(x, modifier)</c>.
+    /// </summary>
+    void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval);
 
     /// <summary>
     /// Writes the extraction of one field of a timestamp. <paramref name="part"/> is one of:

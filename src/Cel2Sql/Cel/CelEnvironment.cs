@@ -68,8 +68,8 @@ public sealed class CelEnvironmentBuilder
     /// <summary>
     /// Declares a global (free-standing) function overload: <c>name(args...)</c>. Use it for
     /// a call the CEL standard library does not declare but the converter translates, such as
-    /// the casts <c>int(bool)</c> and <c>bool(int)</c>, or the function form
-    /// <c>matches(string, string)</c>. An overload added to a standard function name is
+    /// the casts <c>int(bool)</c> and <c>bool(int)</c>. (The function form
+    /// <c>matches(string, string)</c> is declared by <see cref="Build"/>.) An overload added to a standard function name is
     /// added beside the standard ones. The function needs no implementation: the expression
     /// is only type-checked and converted to SQL, never evaluated.
     /// </summary>
@@ -83,6 +83,36 @@ public sealed class CelEnvironmentBuilder
         var protoArgs = argTypes.Select(a => a.Proto).ToList();
         var overload = Decls.NewOverload(overloadId, protoArgs, resultType.Proto);
         _decls.Add(Decls.NewFunction(name, new[] { overload }));
+        return this;
+    }
+
+    /// <summary>
+    /// Declares the SQL date and time types of <see cref="SqlTypes"/> and what uses them, as
+    /// the Go library's <c>sqltypes</c> types and its <c>sql-datetime</c> test environment do
+    /// (conformance capability <c>sql-date-types</c>). Variables are then declared with
+    /// <see cref="SqlTypes.Date"/>, <see cref="SqlTypes.Time"/> or <see cref="SqlTypes.DateTime"/>.
+    /// It declares:
+    /// <list type="bullet">
+    /// <item>the constants <c>YEAR</c>, <c>MONTH</c>, <c>DAY</c>, <c>HOUR</c>, <c>MINUTE</c> and
+    /// <c>SECOND</c>, of type <see cref="SqlTypes.DatePart"/>;</item>
+    /// <item>the functions <c>date(string)</c>, <c>date(int, int, int)</c>, <c>time(string)</c>,
+    /// <c>datetime(string)</c>, <c>datetime(date, time)</c>, <c>timestamp(datetime, string)</c>
+    /// (a date and time in a named zone), <c>interval(int, date_part)</c>,
+    /// <c>current_date()</c> and <c>current_datetime(string)</c> (now, in a named zone);</item>
+    /// <item><c>+</c> and <c>-</c> of a date, time, datetime or timestamp and an interval, and
+    /// <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c> and <c>&gt;=</c> between two dates, times or
+    /// datetimes (CEL's <c>==</c> and <c>!=</c> already apply);</item>
+    /// <item>the accessors <c>getFullYear()</c>, <c>getMonth()</c> and <c>getDayOfMonth()</c> of
+    /// a date or datetime, and <c>getHours()</c>, <c>getMinutes()</c> and <c>getSeconds()</c> of
+    /// a time or datetime, with the meaning they
+    /// have for a CEL timestamp (<c>getMonth()</c> counts from 0).</item>
+    /// </list>
+    /// Call it once per builder. The functions need no implementation: the expression is only
+    /// type-checked and converted to SQL, never evaluated.
+    /// </summary>
+    public CelEnvironmentBuilder AddSqlDateTypes()
+    {
+        SqlTypes.Declare(this);
         return this;
     }
 
@@ -152,25 +182,44 @@ public sealed class CelEnvironmentBuilder
     }
 
     /// <summary>
-    /// Builds the environment. The standard library and macros are included by default.
+    /// Builds the environment. The standard library and macros are included by default, and
+    /// the function form <c>matches(string, string)</c>, which Cel.NET's standard library lacks.
     /// </summary>
     /// <exception cref="InvalidOperationException">A variable, field or function uses an
     /// object type that is not declared with <c>AddObjectType</c>.</exception>
     public CelEnvironment Build()
     {
+        // A caller that declared the function form itself (AddFunction("matches", ...)) keeps
+        // its own declaration.
+        bool declared = _decls.Any(d => d.Name == "matches" && d.Function != null
+            && d.Function.Overloads.Any(o => !o.IsInstanceFunction && o.Params.Count == 2));
+        Decl[] decls = declared ? _decls.ToArray() : _decls.Prepend(MatchesFunction).ToArray();
         if (_objectTypes.Count == 0)
         {
             RequireDeclared(null);
-            return new(Env.NewEnv(new[] { EnvOptions.Declarations(_decls.ToArray()) }));
+            return new(Env.NewEnv(new[] { EnvOptions.Declarations(decls) }));
         }
         var provider = new ObjectTypeProvider(ProtoTypeRegistry.NewRegistry(), _objectTypes);
         RequireDeclared(provider);
         return new(Env.NewEnv(new[]
         {
             EnvOptions.CustomTypeProvider(provider),
-            EnvOptions.Declarations(_decls.ToArray()),
+            EnvOptions.Declarations(decls),
         }));
     }
+
+    /// <summary>
+    /// The function form <c>matches(string, string) -&gt; bool</c>, which the CEL language
+    /// definition gives beside the member form <c>string.matches(string)</c> and cel-go
+    /// declares (overload <c>matches</c>), but Cel.NET's standard library does not. Every
+    /// environment declares it (conformance capability <c>matches-function</c>).
+    /// </summary>
+    private static readonly Decl MatchesFunction = Decls.NewFunction("matches", new[]
+    {
+        Decls.NewOverload("matches",
+            new List<ProtoType> { Decls.NewPrimitiveType(ProtoType.Types.PrimitiveType.String), Decls.NewPrimitiveType(ProtoType.Types.PrimitiveType.String) },
+            Decls.NewPrimitiveType(ProtoType.Types.PrimitiveType.Bool)),
+    });
 
     /// <summary>
     /// Fails when a declaration names an object type the environment cannot resolve, which

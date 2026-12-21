@@ -56,21 +56,6 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append("@p").Append(paramIndex);
     }
 
-    // --- Operators ---
-
-    /// <summary>
-    /// GoogleSQL has no <c>%</c> operator (its arithmetic operators are <c>+ - * /</c> and unary
-    /// <c>+ -</c>); the remainder is the function <c>MOD(X, Y)</c>.
-    /// </summary>
-    public override void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
-    {
-        w.Append("MOD(");
-        writeLhs();
-        w.Append(", ");
-        writeRhs();
-        w.Append(')');
-    }
-
     /// <summary>
     /// <c>REGEXP_CONTAINS(x, 'p')</c>. REGEXP_CONTAINS uses RE2, which reads a leading
     /// <c>(?i)</c> itself, so a case-insensitive pattern keeps the flag.
@@ -170,12 +155,28 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(']');
     }
 
+    /// <summary>
+    /// <c>ARRAY_LENGTH(x)</c>, without the <c>COALESCE(..., 0)</c> of the other dialects, as the
+    /// conformance suite expects (arrays/size_list). BigQuery stores a NULL array written to a
+    /// table as an empty one (GoogleSQL data types, "NULLs and the array type"), whose
+    /// <c>ARRAY_LENGTH</c> is 0, and <c>ARRAY(SELECT ...)</c> is never NULL.
+    /// </summary>
     public override void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr)
     {
-        // Wrap in COALESCE so size(arr) > 0 correctly excludes NULL arrays
-        // (matches PostgreSQL/MySQL/SQLite/DuckDB behavior).
-        w.Append("COALESCE(ARRAY_LENGTH(");
+        w.Append("ARRAY_LENGTH(");
         writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>COALESCE(ARRAY_LENGTH(SPLIT(...)), 0)</c>: the conformance suite keeps the
+    /// <c>COALESCE</c> for the size of a <c>split()</c> (strings/split_size,
+    /// strings/split_literal_size), though not for an array column.
+    /// </summary>
+    public override void WriteSplitLength(StringBuilder w, SqlWriter writeSplit)
+    {
+        w.Append("COALESCE(ARRAY_LENGTH(");
+        writeSplit();
         w.Append("), 0)");
     }
 
@@ -280,6 +281,39 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     }
 
     // --- Timestamps ---
+
+    /// <summary>
+    /// GoogleSQL forms of the SQL date and time functions: <c>DATE(y, m, d)</c>,
+    /// <c>CAST(s AS DATETIME)</c>, <c>DATETIME(d, t)</c>, <c>CURRENT_DATE()</c>,
+    /// <c>CURRENT_DATETIME(z)</c> and <c>TIMESTAMP(x, z)</c>.
+    /// </summary>
+    public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
+    {
+        switch (function)
+        {
+            case SqlDateTimeFunction.DateFromParts:
+                WriteCall(w, "DATE", args);
+                break;
+            case SqlDateTimeFunction.DateTime:
+                WriteCast(w, args[0], "DATETIME");
+                break;
+            case SqlDateTimeFunction.DateTimeFromDateAndTime:
+                WriteCall(w, "DATETIME", args);
+                break;
+            case SqlDateTimeFunction.CurrentDate:
+                w.Append("CURRENT_DATE()");
+                break;
+            case SqlDateTimeFunction.CurrentDateTime:
+                WriteCall(w, "CURRENT_DATETIME", args);
+                break;
+            case SqlDateTimeFunction.TimestampFromDateTime:
+                WriteCall(w, "TIMESTAMP", args);
+                break;
+            default:
+                base.WriteSqlDateTimeFunction(w, function, args);
+                break;
+        }
+    }
 
     public override void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz)
     {

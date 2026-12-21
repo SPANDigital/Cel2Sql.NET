@@ -213,7 +213,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(filter, TestDialects.MySql,
             "COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(t.value) FROM JSON_TABLE(product.tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS t WHERE t.value != 'x')), 0) > 0");
         yield return Case(filter, TestDialects.BigQuery,
-            "COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t != 'x')), 0) > 0");
+            "ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t != 'x')) > 0");
         yield return Case(filter, TestDialects.Spark,
             "COALESCE(size((SELECT collect_list(t) FROM EXPLODE(from_json(product.tags, 'ARRAY<STRING>')) AS t WHERE t != 'x')), 0) > 0");
     }

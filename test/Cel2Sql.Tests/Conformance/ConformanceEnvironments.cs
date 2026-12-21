@@ -36,6 +36,13 @@ public static class ConformanceEnvironments
             }));
         }
         IReadOnlySet<string> objects = spec.Schemas.Keys.ToHashSet(StringComparer.Ordinal);
+        // SPEC.md, "The sql-datetime environment": the SQL date and time types, their
+        // constants, functions, operators and accessors, which the library declares as the Go
+        // library's sqltypes and NewTimestampEnv do.
+        if (spec.Requires.Contains("sql-date-types"))
+        {
+            builder.AddSqlDateTypes();
+        }
         foreach ((string name, string typeName) in spec.Variables.OrderBy(v => v.Key, StringComparer.Ordinal))
         {
             builder.AddVariable(name, MapType(typeName, objects));
@@ -162,10 +169,13 @@ public static class ConformanceEnvironments
             case "dyn": return CelVarType.Dyn;
             case "null": return CelVarType.Dyn;
         }
-        if (n.StartsWith("sql.", StringComparison.Ordinal))
+        switch (n)
         {
-            throw new NotSupportedException(
-                $"type \"{n}\": CelVarType has no SQL date and time types (capability sql-date-types)");
+            case "sql.date": return SqlTypes.Date;
+            case "sql.time": return SqlTypes.Time;
+            case "sql.datetime": return SqlTypes.DateTime;
+            case "sql.interval": return SqlTypes.Interval;
+            case "sql.date_part": return SqlTypes.DatePart;
         }
         if (n.EndsWith('>'))
         {
@@ -289,11 +299,11 @@ public static class ConformanceCapabilities
         new Probe("regex", true,
             "matches() converts to the dialect's regex operator.",
             p => p.Converts("default", false, "name.matches(\"a+\")", "name ~ 'a+'")),
-        new Probe("matches-function", false,
-            "Cel.NET declares matches only as a member function, name.matches(re). The function " +
-            "form matches(name, re) is not in its standard library. Declaring it with AddFunction " +
-            "would not help: the converter accepts only the member form (\"matches() requires a target\").",
-            p => p.Converts("default", false, "matches(name, \"a+\")", "a+")),
+        new Probe("matches-function", true,
+            "Cel.NET declares matches only as a member function, name.matches(re); every " +
+            "CelEnvironment also declares the function form matches(string, string), and the " +
+            "converter translates it as the member form.",
+            p => p.Converts("default", false, "matches(name, \"a+\")", "name ~ 'a+'")),
         new Probe("format", true,
             "format() converts to FORMAT(); the member overload is declared with AddMemberFunction.",
             p => p.Converts("default", true, "\"%s!\".format([name]) == \"a!\"", "FORMAT(")),
@@ -321,10 +331,15 @@ public static class ConformanceCapabilities
             "not a column is rejected at compile time.",
             p => p.Converts("product", false, "product.price > 1.0", "product.price > 1")
                 && p.Rejects("product", "product.no_such_column == 1")),
-        new Probe("sql-date-types", false,
-            "No SQL DATE, TIME, DATETIME or INTERVAL types, and no date(), time(), datetime() " +
-            "or interval() functions.",
-            p => p.Builds("sql-datetime")),
+        new Probe("sql-date-types", true,
+            "CelEnvironmentBuilder.AddSqlDateTypes declares the SQL date and time types of SqlTypes " +
+            "(DATE, TIME, DATETIME, INTERVAL, date_part), the constants YEAR to SECOND, date(), time(), " +
+            "datetime(), timestamp(datetime, zone), interval(), current_date(), current_datetime(), " +
+            "+ and - with an interval, comparisons and the accessors; the converter translates them.",
+            p => p.Builds("sql-datetime")
+                && p.Converts("sql-datetime", false,
+                    "birthday + interval(1, DAY) > date(\"2000-01-01\") && scheduled_at.getMonth() == 1",
+                    "birthday + INTERVAL '1 DAY' > DATE('2000-01-01')")),
         new Probe("type-check", true,
             "Cel.NET type-checks: comparing a string with an int is rejected at compile time.",
             p => p.Rejects("default", "name == 1")),

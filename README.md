@@ -231,6 +231,48 @@ reads fields of them (`i.sku.code`). An object type may have a field of another 
 declared on the same builder; `Build()` throws for an object type that is not declared. The type
 is for type-checking only: an expression is translated, never evaluated.
 
+### SQL date and time types
+
+CEL has timestamps and durations, but no SQL `DATE`, `TIME`, `DATETIME` or `INTERVAL`.
+`AddSqlDateTypes()` declares them as CEL abstract types (`SqlTypes.Date`, `SqlTypes.Time`,
+`SqlTypes.DateTime`, `SqlTypes.Interval`, `SqlTypes.DatePart`; the names of the Go library's
+`sqltypes` package) together with what uses them, the conformance suite's `sql-datetime`
+environment:
+
+```csharp
+CelEnvironment env = CelEnvironment.NewBuilder()
+    .AddSqlDateTypes()
+    .AddVariable("birthday", SqlTypes.Date)
+    .AddVariable("fixed_time", SqlTypes.Time)
+    .AddVariable("scheduled_at", SqlTypes.DateTime)   // a date and time without a zone
+    .Build();
+
+Cel2SqlConverter.Convert(env.Compile("birthday + interval(1, MONTH) > date(\"2000-01-01\")"));
+// birthday + INTERVAL '1 MONTH' > DATE('2000-01-01')
+Cel2SqlConverter.Convert(env.Compile("scheduled_at.getMonth() == 0"));
+// EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+```
+
+| CEL | PostgreSQL | Notes |
+|---|---|---|
+| `date("2000-01-01")` | `DATE('2000-01-01')` | the same on every dialect |
+| `date(y, m, d)` | `make_date(y, m, d)` | `DATE(y, m, d)` on BigQuery, `date(printf(...))` on SQLite; MySQL and OpenSearch throw |
+| `time("09:00:00")` | `CAST('09:00:00' AS TIME)` | `time(...)` on SQLite; Spark throws |
+| `datetime("2024-01-15 09:30:00")` | `CAST(... AS TIMESTAMP)` | `DATETIME` on MySQL and BigQuery, `TIMESTAMP_NTZ` on Spark, `datetime(...)` on SQLite |
+| `datetime(d, t)` | `(d + t)` | `TIMESTAMP(d, t)` on MySQL, `DATETIME(d, t)` on BigQuery; Spark and OpenSearch throw |
+| `timestamp(dt, "Asia/Tokyo")` | `(dt AT TIME ZONE 'Asia/Tokyo')` | the instant the zone's clocks show `dt`: `CONVERT_TZ` on MySQL, `TIMESTAMP(dt, z)` on BigQuery, `to_utc_timestamp` on Spark; SQLite and OpenSearch throw |
+| `current_date()` | `CURRENT_DATE` | |
+| `current_datetime("UTC")` | `(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')` | SQLite and OpenSearch throw |
+| `interval(1, MONTH)` | `INTERVAL '1 MONTH'` | `INTERVAL 1 MONTH`; a quantity that is not an unsigned integer in parentheses; `'+'\|\|1\|\|' months'` on SQLite |
+| `birthday + interval(1, MONTH)` | `birthday + INTERVAL '1 MONTH'` | `DATE_ADD(...)` on OpenSearch, `date(birthday, '+'\|\|1\|\|' months')` on SQLite |
+
+The date parts are the constants `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE` and `SECOND`. `+` and `-`
+of a date, time, datetime or timestamp and an interval, `<`, `<=`, `>`, `>=` between two values of
+the same type, and the accessors `getFullYear()`, `getMonth()`, `getDayOfMonth()` (dates and
+datetimes) and `getHours()`, `getMinutes()` and `getSeconds()` (times and datetimes) are declared; the accessors count as they do
+for a timestamp. The quantity of an interval literal is written inline, in the parameterized
+conversion too, as a duration's is.
+
 ### OpenSearch Index Mappings
 
 OpenSearch is a search engine, not a relational database: its SQL has no arrays, no JSON
@@ -427,7 +469,8 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > comprehension over the result of `map()` or `filter()` reads it as a derived table, because a
 > subquery in the argument of `JSON_TABLE` does not see the row's columns.
 
-> **Regex** &mdash; a `(?i)` pattern ignores case on every dialect that supports regex: `~*` on
+> **Regex** &mdash; the function form `matches(name, "a+")` is the member form `name.matches("a+")`;
+> Cel.NET does not declare it, so every `CelEnvironment` does. A `(?i)` pattern ignores case on every dialect that supports regex: `~*` on
 > PostgreSQL, `REGEXP_LIKE(x, p, 'i')` on MySQL (whose `REGEXP` follows the column's collation),
 > the `'i'` option of `regexp_matches` on DuckDB, and the flag kept in the pattern on BigQuery and
 > Spark, whose engines read it. A pattern that is not a literal, such as a column
@@ -454,7 +497,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` | `POSITION(n IN s)` |
 | `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
 | `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
-| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` | `MOD(a, b)` |
+| Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` |
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
 | List membership | `= ANY(...)` | `JSON_OVERLAPS(JSON_ARRAY(x), ...)`; a JSON value `v MEMBER OF(...)` | `IN (SELECT value FROM json_each(...))` | `= ANY(...)` | `IN UNNEST(...)` | `array_contains()` | `IN (...)` |

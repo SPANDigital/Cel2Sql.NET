@@ -16,13 +16,13 @@ public class Cel2SqlArrayTest
         // list_index_literal, in_list, and size(string_list) on PostgreSQL and DuckDB are asserted by
         // the conformance suite (arrays/list_index_literal, basic/in_list, arrays/size_list).
 
-        // size_list: on BigQuery the suite expects ARRAY_LENGTH without COALESCE (a gap).
-        yield return Case("size_list", "size(string_list)", TestDialects.BigQuery, "COALESCE(ARRAY_LENGTH(string_list), 0)");
+        // size_list: on BigQuery ARRAY_LENGTH without COALESCE, as the suite expects.
+        yield return Case("size_list", "size(string_list)", TestDialects.BigQuery, "ARRAY_LENGTH(string_list)");
 
         // size_list_var_method: array size via .size() method
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.PostgreSql, "COALESCE(ARRAY_LENGTH(string_list, 1), 0)");
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.DuckDb, "COALESCE(array_length(string_list), 0)");
-        yield return Case("size_list_var_method", "string_list.size()", TestDialects.BigQuery, "COALESCE(ARRAY_LENGTH(string_list), 0)");
+        yield return Case("size_list_var_method", "string_list.size()", TestDialects.BigQuery, "ARRAY_LENGTH(string_list)");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>
@@ -93,14 +93,29 @@ public class Cel2SqlArrayTest
         convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
     }
 
-    // DuckDB, BigQuery and Spark: arrays/list_var_index in the conformance suite, which expects
-    // string_list[1] = 'a' on PostgreSQL (a gap).
+    // arrays/list_var_index in the conformance suite covers the other dialects.
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "(string_list)[1] = 'a'")]
+    [InlineData(TestDialects.PostgreSql, "string_list[1] = 'a'")]
     public void ConstantIndexZero_IsStillConverted(string dialectName, string expectedSql)
     {
         var ast = CelTestEnv.Compile("string_list[0] == \"a\"");
         Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)))
+            .Should().Be(expectedSql);
+    }
+
+    /// <summary>
+    /// PostgreSQL subscripts a column reference as it is (arrays/list_var_index) and puts
+    /// anything else in parentheses, which it needs before a subscript: an array literal
+    /// (arrays/list_index_literal), a concatenation, a function call.
+    /// </summary>
+    [Theory]
+    [InlineData("string_list[age] == \"a\"", "string_list[age + 1] = 'a'")]
+    [InlineData("[1, 2, 3][0] == 1", "(ARRAY[1, 2, 3])[1] = 1")]
+    [InlineData("(string_list + [\"z\"])[0] == \"a\"", "(string_list || ARRAY['z'])[1] = 'a'")]
+    public void PostgresParenthesizesOnlyWhatIsNotAColumn(string cel, string expectedSql)
+    {
+        var ast = CelTestEnv.Compile(cel);
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)))
             .Should().Be(expectedSql);
     }
 
@@ -111,5 +126,17 @@ public class Cel2SqlArrayTest
         var ast = CelTestEnv.Compile(celExpr);
         var sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)));
         sql.Should().Be(expectedSql, "{0}: CEL '{1}' [{2}]", name, celExpr, dialectName);
+    }
+
+    /// <summary>An operator expression that is indexed is parenthesized on every dialect.</summary>
+    [Theory]
+    [InlineData(TestDialects.DuckDb, "(string_list || ['z'])[1] = 'a'")]
+    [InlineData(TestDialects.BigQuery, "(string_list || ['z'])[OFFSET(0)] = 'a'")]
+    [InlineData(TestDialects.Spark, "(string_list || array('z'))[0] = 'a'")]
+    public void IndexedOperatorExpressionIsParenthesized(string dialectName, string expectedSql)
+    {
+        var ast = CelTestEnv.Compile("(string_list + [\"z\"])[0] == \"a\"");
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)))
+            .Should().Be(expectedSql);
     }
 }
