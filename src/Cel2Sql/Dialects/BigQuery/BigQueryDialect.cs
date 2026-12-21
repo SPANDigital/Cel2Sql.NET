@@ -155,12 +155,28 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(']');
     }
 
+    /// <summary>
+    /// <c>ARRAY_LENGTH(x)</c>, without the <c>COALESCE(..., 0)</c> of the other dialects, as the
+    /// conformance suite expects (arrays/size_list). BigQuery stores a NULL array written to a
+    /// table as an empty one (GoogleSQL data types, "NULLs and the array type"), whose
+    /// <c>ARRAY_LENGTH</c> is 0, and <c>ARRAY(SELECT ...)</c> is never NULL.
+    /// </summary>
     public override void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr)
     {
-        // Wrap in COALESCE so size(arr) > 0 correctly excludes NULL arrays
-        // (matches PostgreSQL/MySQL/SQLite/DuckDB behavior).
-        w.Append("COALESCE(ARRAY_LENGTH(");
+        w.Append("ARRAY_LENGTH(");
         writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>COALESCE(ARRAY_LENGTH(SPLIT(...)), 0)</c>: the conformance suite keeps the
+    /// <c>COALESCE</c> for the size of a <c>split()</c> (strings/split_size,
+    /// strings/split_literal_size), though not for an array column.
+    /// </summary>
+    public override void WriteSplitLength(StringBuilder w, SqlWriter writeSplit)
+    {
+        w.Append("COALESCE(ARRAY_LENGTH(");
+        writeSplit();
         w.Append("), 0)");
     }
 

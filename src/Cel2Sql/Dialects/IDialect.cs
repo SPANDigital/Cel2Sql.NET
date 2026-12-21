@@ -172,6 +172,14 @@ public interface IDialect
     /// <summary>Writes an array length expression.</summary>
     void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
 
+    /// <summary>
+    /// Writes the length of the array a <c>split()</c> gives, <c>size(s.split(d))</c>. The
+    /// default is <see cref="WriteArrayLength"/> of a one-dimensional array; BigQuery keeps
+    /// <c>COALESCE(ARRAY_LENGTH(...), 0)</c> here, as the conformance suite expects
+    /// (strings/split_size), where its <see cref="WriteArrayLength"/> has none.
+    /// </summary>
+    void WriteSplitLength(StringBuilder w, SqlWriter writeSplit);
+
     /// <summary>Writes a list index expression with dynamic index.</summary>
     void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex);
 

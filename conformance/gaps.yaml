@@ -28,38 +28,3 @@
     Text-only. Emits (string_list)[1] = 'a'; the suite expects string_list[1] = 'a'. The
     subscripted expression is always parenthesized, which a column reference does not need.
     The rows match: both select [1] on PostgreSQL 16 and 17.
-
-- id: arrays/size_list
-  dialects: [bigquery]
-  reason: >-
-    Text-only. Emits COALESCE(ARRAY_LENGTH(string_list), 0); the suite expects
-    ARRAY_LENGTH(string_list). They differ only for a NULL array, and BigQuery stores a NULL
-    array written to a table as an empty one (GoogleSQL data types, "NULLs and the array
-    type"), for which ARRAY_LENGTH is 0. Not executed: BigQuery cannot be run.
-
-- id: arrays/size_list_comparison
-  dialects: [bigquery]
-  reason: >-
-    Text-only, as arrays/size_list. Emits COALESCE(ARRAY_LENGTH(string_list), 0) > 0; the
-    suite expects ARRAY_LENGTH(string_list) > 0. For a NULL array the suite's form is NULL and
-    the emitted one false, and neither selects the row.
-
-# --- Comprehensions ---------------------------------------------------------------------
-
-- id: comprehensions/filter_size
-  dialects: [bigquery]
-  reason: >-
-    Text-only. The COALESCE of arrays/size_list, COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM
-    UNNEST(string_list) AS x WHERE x != 'bad')), 0) = 1, where the suite expects
-    ARRAY_LENGTH(ARRAY(...)) = 1; ARRAY() of a subquery is never NULL, so the COALESCE never
-    applies.
-
-# --- JSON -------------------------------------------------------------------------------
-
-- id: json/json_int_compared_with_expression
-  dialects: [bigquery]
-  reason: >-
-    Text-only. The COALESCE of arrays/size_list on the left: COALESCE(ARRAY_LENGTH(string_list),
-    0) = CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64), where the suite expects
-    ARRAY_LENGTH(string_list) = CAST(...). They differ only for a NULL array, which BigQuery
-    stores as an empty one (see arrays/size_list). Not executed: BigQuery cannot be run.

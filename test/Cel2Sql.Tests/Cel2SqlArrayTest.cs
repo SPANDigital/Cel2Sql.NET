@@ -16,13 +16,13 @@ public class Cel2SqlArrayTest
         // list_index_literal, in_list, and size(string_list) on PostgreSQL and DuckDB are asserted by
         // the conformance suite (arrays/list_index_literal, basic/in_list, arrays/size_list).
 
-        // size_list: on BigQuery the suite expects ARRAY_LENGTH without COALESCE (a gap).
-        yield return Case("size_list", "size(string_list)", TestDialects.BigQuery, "COALESCE(ARRAY_LENGTH(string_list), 0)");
+        // size_list: on BigQuery ARRAY_LENGTH without COALESCE, as the suite expects.
+        yield return Case("size_list", "size(string_list)", TestDialects.BigQuery, "ARRAY_LENGTH(string_list)");
 
         // size_list_var_method: array size via .size() method
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.PostgreSql, "COALESCE(ARRAY_LENGTH(string_list, 1), 0)");
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.DuckDb, "COALESCE(array_length(string_list), 0)");
-        yield return Case("size_list_var_method", "string_list.size()", TestDialects.BigQuery, "COALESCE(ARRAY_LENGTH(string_list), 0)");
+        yield return Case("size_list_var_method", "string_list.size()", TestDialects.BigQuery, "ARRAY_LENGTH(string_list)");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>
