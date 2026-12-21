@@ -59,6 +59,7 @@ public abstract class OperatorFormsTestBase
             .AddVariable("suffix", s)
             .AddVariable("counts", CelVarType.Map(s, countsValue));
         b.AddMemberFunction("split", "string_split_string", CelVarType.List(s), s, s);
+        b.AddMemberFunction("split", "string_split_string_int", CelVarType.List(s), s, s, CelVarType.Int);
         b.AddMemberFunction("indexOf", "string_index_of_string_int", CelVarType.Int, s, s, CelVarType.Int);
         b.AddMemberFunction("lastIndexOf", "string_last_index_of_string", CelVarType.Int, s, s);
         b.AddMemberFunction("lastIndexOf", "string_last_index_of_string_int", CelVarType.Int, s, s, CelVarType.Int);
@@ -291,7 +292,20 @@ public abstract class OperatorFormsTestBase
         AssertSelects("!(page[\"title\"] in [\"home\"])", 3, 4, 5);
     }
 
-    protected void AssertSplitSelects() => AssertSelects("name.split(\" \").size() == 3", 4);
+    /// <summary>
+    /// The length of a split is NULL for a NULL string, as CEL fails on null.split(): it was
+    /// COALESCE(..., 0), which selected rows 4 and 5, whose pattern is NULL, for a size below 1
+    /// (conformance suite v0.14.1, SPEC.md, "Splitting a string"). The suite has no NULL string
+    /// and no split with a limit.
+    /// </summary>
+    protected void AssertSplitSelects()
+    {
+        AssertSelects("name.split(\" \").size() == 3", 4);
+        AssertSelects("name.split(\" \").size() == 1", 1, 2, 3, 5);
+        AssertSelects("name.split(\" \", 2).size() == 2", 4);
+        AssertSelects("pattern.split(\" \").size() < 1");
+        AssertSelects("pattern.split(\" \", 2).size() < 1");
+    }
 
     protected void AssertRegexUnsupported()
     {

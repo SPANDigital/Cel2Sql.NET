@@ -418,7 +418,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > Only `%s`, `%d`, `%f` specifiers are accepted; format strings are bounded to 1000 characters.
 
 > **Note on `split()`** &mdash; MySQL and SQLite throw a `ConversionException` ("Unsupported
-> operation"): neither has a function that splits a string into an array.
+> operation"): neither has a function that splits a string into an array. `size()` of a split is
+> NULL for a NULL string, as CEL fails on `null.split()`, so it takes no `COALESCE(..., 0)`:
+> `CARDINALITY(STRING_TO_ARRAY(name, ' '))` on PostgreSQL (`ARRAY_LENGTH(a, 1)` is NULL for an
+> empty array), `array_length(STRING_SPLIT(...))` on DuckDB, `ARRAY_LENGTH(SPLIT(...))` on
+> BigQuery and `size(split(...))` on Spark (conformance SPEC.md, "Splitting a string").
 
 > **Not on SQLite** &mdash; list concatenation (`a + b` on lists), `reverse()` and `lastIndexOf()`
 > throw a `ConversionException` ("Unsupported operation") on SQLite: its lists are JSON text and it

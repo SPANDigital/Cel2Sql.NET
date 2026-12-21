@@ -29,7 +29,7 @@ public abstract class DialectBase : IDialect
     /// <summary>Default false: only an operator expression is parenthesized before an index. PostgreSQL overrides.</summary>
     public virtual bool ParenthesizesListIndexOperand => false;
 
-    /// <summary>Default: <see cref="WriteArrayLength"/> of a one-dimensional array. BigQuery overrides.</summary>
+    /// <summary>Default: <see cref="WriteArrayLength"/> of a one-dimensional array. PostgreSQL, DuckDB and Spark override.</summary>
     public virtual void WriteSplitLength(StringBuilder w, SqlWriter writeSplit) => WriteArrayLength(w, 1, writeSplit);
     public abstract void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex);
     public abstract void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index);

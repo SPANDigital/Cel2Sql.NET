@@ -168,18 +168,6 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
-    /// <summary>
-    /// <c>COALESCE(ARRAY_LENGTH(SPLIT(...)), 0)</c>: the conformance suite keeps the
-    /// <c>COALESCE</c> for the size of a <c>split()</c> (strings/split_size,
-    /// strings/split_literal_size), though not for an array column.
-    /// </summary>
-    public override void WriteSplitLength(StringBuilder w, SqlWriter writeSplit)
-    {
-        w.Append("COALESCE(ARRAY_LENGTH(");
-        writeSplit();
-        w.Append("), 0)");
-    }
-
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
         writeArray();

@@ -183,6 +183,18 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append("), 0)");
     }
 
+    /// <summary>
+    /// <c>size(x)</c>: the length of the split of a NULL string is NULL with ANSI mode (-1 with
+    /// <c>spark.sql.legacy.sizeOfNull</c>), where the <c>COALESCE</c> of
+    /// <see cref="WriteArrayLength"/> made it 0 (conformance SPEC.md, "Splitting a string").
+    /// </summary>
+    public override void WriteSplitLength(StringBuilder w, SqlWriter writeSplit)
+    {
+        w.Append("size(");
+        writeSplit();
+        w.Append(')');
+    }
+
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
         writeArray();

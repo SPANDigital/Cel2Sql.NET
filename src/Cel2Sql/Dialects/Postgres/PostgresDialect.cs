@@ -162,6 +162,18 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(", ").Append(dimension).Append("), 0)");
     }
 
+    /// <summary>
+    /// <c>CARDINALITY(x)</c>: NULL for the split of a NULL string, where the
+    /// <c>COALESCE</c> of <see cref="WriteArrayLength"/> made it 0, and 0 for an empty array,
+    /// where <c>ARRAY_LENGTH(x, 1)</c> is NULL (conformance SPEC.md, "Splitting a string").
+    /// </summary>
+    public override void WriteSplitLength(StringBuilder w, SqlWriter writeSplit)
+    {
+        w.Append("CARDINALITY(");
+        writeSplit();
+        w.Append(')');
+    }
+
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
         writeArray();
