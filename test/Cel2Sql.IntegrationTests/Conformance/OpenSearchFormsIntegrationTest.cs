@@ -13,8 +13,10 @@ namespace Cel2Sql.IntegrationTests.Conformance;
 /// <c>exists()</c> with the element on the right, constant conditions other than the suite's),
 /// run on the suite's <c>people</c> index on
 /// OpenSearch and compared with the rows the same CEL selects on DuckDB, loaded from the suite's
-/// fixtures. Each expression avoids columns that hold NULL, where SQL's logic and CEL's differ,
-/// and must run on the SQL plugin's current engine.
+/// fixtures. Each expression must run on the SQL plugin's current engine. Rows 28 and 29 hold
+/// NULL columns, which the null-safe forms compare as CEL does on both (conformance SPEC.md,
+/// "NULL columns"): <c>NOT x = v</c> on OpenSearch, and in a conditional's condition
+/// <c>x IS NOT NULL AND x = v</c>.
 ///
 /// Opt-in, as <see cref="OpenSearchConformanceRowsTest"/> is: <c>CEL2SQL_NET_OPENSEARCH_URL</c>
 /// or <c>CEL2SQL_NET_TEST_OPENSEARCH=1</c>.
@@ -45,7 +47,10 @@ public sealed class OpenSearchFormsIntegrationTest : IClassFixture<ConformanceEn
     [InlineData("10 - -age > 40")]
     [InlineData("(-age) * 2 < -60")]
     [InlineData("scores.exists(s, 86 < s)")]
-    [InlineData("!string_list.exists(x, x > \"b\")")]
+    [InlineData("!(name != \"Alice\") || age != 30")]
+    [InlineData("([17, 45].exists(a, a == age) ? 1 : 0) == 1")]
+    [InlineData("(name == \"Alice\" ? 1 : 0) == 0")]
+    [InlineData("(name == \"Alice\" ? 100 : age) > 40")]
     [InlineData("[\"Al\", \"Bo\"].exists(p, name.startsWith(p)) || [17, 45].exists(a, age == a)")]
     [InlineData("age >= 30 && name.charAt(age - 30) == \"e\"")]
     [InlineData("age >= 30 && name.substring(age - 30, age - 29) == \"e\"")]

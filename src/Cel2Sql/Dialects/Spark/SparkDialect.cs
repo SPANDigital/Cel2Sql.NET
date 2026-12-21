@@ -170,6 +170,16 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><c>size(x)</c>, as for a split: NULL for a NULL list (ANSI mode), 0 for an empty one.</summary>
+    public override void WriteListLength(StringBuilder w, SqlWriter writeExpr) => WriteSplitLength(w, writeExpr);
+
+    /// <summary>True: <c>array_contains(NULL, v)</c> is NULL.</summary>
+    public override bool ListMembershipPropagatesNull => true;
+
+    /// <summary><c>x &lt;=&gt; v</c> and <c>NOT (x &lt;=&gt; v)</c>.</summary>
+    public override void WriteNullSafeComparison(StringBuilder w, bool negate, SqlWriter writeLhs, SqlWriter writeRhs) =>
+        MySql.MySqlDialect.WriteSpaceshipComparison(w, negate, writeLhs, writeRhs);
+
     public override void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr)
     {
         if (dimension > 1)
@@ -272,6 +282,12 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// <summary>True: <c>array_contains</c> is NULL when the array or the value is NULL.</summary>
     public override bool JsonListMembershipPropagatesNull => true;
 
+    /// <summary>
+    /// True: <c>array_contains</c> is NULL for a list that holds a null and not the value, so
+    /// below the top it is guarded and coalesced.
+    /// </summary>
+    public override bool CoalescesJsonListMembership => true;
+
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("get_json_object(");
@@ -315,14 +331,15 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// <summary>
     /// Spark SQL forms of the SQL date and time functions: <c>CAST(s AS TIMESTAMP_NTZ)</c>,
     /// <c>current_date()</c>, <c>from_utc_timestamp(current_timestamp(), z)</c> and
-    /// <c>to_utc_timestamp(x, z)</c>. Spark before 4.1 has no <c>TIME</c> type, so
-    /// <c>time()</c> and <c>datetime(date, time)</c> throw.
+    /// <c>to_utc_timestamp(x, z)</c>. <c>time(s)</c> is <c>CAST(s AS TIME)</c>, and a time plus
+    /// or minus an interval is <c>x + INTERVAL ...</c>, which need Spark 4.1 or later, the first
+    /// with a <c>TIME</c> type (conformance SPEC.md, "Intervals", Times). <c>datetime(date,
+    /// time)</c> throws.
     /// </summary>
     public override void WriteSqlDateTimeFunction(StringBuilder w, SqlDateTimeFunction function, IReadOnlyList<SqlWriter> args)
     {
         switch (function)
         {
-            case SqlDateTimeFunction.Time:
             case SqlDateTimeFunction.DateTimeFromDateAndTime:
                 throw UnsupportedDateTimeFunction(function);
             case SqlDateTimeFunction.DateTime:

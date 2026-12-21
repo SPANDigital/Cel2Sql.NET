@@ -26,7 +26,7 @@ public class Cel2SqlEmptyListTest
         }
         // Inside a comprehension's predicate.
         yield return new object[] { "tags.exists(t, t in [])", TestDialects.PostgreSql, "EXISTS (SELECT 1 FROM UNNEST(tags) AS t WHERE FALSE)" };
-        yield return new object[] { "tags.all(t, !(t in []))", TestDialects.DuckDb, "NOT EXISTS (SELECT 1 FROM UNNEST(tags) AS _t(t) WHERE NOT (NOT FALSE))" };
+        yield return new object[] { "tags.all(t, !(t in []))", TestDialects.DuckDb, "CASE WHEN tags IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(tags) AS _t(t) WHERE NOT (NOT FALSE)) END" };
         // As the condition of a conditional.
         yield return new object[] { "(name in [] ? 1 : 2) == 2", TestDialects.PostgreSql, "(CASE FALSE WHEN TRUE THEN 1 WHEN FALSE THEN 2 END) = 2" };
     }

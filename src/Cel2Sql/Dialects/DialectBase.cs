@@ -289,6 +289,9 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: the indexOf offset is added back as it is. OpenSearch overrides.</summary>
     public virtual bool CastsIndexOfOffsetSum => false;
 
+    /// <summary>Default: false. OpenSearch overrides.</summary>
+    public virtual bool UniformCaseTypes => false;
+
     /// <summary>Default unary minus: <c>-x</c>. OpenSearch overrides.</summary>
     public virtual void WriteUnaryMinus(StringBuilder w, SqlWriter writeOperand)
     {
@@ -321,6 +324,29 @@ public abstract class DialectBase : IDialect
 
     /// <summary>Default: false. MySQL and Spark override.</summary>
     public virtual bool JsonListMembershipPropagatesNull => false;
+
+    /// <summary>Default: false. PostgreSQL, BigQuery and Spark override.</summary>
+    public virtual bool CoalescesJsonListMembership => false;
+
+    /// <summary>Default: <c>x IS [NOT] DISTINCT FROM v</c>. MySQL, Spark and SQLite override.</summary>
+    public virtual void WriteNullSafeComparison(StringBuilder w, bool negate, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(negate ? " IS DISTINCT FROM " : " IS NOT DISTINCT FROM ");
+        writeRhs();
+    }
+
+    /// <summary>Default: false. MySQL overrides.</summary>
+    public virtual bool ArrayMembershipIsNullSafe => false;
+
+    /// <summary>Default: <see cref="WriteArrayLength"/> of one dimension. Every dialect but BigQuery overrides.</summary>
+    public virtual void WriteListLength(StringBuilder w, SqlWriter writeExpr) => WriteArrayLength(w, 1, writeExpr);
+
+    /// <summary>Default: true. BigQuery overrides.</summary>
+    public virtual bool ListColumnsMayBeNull => true;
+
+    /// <summary>Default: false. PostgreSQL, MySQL and Spark override.</summary>
+    public virtual bool ListMembershipPropagatesNull => false;
 
     /// <summary>Default: false. MySQL overrides.</summary>
     public virtual bool JsonValueMembershipInJsonLists => false;
@@ -557,6 +583,9 @@ public abstract class DialectBase : IDialect
 
     /// <summary>Default: the infix operator. OpenSearch and SQLite override.</summary>
     public virtual bool DateIntervalArithmeticIsInfix => true;
+
+    /// <summary>Default: <see cref="DateIntervalArithmeticIsInfix"/>. BigQuery overrides.</summary>
+    public virtual bool TimeIntervalArithmeticIsInfix => DateIntervalArithmeticIsInfix;
 
     /// <summary>Default: <c>x op i</c>. Used only where <see cref="DateIntervalArithmeticIsInfix"/> is false.</summary>
     public virtual void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)

@@ -320,12 +320,24 @@ public interface IDialect
     bool DateIntervalArithmeticIsInfix { get; }
 
     /// <summary>
+    /// True when a time (<see cref="Cel.SqlTypes.TimeName"/>) plus or minus an interval is
+    /// written with the infix operator. Otherwise it is written by
+    /// <see cref="WriteDateIntervalArithmetic"/> with the type <c>TIME</c>. The default is
+    /// <see cref="DateIntervalArithmeticIsInfix"/>; BigQuery returns false, as its interval
+    /// operators do not take a <c>TIME</c>: <c>TIME_ADD(x, i)</c> and <c>TIME_SUB(x, i)</c>
+    /// (conformance SPEC.md, "Intervals", Times).
+    /// </summary>
+    bool TimeIntervalArithmeticIsInfix { get; }
+
+    /// <summary>
     /// Writes a date, time, datetime or timestamp (<paramref name="dateType"/>:
     /// <see cref="Cel.SqlTypes.DateName"/>, <see cref="Cel.SqlTypes.TimeName"/>,
     /// <see cref="Cel.SqlTypes.DateTimeName"/> or <c>TIMESTAMP</c>) plus
     /// (<paramref name="op"/> <c>+</c>) or minus (<c>-</c>) an interval, where
-    /// <see cref="DateIntervalArithmeticIsInfix"/> is false: OpenSearch <c>DATE_ADD(x, i)</c>,
-    /// SQLite <c>date(x, modifier)</c>.
+    /// <see cref="DateIntervalArithmeticIsInfix"/> (for a time
+    /// <see cref="TimeIntervalArithmeticIsInfix"/>) is false: OpenSearch <c>DATE_ADD(x, i)</c>
+    /// and, for a time, <c>CAST(DATE_ADD(x, i) AS TIME)</c>, SQLite <c>date(x, modifier)</c>,
+    /// BigQuery <c>TIME_ADD(x, i)</c> for a time.
     /// </summary>
     void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval);
 
@@ -597,6 +609,17 @@ public interface IDialect
     bool CastsIndexOfOffsetSum { get; }
 
     /// <summary>
+    /// Whether the branches of a <c>CASE</c> must have one type, where an integer literal is an
+    /// <c>INTEGER</c> and an int column or arithmetic on one a wider type. The default is false.
+    /// OpenSearch answers true ("All result types of CASE clause must be the same, but found
+    /// [LONG, INTEGER]"): the converter then writes an integer literal that is a branch of a
+    /// conditional whose other branch is not an integer literal as <c>CAST(n AS LONG)</c>, the
+    /// type <see cref="WriteTypeName"/> gives <c>int</c> (conformance SPEC.md, "Conditionals",
+    /// Branch types on OpenSearch).
+    /// </summary>
+    bool UniformCaseTypes { get; }
+
+    /// <summary>
     /// Writes CEL's unary minus of an operand that is not a number literal (a negative number
     /// literal is always written as it is). The default is <c>-x</c>. OpenSearch, whose SQL
     /// plugin cannot parse a unary minus of anything but a number, writes <c>0 - x</c>; see
@@ -681,6 +704,69 @@ public interface IDialect
     /// (<c>JSON_OVERLAPS</c>, <c>MEMBER OF</c>) and Spark (<c>array_contains</c>) are true.
     /// </summary>
     bool JsonListMembershipPropagatesNull { get; }
+
+    /// <summary>
+    /// Whether membership in a list read from a JSON key, away from the top of a condition, is
+    /// written <c>COALESCE(&lt;membership&gt;, FALSE)</c> inside its guard, the guard then written
+    /// even where <see cref="JsonListMembershipPropagatesNull"/> is true. True where the
+    /// membership is NULL for a list that holds a null and not the value sought, where CEL's
+    /// <c>"a" in [null, "b"]</c> is false: PostgreSQL's <c>= ANY</c>, BigQuery's
+    /// <c>IN UNNEST</c> and Spark's <c>array_contains</c> (conformance SPEC.md, "NULL columns").
+    /// The default is false.
+    /// </summary>
+    bool CoalescesJsonListMembership { get; }
+
+    // --- NULL columns (conformance SPEC.md, "NULL columns", "NULL list columns") ---
+
+    /// <summary>
+    /// Writes <c>lhs == rhs</c>, or with <paramref name="negate"/> <c>lhs != rhs</c>, giving true
+    /// or false where an operand is NULL: a NULL column is CEL's <c>null</c>, and
+    /// <c>null != "a"</c> is true, <c>null == "a"</c> false. The converter writes through it
+    /// <c>!=</c> of a column (a variable, a column of a row-typed variable, or the element of a
+    /// comprehension over a list of scalars) and a literal, a parameter or another column
+    /// wherever it is, and <c>==</c> away from the top of a condition. The default
+    /// (<see cref="DialectBase"/>) is <c>x IS [NOT] DISTINCT FROM v</c> (PostgreSQL, DuckDB,
+    /// BigQuery); MySQL and Spark write <c>x &lt;=&gt; v</c> and <c>NOT (x &lt;=&gt; v)</c>, SQLite
+    /// <c>x IS v</c> and <c>x IS NOT v</c>. OpenSearch is not asked: the converter writes
+    /// <c>NOT x = v</c> there.
+    /// </summary>
+    void WriteNullSafeComparison(StringBuilder w, bool negate, SqlWriter writeLhs, SqlWriter writeRhs);
+
+    /// <summary>
+    /// Whether membership of an element in a list literal (<see cref="WriteArrayMembership"/>)
+    /// is already false for a NULL element, as CEL's <c>null in ["a"]</c> is. Where it is false
+    /// the converter writes the membership of a column away from the top of a condition as
+    /// <c>CASE WHEN x IS NULL THEN FALSE ELSE &lt;membership&gt; END</c>. The default is false;
+    /// MySQL (<c>JSON_OVERLAPS(JSON_ARRAY(x), ...)</c>) is true.
+    /// </summary>
+    bool ArrayMembershipIsNullSafe { get; }
+
+    /// <summary>
+    /// Writes the length of a list column, <c>size(list)</c>: NULL for a NULL column, on which
+    /// CEL's <c>size()</c> fails, and 0 for an empty list, so with no <c>COALESCE(..., 0)</c>.
+    /// The default is <see cref="WriteArrayLength"/> of one dimension, right where that writes
+    /// no <c>COALESCE</c> (BigQuery <c>ARRAY_LENGTH</c>); PostgreSQL writes <c>CARDINALITY(x)</c>,
+    /// MySQL <c>JSON_LENGTH(x)</c>, SQLite <c>json_array_length(x)</c>, DuckDB
+    /// <c>array_length(x)</c> and Spark <c>size(x)</c>.
+    /// </summary>
+    void WriteListLength(StringBuilder w, SqlWriter writeExpr);
+
+    /// <summary>
+    /// Whether a list column may be NULL. Where it may, <c>all()</c> over it is guarded,
+    /// <c>CASE WHEN x IS NOT NULL THEN ... END</c>, wherever it is, and <c>exists()</c>,
+    /// <c>exists_one()</c> and (see <see cref="ListMembershipPropagatesNull"/>) membership away
+    /// from the top of a condition. The default is true; BigQuery, which stores a NULL array as
+    /// an empty one, is false.
+    /// </summary>
+    bool ListColumnsMayBeNull { get; }
+
+    /// <summary>
+    /// Whether membership in a list column is already NULL for a NULL column, so that it needs
+    /// no guard. The default is false (SQLite's <c>x IN (SELECT value FROM json_each(NULL))</c>
+    /// and DuckDB's <c>x = ANY(NULL)</c> are false); PostgreSQL (<c>= ANY</c>), MySQL
+    /// (<c>JSON_OVERLAPS</c>) and Spark (<c>array_contains</c>) are true.
+    /// </summary>
+    bool ListMembershipPropagatesNull { get; }
 
     /// <summary>
     /// Whether a JSON value sought in a list held in JSON is written by

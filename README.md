@@ -257,7 +257,7 @@ Cel2SqlConverter.Convert(env.Compile("scheduled_at.getMonth() == 0"));
 |---|---|---|
 | `date("2000-01-01")` | `DATE('2000-01-01')` | the same on every dialect |
 | `date(y, m, d)` | `make_date(y, m, d)` | `DATE(y, m, d)` on BigQuery, `date(printf(...))` on SQLite; MySQL and OpenSearch throw |
-| `time("09:00:00")` | `CAST('09:00:00' AS TIME)` | `time(...)` on SQLite; Spark throws |
+| `time("09:00:00")` | `CAST('09:00:00' AS TIME)` | `TIME(...)` on SQLite (`CAST` is a number there); on Spark it needs 4.1 or later |
 | `datetime("2024-01-15 09:30:00")` | `CAST(... AS TIMESTAMP)` | `DATETIME` on MySQL and BigQuery, `TIMESTAMP_NTZ` on Spark, `datetime(...)` on SQLite |
 | `datetime(d, t)` | `(d + t)` | `TIMESTAMP(d, t)` on MySQL, `DATETIME(d, t)` on BigQuery; Spark and OpenSearch throw |
 | `timestamp(dt, "Asia/Tokyo")` | `(dt AT TIME ZONE 'Asia/Tokyo')` | the instant the zone's clocks show `dt`: `CONVERT_TZ` on MySQL, `TIMESTAMP(dt, z)` on BigQuery, `to_utc_timestamp` on Spark; SQLite and OpenSearch throw |
@@ -268,6 +268,7 @@ Cel2SqlConverter.Convert(env.Compile("scheduled_at.getMonth() == 0"));
 | `interval(age - 19, DAY)` | `(age - 19) * INTERVAL '1 DAY'` | `INTERVAL age - 19 DAY` on MySQL, BigQuery and OpenSearch; `INTERVAL (age - 19) DAY` on DuckDB; `(age - 19) * INTERVAL 1 DAY` on Spark; `(age - 19)\|\|' days'` on SQLite |
 | `birthday + interval(1, MONTH)` | `birthday + INTERVAL '1 MONTH'` | `DATE_ADD(...)` on OpenSearch, `date(birthday, '+'\|\|1\|\|' months')` on SQLite |
 | `birthday - interval(-2, DAY)` | `birthday - INTERVAL '-2 DAY'` | `DATE_SUB(...)` on OpenSearch, `date(birthday, -(-2)\|\|' days')` on SQLite |
+| `fixed_time + interval(1, HOUR)` | `fixed_time + INTERVAL '1 HOUR'` | `TIME_ADD(fixed_time, INTERVAL 1 HOUR)` on BigQuery, `CAST(DATE_ADD(...) AS TIME)` on OpenSearch, `time(fixed_time, '+'\|\|1\|\|' hours')` on SQLite |
 
 The date parts are the constants `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE` and `SECOND`. `+` and `-`
 of a date, time, datetime or timestamp and an interval, `<`, `<=`, `>`, `>=` between two values of
@@ -293,7 +294,12 @@ is what the SQL plugin's current engine runs (the rules of the conformance suite
 - `NOT` is a `must_not` query that also selects documents whose field is missing, so `!` is
   pushed down to the leaves: `!(a && b)` is `NOT a OR NOT b`, a comparison takes the inverse
   operator (`page.title != 'test'`), `!(x in [a, b])` is `x != a AND x != b`. Any other operand
-  of `!` is unsupported.
+  of `!` is unsupported, `!` of `exists()` included.
+- A column compared with `!=` is `NOT x = v`, which like CEL's `null != v` selects a document
+  with no `x`; so `x = v` and `NOT x = v` are each other's negation, and `!(x in [a, b])` is
+  `NOT x = a AND NOT x = b`. In a conditional's condition, which runs as a script, `x == v` is
+  `x IS NOT NULL AND x = v`. An integer literal next to a branch that is not one is
+  `CAST(n AS LONG)`: the branches of a `CASE` must have one type.
 - `exists()` is a predicate on the multi-valued field: `tags.exists(t, t == "a")` is
   `tags = 'a'`, `[17, 45].exists(a, a == age)` is `(17 = age OR 45 = age)`, and over a `nested`
   field (a list of objects) `p.variants.exists(v, v.sku == "A")` is
@@ -425,9 +431,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > **Note on `split()`** &mdash; MySQL and SQLite throw a `ConversionException` ("Unsupported
 > operation"): neither has a function that splits a string into an array. `size()` of a split is
 > NULL for a NULL string, as CEL fails on `null.split()`, so it takes no `COALESCE(..., 0)`:
-> `CARDINALITY(STRING_TO_ARRAY(name, ' '))` on PostgreSQL (`ARRAY_LENGTH(a, 1)` is NULL for an
-> empty array), `array_length(STRING_SPLIT(...))` on DuckDB, `ARRAY_LENGTH(SPLIT(...))` on
-> BigQuery and `size(split(...))` on Spark (conformance SPEC.md, "Splitting a string").
+> `CARDINALITY(regexp_split_to_array(name, '***=' || ' '))` on PostgreSQL (`ARRAY_LENGTH(a, 1)` is
+> NULL for an empty array), `array_length(STRING_SPLIT(...))` on DuckDB, `ARRAY_LENGTH(SPLIT(...))` on
+> BigQuery and `size(split(...))` on Spark (conformance SPEC.md, "Splitting a string"). On
+> PostgreSQL the split is `regexp_split_to_array(s, '***=' || d)`: the director `***=` makes the
+> delimiter a literal string, `"".split(d)` is `{""}` and an empty delimiter splits into
+> characters, as in CEL (`STRING_TO_ARRAY` gave `{}` and `{s}`).
 >
 > `split(d, n)` takes an integer literal `n`, written into the SQL as a number; any other limit
 > throws ("Unsupported expression type"). A negative limit is no limit; 0 is
@@ -514,7 +523,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | List concat (`a + b`) | `a \|\| b` | `JSON_MERGE_PRESERVE(a, b)` | unsupported (throws) | `a \|\| b` | `a \|\| b` | `a \|\| b` | unsupported (throws) |
 | `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` | `POSITION(n IN s)` |
 | `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
-| `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
+| `split()` | `regexp_split_to_array(s, '***=' \|\| d)` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
 | Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` |
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
@@ -587,6 +596,34 @@ JSON null from a missing key, so `!` of `exists()` over a list read from a JSON 
 of a `dyn` JSON value away from the top, and its `!=` throw "Unsupported dialect feature";
 `!(page.title in [])` is `page.title IS NOT NULL` there.
 
+### NULL columns
+
+A column that is NULL, and an element of a list of scalars that is NULL or JSON null, is CEL's
+`null`: `null == "a"` is false, `null != "a"` true and `null in ["a"]` false, where SQL gives
+NULL. So `!=` of a column (a variable, a column of a row-typed variable, or the element of a
+comprehension over a list of scalars) and a literal, a parameter or another column is null-safe
+wherever it is, and `==` and `in` a literal list below the top (conformance SPEC.md, "NULL
+columns"; `IDialect.WriteNullSafeComparison`):
+
+| CEL | PostgreSQL, DuckDB, BigQuery | MySQL, Spark | SQLite |
+|---|---|---|---|
+| `age != 20` | `age IS DISTINCT FROM 20` | `NOT (age <=> 20)` | `age IS NOT 20` |
+| `!(name == "a")` | `NOT (name IS NOT DISTINCT FROM 'a')` | `NOT (name <=> 'a')` | `NOT (name IS 'a')` |
+| `!(name in ["a", "b"])` | `NOT (CASE WHEN name IS NULL THEN FALSE ELSE name = ANY(ARRAY['a', 'b']) END)` | MySQL keeps `JSON_OVERLAPS`, false for NULL | `CASE WHEN name IS NULL THEN FALSE ELSE ... END` |
+
+A NULL list column is CEL's `null` too, on which every operation fails ("NULL list columns"):
+`size(list)` takes no `COALESCE` (`CARDINALITY(x)`, `JSON_LENGTH(x)`, `json_array_length(x)`,
+`array_length(x)`, `ARRAY_LENGTH(x)`, `size(x)`); `all()` is guarded,
+`CASE WHEN list IS NOT NULL THEN ... END`, wherever it is, and `exists()`, `exists_one()` and,
+on SQLite and DuckDB, membership away from the top. BigQuery stores no NULL array and is never
+guarded. A boolean expression that is not a column compared with `true` or `false` is
+`(e) != TRUE` wherever it is and `(e) = TRUE` below the top ("Comparisons with true and
+false"); a boolean column keeps `IS TRUE` and the like. Below the top, membership in a list read
+from a JSON key is `COALESCE(..., FALSE)` inside its guard on PostgreSQL, BigQuery and Spark,
+whose membership is NULL for a list that holds a null. `exists_one()` over a list of objects
+whose predicate reads a field is
+`(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN COUNT(CASE WHEN p THEN 1 END) = 1 END FROM ...)`.
+
 ## CEL Expression Examples
 
 | CEL Expression | PostgreSQL Output |
@@ -600,7 +637,7 @@ of a `dyn` JSON value away from the top, and its `!=` throw "Unsupported dialect
 | `name.contains("test")` | `POSITION('test' IN name) > 0` |
 | `name.matches("^a.*z$")` | `name ~ '^a.*z$'` |
 | `"admin" in roles` | `'admin' = ANY(roles)` |
-| `scores.all(s, s >= 60)` | `NOT EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE NOT (s >= 60))` |
+| `scores.all(s, s >= 60)` | `CASE WHEN scores IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE NOT (s >= 60)) END` |
 | `age > 18 ? "adult" : "minor"` | `CASE age > 18 WHEN TRUE THEN 'adult' WHEN FALSE THEN 'minor' END` |
 
 ## Resource Limits

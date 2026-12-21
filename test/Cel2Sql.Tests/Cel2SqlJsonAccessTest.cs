@@ -65,7 +65,7 @@ public class Cel2SqlJsonAccessTest
         // A comprehension over a JSON list casts it to VARCHAR[] (json/json_list_exists).
         // all() over a list read from a JSON key is guarded (json/json_dyn_list_all).
         yield return Case("age > 30 && doc.labels.all(l, l != \"x\")",
-            "age > 30 AND CASE WHEN (doc->'labels') IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(l) WHERE NOT (l != 'x')) END");
+            "age > 30 AND CASE WHEN (doc->'labels') IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(l) WHERE NOT (l IS DISTINCT FROM 'x')) END");
         // The value column of json_each is JSON; json_extract_string gives the element as text.
         yield return Case("age > 30 && \"x\" in doc.labels",
             "age > 30 AND EXISTS (SELECT 1 FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') = 'x')");

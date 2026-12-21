@@ -130,6 +130,22 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><c>json_array_length(x)</c>: NULL for a NULL list, 0 for an empty one.</summary>
+    public override void WriteListLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("json_array_length(");
+        writeExpr();
+        w.Append(')');
+    }
+
+    /// <summary><c>x IS v</c> and <c>x IS NOT v</c>.</summary>
+    public override void WriteNullSafeComparison(StringBuilder w, bool negate, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        writeLhs();
+        w.Append(negate ? " IS NOT " : " IS ");
+        writeRhs();
+    }
+
     public override void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr)
     {
         w.Append("COALESCE(json_array_length(");
@@ -278,7 +294,9 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     /// <summary>
     /// SQLite forms of the SQL date and time functions: dates and times are text, made by
-    /// <c>DATE(s)</c>, <c>date(printf('%04d-%02d-%02d', y, m, d))</c>, <c>time(s)</c>,
+    /// <c>DATE(s)</c>, <c>date(printf('%04d-%02d-%02d', y, m, d))</c>, <c>TIME(s)</c> (the text
+    /// of the time: <c>CAST(s AS TIME)</c> is a number on SQLite; conformance SPEC.md, "Intervals",
+    /// Times),
     /// <c>datetime(s)</c> and <c>datetime(d || ' ' || t)</c>. SQLite has no time zone data, so
     /// <c>current_datetime(z)</c> and <c>timestamp(x, z)</c> throw.
     /// </summary>
@@ -296,7 +314,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
                 w.Append("))");
                 break;
             case SqlDateTimeFunction.Time:
-                WriteCall(w, "time", args);
+                WriteCall(w, "TIME", args);
                 break;
             case SqlDateTimeFunction.DateTime:
                 WriteCall(w, "datetime", args);

@@ -19,11 +19,12 @@ public class Cel2SqlArrayTest
         // size_list: on BigQuery ARRAY_LENGTH without COALESCE, as the suite expects.
         yield return Case("size_list", "size(string_list)", TestDialects.BigQuery, "ARRAY_LENGTH(string_list)");
 
-        // size_list_var_method: array size via .size() method
-        yield return Case("size_list_var_method", "string_list.size()", TestDialects.PostgreSql, "COALESCE(ARRAY_LENGTH(string_list, 1), 0)");
-        yield return Case("size_list_var_method", "string_list.size()", TestDialects.DuckDb, "COALESCE(array_length(string_list), 0)");
+        // size_list_var_method: array size via .size() method; NULL for a NULL list column, with
+        // no COALESCE (conformance SPEC.md, "NULL list columns")
+        yield return Case("size_list_var_method", "string_list.size()", TestDialects.PostgreSql, "CARDINALITY(string_list)");
+        yield return Case("size_list_var_method", "string_list.size()", TestDialects.DuckDb, "array_length(string_list)");
         yield return Case("size_list_var_method", "string_list.size()", TestDialects.BigQuery, "ARRAY_LENGTH(string_list)");
-        yield return Case("size_list_var_method", "string_list.size()", TestDialects.Spark, "COALESCE(size(string_list), 0)");
+        yield return Case("size_list_var_method", "string_list.size()", TestDialects.Spark, "size(string_list)");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>

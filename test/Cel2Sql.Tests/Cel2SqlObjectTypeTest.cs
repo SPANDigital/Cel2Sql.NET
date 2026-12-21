@@ -207,15 +207,15 @@ public class Cel2SqlObjectTypeTest
         yield return Case(json, TestDialects.PostgreSql,
             "EXISTS (SELECT 1 FROM json_array_elements_text(product.labels) AS l WHERE l = 'a')");
         yield return Case(filter, TestDialects.PostgreSql,
-            "COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM jsonb_array_elements_text(product.tags) AS t WHERE t != 'x'), 1), 0) > 0");
+            "COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM jsonb_array_elements_text(product.tags) AS t WHERE t IS DISTINCT FROM 'x'), 1), 0) > 0");
         yield return Case(filter, TestDialects.DuckDb,
-            "COALESCE(array_length(ARRAY(SELECT t FROM UNNEST(CAST(product.tags AS VARCHAR[])) AS _t(t) WHERE t != 'x')), 0) > 0");
+            "COALESCE(array_length(ARRAY(SELECT t FROM UNNEST(CAST(product.tags AS VARCHAR[])) AS _t(t) WHERE t IS DISTINCT FROM 'x')), 0) > 0");
         yield return Case(filter, TestDialects.MySql,
-            "COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(t.value) FROM JSON_TABLE(product.tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS t WHERE t.value != 'x')), 0) > 0");
+            "COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(t.value) FROM JSON_TABLE(product.tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS t WHERE NOT (t.value <=> 'x'))), 0) > 0");
         yield return Case(filter, TestDialects.BigQuery,
-            "ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t != 'x')) > 0");
+            "ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t IS DISTINCT FROM 'x')) > 0");
         yield return Case(filter, TestDialects.Spark,
-            "COALESCE(size((SELECT collect_list(t) FROM EXPLODE(from_json(product.tags, 'ARRAY<STRING>')) AS t WHERE t != 'x')), 0) > 0");
+            "COALESCE(size((SELECT collect_list(t) FROM EXPLODE(from_json(product.tags, 'ARRAY<STRING>')) AS t WHERE NOT (t <=> 'x'))), 0) > 0");
     }
 
     [Theory]
@@ -287,8 +287,13 @@ public class Cel2SqlObjectTypeTest
         // SPEC.md, "JSON access on DuckDB"): a single-step access that begins it is bare, as at the
         // top level, and a comparison that is an operand of AND is not the whole condition.
         const string src = "UNNEST(CAST(product.items AS JSON[])) AS _t(i)";
+        yield return new object[] { "product.items.exists(i, i.color == \"red\")",
+            "EXISTS (SELECT 1 FROM " + src + " WHERE i->>'color' = 'red')" };
+        // exists_one() over a list of objects reads its predicate as a value, twice: a JSON null
+        // test whose comparison is parenthesized (conformance SPEC.md, "Missing keys and JSON null").
+        const string color = "CASE WHEN json_type(i->'color') = 'NULL' THEN FALSE ELSE (i->>'color') = 'red' END";
         yield return new object[] { "product.items.exists_one(i, i.color == \"red\")",
-            "(SELECT COUNT(*) FROM " + src + " WHERE i->>'color' = 'red') = 1" };
+            "(SELECT CASE WHEN COUNT(*) = COUNT(" + color + ") THEN COUNT(CASE WHEN " + color + " THEN 1 END) = 1 END FROM " + src + ")" };
         // all() reads its predicate in a select list, FALSE NOT IN (SELECT p ...), where the
         // comparison is the ELSE of the JSON null test and parenthesized.
         yield return new object[] { "product.items.all(i, i.color == \"red\")",
