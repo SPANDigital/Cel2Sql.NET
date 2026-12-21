@@ -90,16 +90,6 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
-    /// <summary>Writes <c>MOD(lhs, rhs)</c>, the form the conformance suite expects (as Go writes it).</summary>
-    public override void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
-    {
-        w.Append("MOD(");
-        writeLhs();
-        w.Append(", ");
-        writeRhs();
-        w.Append(')');
-    }
-
     /// <summary>Throws: OpenSearch has no array values to concatenate.</summary>
     public override void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {

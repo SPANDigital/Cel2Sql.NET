@@ -39,8 +39,9 @@ public interface IDialect
     void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
     /// <summary>
-    /// Writes the remainder of an integer division, CEL's <c>%</c>. The writers put an operand
-    /// in parentheses where an infix <c>%</c> needs them.
+    /// Writes the remainder of an integer division, CEL's <c>%</c>: <c>MOD(lhs, rhs)</c> on every
+    /// dialect (<see cref="DialectBase"/>). The writers put an operand in parentheses where an
+    /// infix <c>%</c> would need them.
     /// </summary>
     void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 

@@ -454,7 +454,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` | `POSITION(n IN s)` |
 | `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
 | `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
-| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` | `MOD(a, b)` |
+| Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` |
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
 | List membership | `= ANY(...)` | `JSON_OVERLAPS(JSON_ARRAY(x), ...)`; a JSON value `v MEMBER OF(...)` | `IN (SELECT value FROM json_each(...))` | `= ANY(...)` | `IN UNNEST(...)` | `array_contains()` | `IN (...)` |

@@ -56,21 +56,6 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append("@p").Append(paramIndex);
     }
 
-    // --- Operators ---
-
-    /// <summary>
-    /// GoogleSQL has no <c>%</c> operator (its arithmetic operators are <c>+ - * /</c> and unary
-    /// <c>+ -</c>); the remainder is the function <c>MOD(X, Y)</c>.
-    /// </summary>
-    public override void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
-    {
-        w.Append("MOD(");
-        writeLhs();
-        w.Append(", ");
-        writeRhs();
-        w.Append(')');
-    }
-
     /// <summary>
     /// <c>REGEXP_CONTAINS(x, 'p')</c>. REGEXP_CONTAINS uses RE2, which reads a leading
     /// <c>(?i)</c> itself, so a case-insensitive pattern keeps the flag.

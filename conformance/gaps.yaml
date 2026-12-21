@@ -63,15 +63,3 @@
     0) = CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64), where the suite expects
     ARRAY_LENGTH(string_list) = CAST(...). They differ only for a NULL array, which BigQuery
     stores as an empty one (see arrays/size_list). Not executed: BigQuery cannot be run.
-
-# --- Operators --------------------------------------------------------------------------
-
-- id: operators/modulo
-  dialects: [postgresql, mysql, sqlite, duckdb, spark]
-  reason: >-
-    Text-only. Emits 5 % 3 = 2; the suite expects MOD(5, 3) = 2. % is the remainder operator
-    on each of these, with the sign of the dividend as CEL's (-5 % 3 is -2 on DuckDB 1.4.5
-    to 2.0.0). The rows match (all 26) on PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite
-    and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
-    expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
-    writes MOD(5, 3) and is not listed.

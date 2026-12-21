@@ -164,12 +164,20 @@ public abstract class DialectBase : IDialect
         w.Append('\'').Append(escaped).Append('\'');
     }
 
-    /// <summary>Default remainder: the infix <c>%</c> operator. BigQuery, which has no <c>%</c>, overrides.</summary>
+    /// <summary>
+    /// The remainder as the function <c>MOD(lhs, rhs)</c>, the form the conformance suite
+    /// expects on every dialect (operators/modulo), as the Go library writes it. Every engine
+    /// has it with the sign of the dividend, as CEL's <c>%</c> and the infix <c>%</c> of those
+    /// that have one; BigQuery has no <c>%</c> operator. An operand keeps the parentheses an
+    /// infix <c>%</c> would need: <c>MOD((7 + 1), 3)</c>.
+    /// </summary>
     public virtual void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {
+        w.Append("MOD(");
         writeLhs();
-        w.Append(" % ");
+        w.Append(", ");
         writeRhs();
+        w.Append(')');
     }
 
     /// <summary>Default list concat: the <c>||</c> operator on arrays. MySQL, whose lists are JSON, overrides.</summary>

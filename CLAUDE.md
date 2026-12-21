@@ -90,7 +90,7 @@ Key dialect differences to be aware of:
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
 | Comprehension source / element | `UNNEST(a) AS x` / `x` | `JSON_TABLE(a, ...) AS x` / `x.value` | `json_each(a) AS x` / `x.value` | `UNNEST(a) AS _t(x)` / `x` | `UNNEST(a) AS x` / `x` | `EXPLODE(a) AS x` / `x` | none: `exists()` only, as `field = v`, an `OR` over a literal list or `nested(list.f, list) = v` |
 | `split()` | `STRING_TO_ARRAY` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
-| Modulo (`a % b`) | `a % b` | `a % b` | `a % b` | `a % b` | `MOD(a, b)` | `a % b` | `MOD(a, b)` |
+| Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` |
 | JSON access | `->>` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | throws (`LENGTH` counts bytes) |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |

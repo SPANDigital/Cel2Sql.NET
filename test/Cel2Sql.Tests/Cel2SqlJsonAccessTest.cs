@@ -123,7 +123,7 @@ public class Cel2SqlJsonAccessTest
     [Theory]
     [InlineData(TestDialects.MySql, "counts.a * 2 == 4", "((counts->>'$.a') + 0) * 2 = 4")]
     [InlineData(TestDialects.Sqlite, "-counts.a == 3", "-((json_extract(counts, '$.a')) + 0) = 3")]
-    [InlineData(TestDialects.Spark, "counts.a % 2 == 1", "((get_json_object(counts, '$.a')) + 0) % 2 = 1")]
+    [InlineData(TestDialects.Spark, "counts.a % 2 == 1", "MOD(((get_json_object(counts, '$.a')) + 0), 2) = 1")]
     [InlineData(TestDialects.MySql, "2 * counts.a + 1 == 5", "2 * ((counts->>'$.a') + 0) + 1 = 5")]
     [InlineData(TestDialects.PostgreSql, "counts.a * 2 == 4", "((counts->>'a')::numeric) * 2 = 4")]
     [InlineData(TestDialects.DuckDb, "-counts.a == 3", "-((counts->>'a')::DOUBLE) = 3")]
