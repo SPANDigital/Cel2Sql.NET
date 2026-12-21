@@ -417,7 +417,7 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>Throws: OpenSearch SQL has no array length function.</summary>
-    public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
+    public override void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr)
     {
         throw Unsupported("array length");
     }

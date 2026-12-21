@@ -32,6 +32,11 @@ public abstract class MissingKeysIntegrationTestBase
         // exists() fails on row 4, so the AND fails there (its price is over 1).
         new object[] { "!(product.items.exists(i, i.qty > 5) && product.price > 1.0)", new long[] { 2, 3 } },
         new object[] { "(product.items.exists(i, i.qty > 5) ? 1 : 0) == 1", new long[] { 1, 5 } },
+        // NOT below the top: MySQL compares the any-of with TRUE there (NOT NOT (TRUE IN ...)
+        // selected nothing on 8.0 and 8.4).
+        new object[] { "!(!product.items.exists(i, i.qty > 5))", new long[] { 1, 5 } },
+        new object[] { "!(!product.items.all(i, i.qty < 10))", new long[] { 2, 3, 5 } },
+        new object[] { "!(product.price > 1.0 && !product.items.exists(i, i.qty > 5))", new long[] { 1, 3, 5 } },
         // Row 4's brand is JSON null; rows 3 and 5 have none.
         new object[] { "!(product.metadata.brand == \"Acme\" || product.metadata.brand == \"Globex\")", new long[] { 4 } },
         new object[] { "product.metadata.brand == \"Acme\" || product.name == \"Thing\"", new long[] { 1, 3 } },

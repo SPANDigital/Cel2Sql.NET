@@ -179,7 +179,7 @@ public class OpenSearchDialectTest
         AssertUnsupported(() => _d.WriteBytesLiteral(_w, new byte[] { 1 }));
         AssertUnsupported(() => _d.WriteTypedBytesLiteral(_w, new byte[] { 1 }));
         AssertUnsupported(() => _d.WriteArrayLength(_w, 1, Noop));
-        AssertUnsupported(() => _d.WriteJsonArrayLength(_w, Noop));
+        AssertUnsupported(() => _d.WriteJsonArrayLength(_w, true, Noop));
         AssertUnsupported(() => _d.WriteListIndex(_w, Noop, Noop));
         AssertUnsupported(() => _d.WriteListIndexConst(_w, Noop, 0));
         AssertUnsupported(() => _d.WriteSplit(_w, Noop, Noop));
@@ -339,7 +339,9 @@ public class OpenSearchDialectTest
         yield return new object[] { "3 - -age > 1", "3 - (0 - age) > 1" };
         yield return new object[] { "-age * 2 < 3", "(0 - age) * 2 < 3" };
         yield return new object[] { "age > 18 && active", "age > 18 AND active = true" };
-        yield return new object[] { "adult ? 1 : 2", "CASE WHEN adult = true THEN 1 ELSE 2 END" };
+        yield return new object[] { "adult ? 1 : 2", "CASE adult = true WHEN TRUE THEN 1 WHEN FALSE THEN 2 END" };
+        // exists() over a list literal is a disjunction, which has a value in a script.
+        yield return new object[] { "([17, 45].exists(a, a == age) ? 1 : 0) == 1", "(CASE (17 = age OR 45 = age) WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1" };
         yield return new object[] { "adult == true", "adult = true" };
         yield return new object[] { "adult == false", "adult = false" };
         yield return new object[] { "name + \"_x\" == \"a_x\"", "CONCAT(name, '_x') = 'a_x'" };
@@ -366,7 +368,7 @@ public class OpenSearchDialectTest
         yield return new object[] { "!!true", "1 = 1" };
         yield return new object[] { "adult || false", "adult = true OR 1 = 0" };
         yield return new object[] { "!(age > 3 && true)", "age <= 3 OR 1 = 0" };
-        yield return new object[] { "true ? age : 2", "CASE WHEN 1 = 1 THEN age ELSE 2 END" };
+        yield return new object[] { "true ? age : 2", "CASE 1 = 1 WHEN TRUE THEN age WHEN FALSE THEN 2 END" };
         yield return new object[] { "adult == false || age > 3", "adult = false OR age > 3" };
         yield return new object[] { "[].all(x, x == name)", "1 = 1" };
         yield return new object[] { "[].exists_one(x, x == name) || age > 3", "1 = 0 OR age > 3" };
@@ -417,6 +419,12 @@ public class OpenSearchDialectTest
     [InlineData("\"a\" in tags")]
     [InlineData("size(tags) > 0")]
     [InlineData("tags[0] == \"a\"")]
+    // exists() over a field used as a value runs in a script, which sees one value of the field
+    // (conformance SPEC.md, "Conditionals").
+    [InlineData("(tags.exists(t, t == \"a\") ? 1 : 0) == 1")]
+    [InlineData("tags.exists(t, t == \"a\") == true")]
+    [InlineData("tags.exists(t, t == \"a\") != adult")]
+    [InlineData("adult ? tags.exists(t, t == \"a\") : active")]
     public void UnsupportedConversions(string cel)
     {
         CelAst ast = CelTestEnv.Compile(cel);

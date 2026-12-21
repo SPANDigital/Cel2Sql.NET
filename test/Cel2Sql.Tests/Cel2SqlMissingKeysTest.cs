@@ -51,7 +51,7 @@ public class Cel2SqlMissingKeysTest
         yield return Case("product", "!(product.items.exists(i, i.qty > 5) && product.price > 1.0)", TestDialects.PostgreSql,
             "NOT (TRUE IN (SELECT (i->>'qty')::numeric > 5 FROM " + PgItems + ") AND product.price > 1.0)");
         yield return Case("product", "(product.items.exists(i, i.qty > 5) ? 1 : 0) == 1", TestDialects.PostgreSql,
-            "(CASE WHEN TRUE IN (SELECT (i->>'qty')::numeric > 5 FROM " + PgItems + ") THEN 1 ELSE 0 END) = 1");
+            "(CASE TRUE IN (SELECT (i->>'qty')::numeric > 5 FROM " + PgItems + ") WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1");
         // MySQL: outside TRUE IN directly under NOT and FALSE NOT IN at the top, the any-of is
         // compared with TRUE (a semijoin over JSON_TABLE selects nothing on 8.0 and 8.4).
         yield return Case("product", "product.items.all(i, i.qty < 10) && product.price > 1.0", TestDialects.MySql,
@@ -61,7 +61,17 @@ public class Cel2SqlMissingKeysTest
         yield return Case("product", "!(product.items.exists(i, i.qty > 5) && product.price > 1.0)", TestDialects.MySql,
             "NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ")) = TRUE AND product.price > 1.0)");
         yield return Case("product", "(product.items.exists(i, i.qty > 5) ? 1 : 0) == 1", TestDialects.MySql,
-            "(CASE WHEN (TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ")) = TRUE THEN 1 ELSE 0 END) = 1");
+            "(CASE (TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ")) = TRUE WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1");
+        // A NOT below the top: only the operand of a NOT at the top takes the bare TRUE IN;
+        // NOT NOT (TRUE IN (...)) is FALSE IN to MySQL's optimizer and selected nothing.
+        yield return Case("product", "!(!product.items.exists(i, i.qty > 5))", TestDialects.MySql,
+            "NOT NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ")) = TRUE)");
+        yield return Case("product", "!(!product.items.all(i, i.qty < 10))", TestDialects.MySql,
+            "NOT NOT ((FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM " + MySqlItems + ")) = TRUE)");
+        yield return Case("product", "!(product.price > 1.0 && !product.items.exists(i, i.qty > 5))", TestDialects.MySql,
+            "NOT (product.price > 1.0 AND NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ")) = TRUE))");
+        yield return Case("product", "!(!product.items.exists(i, i.qty > 5))", TestDialects.PostgreSql,
+            "NOT NOT (TRUE IN (SELECT (i->>'qty')::numeric > 5 FROM " + PgItems + "))");
         // Inside the CASE of a guarded list it is not compared.
         yield return Case("product", "product.metadata.variants.all(v, v.color != \"red\")", TestDialects.MySql,
             "CASE WHEN product.metadata->'$.variants' IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN JSON_TYPE(v.value->'$.color') = 'NULL'"

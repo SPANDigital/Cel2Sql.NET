@@ -198,11 +198,18 @@ internal sealed class Converter
     // where CEL gives true, false and an error. _nextAtTop is set just before visiting a
     // condition at the top; Visit moves it to _exprAtTop, which the visit method of that
     // condition reads before it visits anything else. _nextUnderNot and _exprUnderNot do the
-    // same for the operand of NOT.
+    // same for the operand of a NOT that is at the top: on MySQL an any-of is bare only there
+    // (VisitComprehension).
     private bool _nextAtTop;
     private bool _exprAtTop;
     private bool _nextUnderNot;
     private bool _exprUnderNot;
+    // How many expressions being written, on a dialect that writes exists() as a field
+    // predicate (OpenSearch), have their value taken rather than run as a query: a conditional,
+    // and an operand of a comparison, of arithmetic or of membership. The plugin runs them as a
+    // script, in which an exists() over a list held in a field has no value (conformance
+    // SPEC.md, "Conditionals"; WriteExistsAsFieldPredicate).
+    private int _searchValueDepth;
     // The element of each membership test in the empty list that FoldEmptyLists replaced by
     // false, by the id of that literal. Where the element is a JSON value, which may be
     // missing, the literal is NULL there away from the top (WriteFoldedJsonValueIn).
@@ -1025,6 +1032,29 @@ internal sealed class Converter
         CelCallNode call = expr.Call();
         string fun = call.Function;
 
+        bool value = _dialect.ExistsAsFieldPredicate && IsValueOperator(fun);
+        if (value) _searchValueDepth++;
+        try
+        {
+            VisitCallByFunction(expr, call, fun);
+        }
+        finally
+        {
+            if (value) _searchValueDepth--;
+        }
+    }
+
+    /// <summary>
+    /// Whether the operands of <paramref name="fun"/> are values, not conditions: a
+    /// conditional, a comparison, arithmetic, an index or membership. The operands of
+    /// <c>AND</c>, <c>OR</c> and <c>!</c> are conditions.
+    /// </summary>
+    private static bool IsValueOperator(string fun) => fun is CONDITIONAL or EQUALS or NOT_EQUALS
+        or LESS or LESS_EQUALS or GREATER or GREATER_EQUALS or ADD or SUBTRACT or MULTIPLY or DIVIDE
+        or MODULO or NEGATE or INDEX or IN or OLD_IN;
+
+    private void VisitCallByFunction(CelExprNode expr, CelCallNode call, string fun)
+    {
         switch (fun)
         {
             case CONDITIONAL: VisitCallConditional(expr); break;
@@ -1476,7 +1506,15 @@ internal sealed class Converter
     // Conditional (ternary) operator
     // ========================================================================
 
-    /// <summary>Converts CEL ternary <c>a ? b : c</c> to SQL <c>CASE WHEN a THEN b ELSE c END</c>.</summary>
+    /// <summary>
+    /// Converts CEL ternary <c>c ? a : b</c> to SQL <c>CASE c WHEN TRUE THEN a WHEN FALSE THEN b
+    /// END</c> on every dialect (conformance SPEC.md, "Conditionals"). CEL fails where
+    /// <c>c</c> fails or is null, and the simple <c>CASE</c> is NULL there, where
+    /// <c>CASE WHEN c THEN a ELSE b END</c> would take the <c>ELSE</c>. <c>c</c> is written once,
+    /// as a condition below the top: a dyn JSON value compared with <c>==</c> is tested for JSON
+    /// null, DuckDB parenthesizes a JSON access in it, and MySQL compares an any-of with
+    /// <c>TRUE</c>.
+    /// </summary>
     private void VisitCallConditional(CelExprNode expr)
     {
         CelCallNode call = expr.Call();
@@ -1484,11 +1522,11 @@ internal sealed class Converter
         CelExprNode trueExpr = call.Args[1];
         CelExprNode falseExpr = call.Args[2];
 
-        _str.Append("CASE WHEN ");
+        _str.Append("CASE ");
         VisitPredicate(condition);
-        _str.Append(" THEN ");
+        _str.Append(" WHEN TRUE THEN ");
         Visit(trueExpr);
-        _str.Append(" ELSE ");
+        _str.Append(" WHEN FALSE THEN ");
         Visit(falseExpr);
         _str.Append(" END");
     }
@@ -1500,6 +1538,10 @@ internal sealed class Converter
     /// <summary>Converts CEL logical not <c>!x</c> to SQL <c>NOT x</c>.</summary>
     private void VisitCallUnary(CelExprNode expr)
     {
+        // Only the operand of a NOT at the top is under NOT for an any-of (VisitComprehension):
+        // below the top, NOT NOT (TRUE IN (...)) is FALSE IN to MySQL's optimizer, which
+        // selects nothing. Read before the operand is visited, which overwrites it.
+        bool top = _exprAtTop;
         CelCallNode call = expr.Call();
         CelExprNode arg = call.Args[0];
         if (_dialect.PushesNegationDown)
@@ -1510,7 +1552,7 @@ internal sealed class Converter
         _str.Append("NOT ");
         if (!NotOperandIsCase(arg))
         {
-            _nextUnderNot = true;
+            _nextUnderNot = top;
             VisitPredicateOperand(expr, arg);
             _nextUnderNot = false;
             return;
@@ -1519,7 +1561,7 @@ internal sealed class Converter
         _str.Append('(');
         long savedGroupStart = _groupStartId;
         _groupStartId = arg.Id;
-        _nextUnderNot = true;
+        _nextUnderNot = top;
         VisitPredicateOperand(expr, arg);
         _nextUnderNot = false;
         _groupStartId = savedGroupStart;
@@ -2031,6 +2073,15 @@ internal sealed class Converter
         IsJsonValueAccess(expr) && GetType(expr)?.Kind == CelTypeKind.Dyn;
 
     /// <summary>
+    /// Whether <paramref name="expr"/> is a dyn value one or more keys into a JSON value read
+    /// where a list is meant (<c>size()</c>), as a comprehension reads its range
+    /// (<see cref="IsJSONArrayRange"/>).
+    /// </summary>
+    private bool IsDynJsonList(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Select && !expr.Select().TestOnly && ShouldUseJSONPath(expr)
+        && GetType(expr)?.Kind == CelTypeKind.Dyn;
+
+    /// <summary>
     /// Whether <paramref name="expr"/> is a list read from a JSON key, one or more keys into a
     /// JSON value (<c>doc.labels</c>, <c>product.metadata.specs.finishes</c>), which is NULL where
     /// a key is missing. A list that is a column is not.
@@ -2457,10 +2508,14 @@ internal sealed class Converter
 
         // JSON array size: a column the schema marks as a repeated JSON column, or a list
         // inside a JSON column or variable, which is read as JSON, not as text.
+        // A dyn value under a JSON column is taken to be a list, as membership and
+        // comprehensions over it take it: its size is the length of the JSON array, read as
+        // JSON (conformance SPEC.md, "JSON lists", size()).
         if ((IsSchemaJSONValue(target) && IsJSONArrayField(target))
-            || (IsListType(targetType) && ShouldUseJSONPath(target)))
+            || (IsListType(targetType) && ShouldUseJSONPath(target))
+            || IsDynJsonList(target))
         {
-            _dialect.WriteJsonArrayLength(_str, () => VisitJSONArray(target));
+            _dialect.WriteJsonArrayLength(_str, IsJsonbSource(target), () => VisitJSONArray(target));
             return;
         }
 
@@ -3523,6 +3578,14 @@ internal sealed class Converter
             }
             _str.Append(')');
             return;
+        }
+        if (_searchValueDepth > 0)
+        {
+            // Over a list held in a field, exists() is a query on a multi-valued or nested
+            // field, and has no value in the script that a conditional or a comparison runs as
+            // (conformance SPEC.md, "Conditionals").
+            throw UnsupportedComprehension("exists() over a list held in a field used as a value "
+                + "(the condition of a conditional or an operand of a comparison)");
         }
         ElementComparison? comparison = GetElementComparison(iterVar, predicate);
         if (comparison == null || !IsFieldPath(range))
