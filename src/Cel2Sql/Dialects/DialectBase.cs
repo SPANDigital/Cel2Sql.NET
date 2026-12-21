@@ -26,6 +26,9 @@ public abstract class DialectBase : IDialect
     public abstract void WriteArrayLiteralClose(StringBuilder w);
     public abstract void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
 
+    /// <summary>Default false: only an operator expression is parenthesized before an index. PostgreSQL overrides.</summary>
+    public virtual bool ParenthesizesListIndexOperand => false;
+
     /// <summary>Default: <see cref="WriteArrayLength"/> of a one-dimensional array. BigQuery overrides.</summary>
     public virtual void WriteSplitLength(StringBuilder w, SqlWriter writeSplit) => WriteArrayLength(w, 1, writeSplit);
     public abstract void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex);

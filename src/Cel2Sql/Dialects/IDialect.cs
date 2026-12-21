@@ -169,6 +169,14 @@ public interface IDialect
     /// <summary>Writes the closing of an array literal.</summary>
     void WriteArrayLiteralClose(StringBuilder w);
 
+    /// <summary>
+    /// True when a list that is indexed is written in parentheses unless it is a variable or a
+    /// field. The converter always parenthesizes an operator expression (<c>(a || b)[1]</c>); a
+    /// dialect that returns true also parenthesizes anything else, such as a list literal or a
+    /// function call. PostgreSQL: <c>(ARRAY[1, 2, 3])[1]</c>, but <c>string_list[1]</c>.
+    /// </summary>
+    bool ParenthesizesListIndexOperand { get; }
+
     /// <summary>Writes an array length expression.</summary>
     void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
 

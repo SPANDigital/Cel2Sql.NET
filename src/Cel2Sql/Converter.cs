@@ -1835,6 +1835,29 @@ internal sealed class Converter
     }
 
     /// <summary>
+    /// Writes the list being indexed: in parentheses if it is an operator expression
+    /// (<c>(a || b)[1]</c>), on every dialect, as the Go library does, and, where
+    /// <see cref="IDialect.ParenthesizesListIndexOperand"/> (PostgreSQL), if it is anything but a
+    /// variable or a field: <c>string_list[1]</c> but <c>(ARRAY[1, 2, 3])[1]</c>
+    /// (conformance arrays/list_var_index, arrays/list_index_literal).
+    /// </summary>
+    private void VisitListIndexOperand(CelExprNode operand)
+    {
+        bool op = operand.Kind == CelExprKind.Call && operand.Call().Function != INDEX
+            && IsBinaryOrTernaryOperator(operand.Call().Function);
+        bool parens = op || (_dialect.ParenthesizesListIndexOperand
+            && operand.Kind != CelExprKind.Ident && operand.Kind != CelExprKind.Select);
+        if (!parens)
+        {
+            Visit(operand);
+            return;
+        }
+        _str.Append('(');
+        Visit(operand);
+        _str.Append(')');
+    }
+
+    /// <summary>
     /// Writes a list (array) index expression. Uses dialect-specific 0-to-1 index conversion.
     /// </summary>
     private void VisitCallListIndex(CelExprNode expr, CelExprNode operand, CelExprNode index)
@@ -1858,11 +1881,11 @@ internal sealed class Converter
         if (index.Kind == CelExprKind.Constant && index.Constant().Kind == CelConstantKind.Int64Value)
         {
             long idx = index.Constant().Int64Value;
-            _dialect.WriteListIndexConst(_str, () => Visit(operand), idx);
+            _dialect.WriteListIndexConst(_str, () => VisitListIndexOperand(operand), idx);
         }
         else
         {
-            _dialect.WriteListIndex(_str, () => Visit(operand), () => Visit(index));
+            _dialect.WriteListIndex(_str, () => VisitListIndexOperand(operand), () => Visit(index));
         }
     }
 

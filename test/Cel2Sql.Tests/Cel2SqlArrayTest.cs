@@ -127,4 +127,16 @@ public class Cel2SqlArrayTest
         var sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)));
         sql.Should().Be(expectedSql, "{0}: CEL '{1}' [{2}]", name, celExpr, dialectName);
     }
+
+    /// <summary>An operator expression that is indexed is parenthesized on every dialect.</summary>
+    [Theory]
+    [InlineData(TestDialects.DuckDb, "(string_list || ['z'])[1] = 'a'")]
+    [InlineData(TestDialects.BigQuery, "(string_list || ['z'])[OFFSET(0)] = 'a'")]
+    [InlineData(TestDialects.Spark, "(string_list || array('z'))[0] = 'a'")]
+    public void IndexedOperatorExpressionIsParenthesized(string dialectName, string expectedSql)
+    {
+        var ast = CelTestEnv.Compile("(string_list + [\"z\"])[0] == \"a\"");
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialectName)))
+            .Should().Be(expectedSql);
+    }
 }
