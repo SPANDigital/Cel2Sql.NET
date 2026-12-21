@@ -75,3 +75,155 @@
     and DuckDB 1.4.5, 1.5.6 and 2.0.0. Spark is not run; its documentation gives "expr1 %
     expr2, or mod(expr1, expr2)" as the same function. BigQuery, which has no % operator,
     writes MOD(5, 3) and is not listed.
+
+# --- Defects found by v0.14.0 ------------------------------------------------------------
+#
+# Suite v0.14.0 adds SPEC.md "Conditionals" and size() of a dyn JSON list (23 new cases, 3
+# changed). Each case is split into an entry for its real defects (wrong rows on PostgreSQL
+# 16, MySQL 8.0, SQLite or DuckDB as the rows runner observed, or on OpenSearch 3.5.0, or SQL
+# where the suite expects an error) and one for its text-only differences.
+
+- id: basic/ternary
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    Text-only: the SQL lacks the v0.14.0 form; the rows match on the tested engines (BigQuery/Spark not executable).
+
+- id: basic/ternary_comparison
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    Text-only: the SQL lacks the v0.14.0 form; the rows match on the tested engines (BigQuery/Spark not executable).
+
+- id: basic/ternary_null_condition
+  dialects: [postgresql, mysql, sqlite, duckdb, opensearch]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "Conditionals"). postgresql: rows: selected ids [2, 12, 13, 24], want [2, 12, 13]; mysql: rows: selected ids [2, 12, 13, 24], want [2, 12, 13]; sqlite: rows: selected ids [2, 12, 13, 24], want [2, 12, 13]; duckdb: rows: selected ids [2, 12, 13, 24], want [2, 12, 13]; opensearch: rows: selected ids [2, 12, 13, 24], want [2, 12, 13]
+
+- id: basic/ternary_null_condition
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: comprehensions/exists_conditional
+  dialects: [opensearch]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "Conditionals"). opensearch: converts where the suite expects unsupported-dialect-feature
+
+- id: comprehensions/exists_conditional
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only: the SQL lacks the v0.14.0 form; the rows match on the tested engines (BigQuery/Spark not executable).
+
+- id: json/json_array_objects_all_conditional
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only: the SQL lacks the v0.14.0 form; the rows match on the tested engines (BigQuery/Spark not executable).
+
+- id: json/json_array_objects_exists_conditional
+  dialects: [postgresql, mysql, sqlite, duckdb, opensearch]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "Conditionals"). postgresql: rows: selected ids [2, 3, 4], want [2, 3]; mysql: rows: selected ids [2, 3, 4], want [2, 3]; sqlite: rows: selected ids [2, 3, 4], want [2, 3]; duckdb: rows: selected ids [2, 3, 4], want [2, 3]; opensearch: converts where the suite expects unsupported-dialect-feature
+
+- id: json/json_array_objects_exists_conditional
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_array_objects_exists_equals_true
+  dialects: [opensearch]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "Conditionals"). opensearch: converts where the suite expects unsupported-dialect-feature
+
+- id: json/json_dyn_list_objects_size
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "JSON lists", size()). postgresql: rows: selected ids [], want [2, 4]; mysql: rows: selected ids [], want [2, 4]; sqlite: rows: selected ids [], want [2, 4]; duckdb: rows: selected ids [], want [2, 4]
+
+- id: json/json_dyn_list_objects_size
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_dyn_list_size_greater
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "JSON lists", size()). postgresql: rows: selected ids [1, 2, 4, 5], want [1]; mysql: rows: selected ids [1, 2, 4, 5], want [1]; sqlite: rows: selected ids [1, 2, 4, 5], want [1]; duckdb: rows: selected ids [1, 2, 4, 5], want [1]
+
+- id: json/json_dyn_list_size_greater
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_dyn_list_size_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "JSON lists", size()). postgresql: rows: selected ids [], want [1, 2, 4]; mysql: rows: selected ids [], want [1, 2, 4]; sqlite: rows: selected ids [], want [1, 2, 4]; duckdb: rows: selected ids [], want [1, 2, 4]
+
+- id: json/json_dyn_list_size_json_column
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_dyn_list_size_negated
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "JSON lists", size()). postgresql: rows: selected ids [1, 2, 4, 5], want [1, 2, 4]; mysql: rows: selected ids [1, 2, 4, 5], want [1, 2, 4]; sqlite: rows: selected ids [1, 2, 4, 5], want [1, 2, 4]; duckdb: rows: selected ids [1, 2, 4, 5], want [1, 2, 4]
+
+- id: json/json_dyn_list_size_negated
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_dyn_list_size_or_membership
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "JSON lists", size()). postgresql: rows: selected ids [1], want [1, 5]; mysql: rows: selected ids [1], want [1, 5]; sqlite: rows: selected ids [1], want [1, 5]; duckdb: rows: selected ids [1], want [1, 5]
+
+- id: json/json_dyn_list_size_or_membership
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_dyn_list_size_zero
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "JSON lists", size()). postgresql: rows: selected ids [], want [5]; mysql: rows: selected ids [], want [5]; sqlite: rows: selected ids [], want [5]; duckdb: rows: selected ids [], want [5]
+
+- id: json/json_dyn_list_size_zero
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_dyn_nested_list_size
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "JSON lists", size()). postgresql: rows: selected ids [], want [2]; mysql: rows: selected ids [], want [2]; sqlite: rows: selected ids [], want [2]; duckdb: rows: selected ids [], want [2]
+
+- id: json/json_dyn_nested_list_size
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_ternary_json_null
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "Conditionals"). postgresql: rows: selected ids [2, 3, 4, 5], want [2, 4]; mysql: rows: selected ids [2, 3, 4, 5], want [2, 4]; sqlite: rows: selected ids [2, 3, 4, 5], want [2, 4]; duckdb: rows: selected ids [2, 3, 4, 5], want [2, 4]
+
+- id: json/json_ternary_json_null
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: json/json_ternary_missing_key
+  dialects: [postgresql, mysql, sqlite, duckdb, opensearch]
+  reason: >-
+    Real defect (v0.14.0, SPEC.md "Conditionals"). postgresql: rows: selected ids [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26], want [3, 17]; mysql: rows: selected ids [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26], want [3, 17]; sqlite: rows: selected ids [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26], want [3, 17]; duckdb: rows: selected ids [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26], want [3, 17]; opensearch: rows: selected ids [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26], want [3, 17]
+
+- id: json/json_ternary_missing_key
+  dialects: [bigquery, spark]
+  reason: >-
+    Text-only (not executable): the SQL lacks the v0.14.0 form; same class as the real defects of this case.
+
+- id: operators/not_conditional
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text-only: the SQL lacks the v0.14.0 form; the rows match on the tested engines (BigQuery/Spark not executable).
