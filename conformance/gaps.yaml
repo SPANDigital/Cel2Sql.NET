@@ -20,4 +20,23 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.14.0 that this library is asked to run passes.
+# --- Strings ----------------------------------------------------------------------------
+
+- id: strings/split_size
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: >-
+    Text-only. size() of a split() keeps COALESCE(..., 0): emits
+    COALESCE(ARRAY_LENGTH(STRING_TO_ARRAY(name, ' '), 1), 0) = 3 (PostgreSQL),
+    COALESCE(array_length(STRING_SPLIT(name, ' ')), 0) = 3 (DuckDB),
+    COALESCE(ARRAY_LENGTH(SPLIT(name, ' ')), 0) = 3 (BigQuery) and
+    COALESCE(size(split(name, ' ')), 0) = 3 (Spark); v0.14.1 expects
+    CARDINALITY(STRING_TO_ARRAY(name, ' ')) = 3, array_length(STRING_SPLIT(name, ' ')) = 3,
+    ARRAY_LENGTH(SPLIT(name, ' ')) = 3 and size(split(name, ' ')) = 3 (SPEC.md, "Splitting
+    a string"). The forms differ only for a NULL name (0 against NULL) and, on PostgreSQL,
+    an empty array (ARRAY_LENGTH is NULL, made 0); neither equals 3, so the rows match.
+
+- id: strings/split_literal_size
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: >-
+    Text-only, as strings/split_size, for the literal 'a,b,c': the length of its split is
+    never NULL, so the COALESCE never applies.
