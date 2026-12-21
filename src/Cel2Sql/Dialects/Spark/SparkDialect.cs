@@ -233,7 +233,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// missing list 0 (conformance SPEC.md, "Missing keys and JSON null"); <c>size(NULL)</c> is
     /// NULL with ANSI mode, the default from Spark 4.0.
     /// </summary>
-    public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
+    public override void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr)
     {
         w.Append("size(from_json(");
         writeExpr();

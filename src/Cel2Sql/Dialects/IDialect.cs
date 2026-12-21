@@ -202,8 +202,11 @@ public interface IDialect
     /// <summary>Writes a call to extract JSON array elements.</summary>
     void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr);
 
-    /// <summary>Writes a JSON array length expression.</summary>
-    void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr);
+    /// <summary>
+    /// Writes a JSON array length expression. <paramref name="isJsonb"/> is false for a
+    /// PostgreSQL <c>json</c> value (<c>json_array_length</c>, not <c>jsonb_array_length</c>).
+    /// </summary>
+    void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr);
 
     /// <summary>Writes a JSON path extraction function.</summary>
     void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot);

@@ -251,7 +251,9 @@ is what the SQL plugin's current engine runs (the rules of the conformance suite
   `tags = 'a'`, `[17, 45].exists(a, a == age)` is `(17 = age OR 45 = age)`, and over a `nested`
   field (a list of objects) `p.variants.exists(v, v.sku == "A")` is
   `nested(p.variants.sku, p.variants) = 'A'`. Only one comparison of the element (or of one
-  field of it) with a constant is translated.
+  field of it) with a constant is translated, and only where it is run as a query: as the
+  condition of a conditional or an operand of a comparison (`tags.exists(...) == true`) it
+  would run in a script, which sees one value of the field, and is unsupported.
 - `startsWith`/`endsWith` are `LOCATE(p, s) = 1` and `LOCATE(REVERSE(q), REVERSE(s)) = 1`
   (`LIKE` ignores case); `matches` is `(s REGEXP '[\\s\\S]*(?:p)[\\s\\S]*') = 1`, since
   `REGEXP` matches the whole string; unary minus of a column is `0 - x`; a `SUBSTRING` bound
@@ -500,6 +502,14 @@ a conditional or as a value, the SQL is NULL exactly where CEL fails (conformanc
 | `product.metadata.brand != "Acme"` (anywhere) | `CASE WHEN jsonb_typeof(product.metadata->'brand') = 'null' THEN TRUE ELSE product.metadata->>'brand' != 'Acme' END` |
 | `!(page.title in [])` | `NOT (CASE WHEN page->>'title' IS NOT NULL THEN FALSE END)` |
 | `size(doc.labels) == 0` | `jsonb_array_length(doc->'labels') = 0` (no `COALESCE`, which made a missing list 0) |
+| `size(product.metadata.labels) == 0` (a `dyn` value) | `jsonb_array_length(product.metadata->'labels') = 0` (the JSON array length, not the length of its text) |
+| `(page.title == "home" ? 1 : 0) == 0` | `(CASE page->>'title' = 'home' WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 0` |
+
+A conditional `c ? a : b` is `CASE c WHEN TRUE THEN a WHEN FALSE THEN b END` on every dialect
+(conformance SPEC.md, "Conditionals"): it is NULL where `c` is NULL, where CEL fails, while
+`CASE WHEN c THEN a ELSE b END` took the `ELSE`. `c` is written as a condition below the top.
+`size()` of a `dyn` value under a JSON column takes it to be a list, as membership and
+comprehensions do (`json_array_length` for a PostgreSQL `json` column).
 
 The JSON null test (`IDialect.WriteJsonNullTest`) applies to a JSON value whose CEL type is `dyn`:
 `JSON_TYPE(x->'$.k') = 'NULL'` on MySQL, `json_type(x, '$.k') = 'null'` on SQLite,
@@ -509,8 +519,9 @@ and Spark's `array_contains` are NULL for a NULL list already and are not guarde
 (`IDialect.JsonListMembershipPropagatesNull`). MySQL 8.0 and 8.4 make a semijoin of
 `NOT (FALSE NOT IN (SELECT ... FROM JSON_TABLE(...)))` and of a `TRUE IN (...)` outside `NOT`
 that selects nothing, so on MySQL an any-of is written `(<form>) = TRUE` except directly under
-`NOT` (`TRUE IN`), at the top (`FALSE NOT IN`) and inside a guard's `CASE`
-(`IDialect.CompareAnyOfSubquery`). OpenSearch cannot tell a missing list from an empty one nor a
+a `NOT` that is at the top (`TRUE IN`), at the top (`FALSE NOT IN`) and inside a guard's `CASE`
+(`IDialect.CompareAnyOfSubquery`): `!(!items.exists(...))` is `NOT NOT ((TRUE IN (...)) = TRUE)`,
+since `NOT NOT (TRUE IN (...))` selected nothing. OpenSearch cannot tell a missing list from an empty one nor a
 JSON null from a missing key, so `!` of `exists()` over a list read from a JSON key, `==` or `in`
 of a `dyn` JSON value away from the top, and its `!=` throw "Unsupported dialect feature";
 `!(page.title in [])` is `page.title IS NOT NULL` there.
@@ -529,7 +540,7 @@ of a `dyn` JSON value away from the top, and its `!=` throw "Unsupported dialect
 | `name.matches("^a.*z$")` | `name ~ '^a.*z$'` |
 | `"admin" in roles` | `'admin' = ANY(roles)` |
 | `scores.all(s, s >= 60)` | `NOT EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE NOT (s >= 60))` |
-| `age > 18 ? "adult" : "minor"` | `CASE WHEN age > 18 THEN 'adult' ELSE 'minor' END` |
+| `age > 18 ? "adult" : "minor"` | `CASE age > 18 WHEN TRUE THEN 'adult' WHEN FALSE THEN 'minor' END` |
 
 ## Resource Limits
 

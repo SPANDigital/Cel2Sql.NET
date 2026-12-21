@@ -288,7 +288,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// <c>JSON_LENGTH(x)</c>: the length of an empty JSON array is 0, so there is no COALESCE, which would make
     /// a missing list 0 (conformance SPEC.md, "Missing keys and JSON null").
     /// </summary>
-    public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
+    public override void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr)
     {
         w.Append("JSON_LENGTH(");
         writeExpr();

@@ -31,7 +31,7 @@ public abstract class DialectBase : IDialect
     public abstract void WriteJsonFieldAccess(StringBuilder w, SqlWriter writeBase, string fieldName, bool isFinal);
     public abstract void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase);
     public abstract void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr);
-    public abstract void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr);
+    public abstract void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr);
     public abstract void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot);
     public abstract void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
     public abstract void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);

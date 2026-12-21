@@ -231,7 +231,7 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append("))");
     }
 
-    public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
+    public override void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr)
     {
         // No COALESCE: a missing key is NULL, as CEL fails on it.
         w.Append("ARRAY_LENGTH(JSON_QUERY_ARRAY(");

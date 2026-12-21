@@ -229,12 +229,12 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
-    /// <c>jsonb_array_length(x)</c>: the length of an empty JSON array is 0, so there is no COALESCE, which would make
+    /// <c>jsonb_array_length(x)</c>, <c>json_array_length(x)</c> for a json value: the length of an empty JSON array is 0, so there is no COALESCE, which would make
     /// a missing list 0 (conformance SPEC.md, "Missing keys and JSON null").
     /// </summary>
-    public override void WriteJsonArrayLength(StringBuilder w, SqlWriter writeExpr)
+    public override void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr)
     {
-        w.Append("jsonb_array_length(");
+        w.Append(isJsonb ? "jsonb_array_length(" : "json_array_length(");
         writeExpr();
         w.Append(')');
     }
