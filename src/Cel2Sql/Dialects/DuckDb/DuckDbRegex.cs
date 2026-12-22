@@ -31,7 +31,6 @@ internal static class DuckDbRegex
     ///   <item>Check nesting depth</item>
     ///   <item>Handle <c>(?i)</c> flag</item>
     ///   <item>Reject other inline flags</item>
-    ///   <item>Convert non-capturing groups to plain groups</item>
     /// </list></para>
     /// </summary>
     /// <param name="re2Pattern">The RE2 regex pattern.</param>
@@ -72,8 +71,9 @@ internal static class DuckDbRegex
         // 9. Reject other inline flags
         RegexGuard.CheckInlineFlags(pattern, UserMessage, EngineLabel);
 
-        // 10. Convert non-capturing groups (?:...) to plain groups (...)
-        pattern = pattern.Replace("(?:", "(");
+        // A non-capturing group (?:...) is passed as it is written: the engine reads it, and
+        // rewriting the text (?: also changed [(?:] and \(?: (conformance SPEC.md, "Rewriting
+        // regular expressions").
 
         return new RegexResult(pattern, caseInsensitive);
     }

@@ -450,6 +450,28 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `CASE WHEN CARDINALITY(A) > n THEN (A)[1:n-1] || ARRAY_TO_STRING((A)[n:], d) ELSE A END` with
 > `A` the split without a limit (DuckDB and BigQuery in their own forms). The delimiter is bound
 > each time it is written.
+>
+> Spark's `split` reads its delimiter as a Java regular expression, so there a string-literal
+> delimiter gets a backslash before each of `\^$.|?*+()[]{}`: `name.split(".")` is
+> `split(name, '\\.')`, and the bound value is `\.`. A delimiter that is not a literal cannot be
+> quoted, and Spark throws `ConversionException` ("Unsupported dialect feature") for it
+> (conformance SPEC.md, "Splitting a string").
+
+> **`join()` on MySQL** throws a `ConversionException` ("Unsupported dialect feature"): MySQL has
+> no function that joins the elements of a JSON array (`JSON_UNQUOTE(l)` is the JSON text of the
+> list whatever the delimiter, and `GROUP_CONCAT` over `JSON_TABLE` truncates at
+> `group_concat_max_len`). Until the conformance suite v0.17.0 it converted to `JSON_UNQUOTE(l)`.
+
+> **`double()` and timestamp literals on MySQL and SQLite** &mdash; `double(x)` is
+> `CAST(x AS DOUBLE)` on MySQL (8.0.17 or later); it was `CAST(x AS DECIMAL)`, which is
+> `DECIMAL(10, 0)` and rounds `1.5` to 2. `timestamp(s)` of a string literal follows its fraction of
+> a second (conformance SPEC.md, "Timestamp literals"): MySQL writes `CAST(s AS DATETIME(6))` for a
+> fraction of one to six digits (`DATETIME` rounds it away) and SQLite
+> `strftime('%Y-%m-%d %H:%M:%f', s)` for one to three digits, throwing ("Unsupported dialect
+> feature") for four or more, which it cannot hold; a whole second, or a fraction of zeros only,
+> keeps `CAST(s AS DATETIME)` and `datetime(s)`, as does `timestamp(x)` of anything but a literal.
+> A computed list index on SQLite is in parentheses inside the JSON path,
+> `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 
 > **Not on SQLite** &mdash; list concatenation (`a + b` on lists), `reverse()` and `lastIndexOf()`
 > throw a `ConversionException` ("Unsupported operation") on SQLite: its lists are JSON text and it
@@ -506,6 +528,14 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > the `'i'` option of `regexp_matches` on DuckDB, and the flag kept in the pattern on BigQuery and
 > Spark, whose engines read it. A pattern that is not a literal, such as a column
 > (`name.matches(pattern)`), is passed to the engine unchanged with the same operator or function.
+> A literal pattern reaches the engine as it is written (conformance SPEC.md, "Rewriting regular
+> expressions"): a non-capturing group `(?:...)` is kept on every dialect, and only PostgreSQL
+> rewrites anything, its class escapes (`\d` to `[[:digit:]]`, `\w`, `\s` and their negations,
+> `\b` to `\y`, `\B` to `\Y`), and never inside a bracket expression, an escape or `\Q...\E`, so
+> `[\d-]` stays `[\d-]`. A quantified group that holds a quantifier, `(a+)+` or `(?:a+)+`, is
+> refused as a ReDoS risk; `(?:ab)+` converts. Until the conformance suite v0.17.0 `(?:` was
+> rewritten to `(` (also in `[(?:]` and `\(?:`), `(?:ab)+` was refused, and PostgreSQL's `\B` was
+> `[^[:alnum:]_]`, which consumed a character.
 
 > **JSON access on DuckDB** &mdash; before DuckDB 2.0, `->` and `->>` bind more loosely than whatever
 > stands to their left, so `age > 30 AND page->>'title' = 'test'` fails there. On DuckDB a JSON
@@ -588,7 +618,12 @@ comprehensions do (`json_array_length` for a PostgreSQL `json` column).
 The JSON null test (`IDialect.WriteJsonNullTest`) applies to a JSON value whose CEL type is `dyn`:
 `JSON_TYPE(x->'$.k') = 'NULL'` on MySQL, `json_type(x, '$.k') = 'null'` on SQLite,
 `json_type(x->'k') = 'NULL'` on DuckDB, `JSON_TYPE(JSON_QUERY(x, '$.k')) = 'null'` on BigQuery,
-`is_variant_null(variant_get(parse_json(x), '$.k'))` on Spark. MySQL's `JSON_OVERLAPS`/`MEMBER OF`
+`is_variant_null(variant_get(parse_json(x), '$.k'))` on Spark. `has()` of a JSON key is true
+for a key whose value is JSON null, which BigQuery and Spark tell from a missing key with
+`JSON_QUERY(x, '$.k') IS NOT NULL` and `array_contains(json_object_keys(x), 'k')`
+(`array_contains(json_object_keys(get_json_object(x, '$.a')), 'b')` for `has(x.a.b)`; conformance
+SPEC.md, "has() on BigQuery and Spark"); until the conformance suite v0.17.0 they wrote
+`JSON_VALUE(...) IS NOT NULL` and `get_json_object(...) IS NOT NULL`, false for a JSON null. MySQL's `JSON_OVERLAPS`/`MEMBER OF`
 and Spark's `array_contains` are NULL for a NULL list already and are not guarded
 (`IDialect.JsonListMembershipPropagatesNull`). MySQL 8.0 and 8.4 make a semijoin of
 `NOT (FALSE NOT IN (SELECT ... FROM JSON_TABLE(...)))` and of a `TRUE IN (...)` outside `NOT`

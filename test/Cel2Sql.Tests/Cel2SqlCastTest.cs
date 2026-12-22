@@ -35,7 +35,7 @@ public class Cel2SqlCastTest
 
         // cast_double_from_int: double type name varies per dialect
         yield return Case("cast_double_from_int", "double(age)", TestDialects.PostgreSql, "CAST(age AS DOUBLE PRECISION)");
-        yield return Case("cast_double_from_int", "double(age)", TestDialects.MySql, "CAST(age AS DECIMAL)");
+        yield return Case("cast_double_from_int", "double(age)", TestDialects.MySql, "CAST(age AS DOUBLE)");
         yield return Case("cast_double_from_int", "double(age)", TestDialects.Sqlite, "CAST(age AS REAL)");
         yield return Case("cast_double_from_int", "double(age)", TestDialects.DuckDb, "CAST(age AS DOUBLE)");
         yield return Case("cast_double_from_int", "double(age)", TestDialects.BigQuery, "CAST(age AS FLOAT64)");

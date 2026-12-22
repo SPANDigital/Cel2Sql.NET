@@ -212,10 +212,17 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(", '$.").Append(escapedField).Append("')");
     }
 
+    /// <summary>
+    /// <c>JSON_QUERY(x, '$.k') IS NOT NULL</c>. On a <c>JSON</c> value <c>JSON_QUERY</c> gives the
+    /// JSON value null for a key whose value is null, which is not SQL NULL, and SQL NULL for a
+    /// missing key; <c>JSON_VALUE</c> gives SQL NULL for both, and <c>has()</c> is true of a key
+    /// whose value is null (conformance SPEC.md, "has() on BigQuery and Spark"). The form assumes
+    /// a <c>JSON</c> column.
+    /// </summary>
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
         string escapedField = EscapeJsonFieldName(fieldName);
-        w.Append("JSON_VALUE(");
+        w.Append("JSON_QUERY(");
         writeBase();
         w.Append(", '$.").Append(escapedField).Append("') IS NOT NULL");
     }
@@ -248,9 +255,10 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'null'");
     }
 
+    /// <summary><c>JSON_QUERY(x, '$.a.b') IS NOT NULL</c>, as <see cref="WriteJsonExistence"/> for one key.</summary>
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
-        w.Append("JSON_VALUE(");
+        w.Append("JSON_QUERY(");
         writeRoot();
         w.Append(", '$");
         foreach (string segment in pathSegments)

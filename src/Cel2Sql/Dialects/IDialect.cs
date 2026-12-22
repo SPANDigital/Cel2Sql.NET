@@ -161,6 +161,16 @@ public interface IDialect
     /// <summary>Writes a cast to timestamp type.</summary>
     void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr);
 
+    /// <summary>
+    /// Writes <c>timestamp(s)</c> of a string literal; <paramref name="literal"/> is its text and
+    /// <paramref name="writeLiteral"/> writes it, inline or as a bound parameter. On MySQL and
+    /// SQLite the form depends on the literal's fraction of a second (conformance SPEC.md,
+    /// "Timestamp literals"); a dialect throws an unsupported-dialect-feature error for a
+    /// fraction it cannot hold. <c>timestamp(x)</c> of anything else is
+    /// <see cref="WriteTimestampCast"/>. The default is <see cref="WriteTimestampCast"/>.
+    /// </summary>
+    void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral);
+
     // --- Arrays ---
 
     /// <summary>Writes the opening of an array literal.</summary>
@@ -403,6 +413,23 @@ public interface IDialect
 
     /// <summary>Writes a string split expression.</summary>
     void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
+
+    /// <summary>
+    /// True when the dialect's split reads its delimiter as a regular expression, where CEL's
+    /// delimiter is a plain string: Spark's <c>split(s, d)</c> takes a Java regular expression
+    /// (conformance SPEC.md, "Splitting a string", "The delimiter on Spark"). The converter then
+    /// writes a string-literal delimiter as <see cref="QuoteSplitDelimiter"/> gives it, inline or
+    /// as the bound value, and refuses a delimiter that is not a literal with an
+    /// unsupported-dialect-feature error. Default false.
+    /// </summary>
+    bool SplitDelimiterIsRegex { get; }
+
+    /// <summary>
+    /// The pattern that matches <paramref name="delimiter"/> as text, for a dialect whose
+    /// <see cref="SplitDelimiterIsRegex"/> is true. Spark puts a backslash before each of
+    /// <c>\^$.|?*+()[]{}</c>. The default returns the delimiter unchanged.
+    /// </summary>
+    string QuoteSplitDelimiter(string delimiter);
 
     /// <summary>
     /// Writes CEL's <c>split(s, d, limit)</c> for a literal limit of 0 or more: at most

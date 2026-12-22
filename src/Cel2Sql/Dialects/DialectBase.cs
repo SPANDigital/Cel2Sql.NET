@@ -22,6 +22,10 @@ public abstract class DialectBase : IDialect
     public abstract void WriteTypeName(StringBuilder w, string celTypeName);
     public abstract void WriteEpochExtract(StringBuilder w, SqlWriter writeExpr);
     public abstract void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr);
+
+    /// <summary>Default: <see cref="WriteTimestampCast"/>, whatever the fraction of a second. MySQL and SQLite override.</summary>
+    public virtual void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral) =>
+        WriteTimestampCast(w, writeLiteral);
     public abstract void WriteArrayLiteralOpen(StringBuilder w);
     public abstract void WriteArrayLiteralClose(StringBuilder w);
     public abstract void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
@@ -44,6 +48,12 @@ public abstract class DialectBase : IDialect
     public abstract void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz);
     public abstract void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle);
     public abstract void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
+
+    /// <summary>Default false: the split takes its delimiter as text. Spark overrides.</summary>
+    public virtual bool SplitDelimiterIsRegex => false;
+
+    /// <summary>Default: the delimiter unchanged. Spark overrides.</summary>
+    public virtual string QuoteSplitDelimiter(string delimiter) => delimiter;
     public abstract void WriteSplitWithLimit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim, long limit);
 
     /// <summary>

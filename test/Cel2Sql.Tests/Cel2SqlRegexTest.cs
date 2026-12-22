@@ -43,6 +43,17 @@ public class Cel2SqlRegexTest
         yield return Case("function_form", "matches(name, email)", TestDialects.MySql, "name REGEXP email");
         yield return Case("function_form", "!matches(name, \"a+\")", TestDialects.DuckDb, "NOT regexp_matches(name, 'a+')");
         yield return Case("function_form", "matches(name + \"x\", email)", TestDialects.PostgreSql, "name || 'x' ~ email");
+
+        // PostgreSQL rewrites a class escape only outside a bracket expression, an escape and
+        // \Q...\E (conformance SPEC.md, "Rewriting regular expressions"); \B is the zero-width \Y.
+        yield return Case("pg_not_word_boundary", @"name.matches(""a\\B"")", TestDialects.PostgreSql, @"name ~ 'a\Y'");
+        yield return Case("pg_bracket_close_first", @"name.matches(""[]\\d-]"")", TestDialects.PostgreSql, @"name ~ '[]\d-]'");
+        yield return Case("pg_bracket_negated_close_first", @"name.matches(""[^]\\w]\\w"")", TestDialects.PostgreSql, @"name ~ '[^]\w][[:alnum:]_]'");
+        yield return Case("pg_bracket_posix_class", @"name.matches(""[[:alpha:]\\d]\\s"")", TestDialects.PostgreSql, @"name ~ '[[:alpha:]\d][[:space:]]'");
+        yield return Case("pg_quoted_text", @"name.matches(""\\Q\\d[\\E\\d"")", TestDialects.PostgreSql, @"name ~ '\Q\d[\E[[:digit:]]'");
+        yield return Case("pg_quoted_text_to_end", @"name.matches(""a\\Q\\d"")", TestDialects.PostgreSql, @"name ~ 'a\Q\d'");
+        yield return Case("pg_escaped_backslash", @"name.matches(""\\\\d"")", TestDialects.PostgreSql, @"name ~ '\\d'");
+        yield return Case("pg_non_capturing_group_kept", @"name.matches(""(?i)(?:\\d)+"")", TestDialects.PostgreSql, @"name ~* '(?:[[:digit:]])+'");
     }
 
     private static object[] Case(string name, string cel, string dialectName, string sql) =>
@@ -65,6 +76,37 @@ public class Cel2SqlRegexTest
         var ast = CelTestEnv.Compile(celExpr);
         var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)));
         convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
+    }
+
+    /// <summary>
+    /// A quantified group that holds a quantifier is refused on every dialect with regular
+    /// expressions, whether it captures or not; the <c>?</c> of <c>(?:</c> is no quantifier, and an
+    /// escaped backslash before a group does not hide the group.
+    /// </summary>
+    [Theory]
+    [InlineData(@"name.matches(""(?:a+)+"")")]
+    [InlineData(@"name.matches(""(a+)+"")")]
+    [InlineData(@"name.matches(""\\\\(a+)+"")")]
+    public void NestedQuantifier_IsRefused(string celExpr)
+    {
+        var ast = CelTestEnv.Compile(celExpr);
+        foreach (string dialect in new[] { TestDialects.PostgreSql, TestDialects.MySql, TestDialects.DuckDb, TestDialects.BigQuery, TestDialects.Spark })
+        {
+            var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialect)));
+            convert.Should().Throw<Cel2Sql.Errors.ConversionException>(dialect);
+        }
+    }
+
+    /// <summary>A quantified group with no quantifier inside it converts, the group kept as written.</summary>
+    [Theory]
+    [InlineData(TestDialects.MySql, "name REGEXP '(?:a|b)c(?:ab)*'")]
+    [InlineData(TestDialects.DuckDb, "regexp_matches(name, '(?:a|b)c(?:ab)*')")]
+    [InlineData(TestDialects.BigQuery, "REGEXP_CONTAINS(name, '(?:a|b)c(?:ab)*')")]
+    [InlineData(TestDialects.Spark, "name RLIKE '(?:a|b)c(?:ab)*'")]
+    public void NonCapturingGroup_IsKept(string dialect, string expectedSql)
+    {
+        var ast = CelTestEnv.Compile(@"name.matches(""(?:a|b)c(?:ab)*"")");
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(dialect))).Should().Be(expectedSql);
     }
 
     /// <summary>The function form is declared once, also where the caller declared it too.</summary>
