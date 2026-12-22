@@ -28,7 +28,6 @@ internal static class MySqlRegex
     ///   <item>Check nesting depth</item>
     ///   <item>Handle <c>(?i)</c> flag</item>
     ///   <item>Reject other inline flags</item>
-    ///   <item>Convert non-capturing groups to plain groups</item>
     /// </list></para>
     ///
     /// <para>MySQL ICU supports <c>\d</c>, <c>\w</c>, <c>\s</c>, <c>\b</c> natively,
@@ -72,8 +71,9 @@ internal static class MySqlRegex
         // 9. Reject other inline flags
         RegexGuard.CheckInlineFlags(pattern, UserMessage, EngineLabel);
 
-        // 10. Convert non-capturing groups (?:...) to plain groups (...)
-        pattern = pattern.Replace("(?:", "(");
+        // A non-capturing group (?:...) is passed as it is written: the engine reads it, and
+        // rewriting the text (?: also changed [(?:] and \(?: (conformance SPEC.md, "Rewriting
+        // regular expressions").
 
         // MySQL ICU supports \d, \w, \s, \b natively - no conversion needed
 

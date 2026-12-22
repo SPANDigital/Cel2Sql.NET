@@ -1,0 +1,120 @@
+using AwesomeAssertions;
+using Cel2Sql.Conformance;
+using Cel2Sql.IntegrationTests.Conformance;
+using Cel2Sql.IntegrationTests.Fixtures;
+using Xunit;
+
+namespace Cel2Sql.IntegrationTests;
+
+/// <summary>
+/// Runs, on a real engine, the rules of conformance SPEC.md, "Rewriting regular expressions" and
+/// "Timestamp literals" (suite v0.17.0) on patterns and literals the suite's cases do not reach:
+/// <c>\B</c>, which PostgreSQL writes <c>\Y</c> (zero-width; a bracket expression would consume a
+/// character), a <c>]</c> first in a bracket expression that holds a class escape, a quantified
+/// non-capturing group, and timestamp literals with a fraction of zeros and of one digit. The
+/// data are the suite's fixtures (dataset <c>people</c>), loaded by
+/// <see cref="ConformanceEngine{TFixture}"/>; the expected ids are CEL's. Each check runs with
+/// inline SQL and with bound parameters.
+/// </summary>
+public abstract class RegexAndTimestampLiteralIntegrationTestBase
+{
+    private readonly IConformanceRowsEngine _engine;
+
+    protected RegexAndTimestampLiteralIntegrationTestBase(IConformanceRowsEngine engine) => _engine = engine;
+
+    /// <summary>Patterns; SQLite has no regular expressions.</summary>
+    public static IEnumerable<object[]> RegexCases() => new[]
+    {
+        // "es" inside a word: "run test now" and "testing". [^[:alnum:]_]es, the old PostgreSQL
+        // form of \Bes, selected neither.
+        new object[] { "name.matches(\"\\\\Bes\")", new long[] { 17, 18 } },
+        new object[] { "name.matches(\"\\\\btest\\\\b\")", new long[] { 17 } },
+        // ] first in a bracket expression is a member, and \d inside one is left to the engine.
+        new object[] { "name.matches(\"^[]\\\\d-]+$\")", new long[] { 5, 19 } },
+        new object[] { "name.matches(\"(?:es)+t\")", new long[] { 17, 18 } },
+    };
+
+    /// <summary>Timestamp literals: a fraction of zeros only, and a fraction of one digit.</summary>
+    public static IEnumerable<object[]> TimestampCases() => new[]
+    {
+        new object[] { "created_at == timestamp(\"2024-01-01T10:00:00.000Z\")", new long[] { 1 } },
+        // Row 23 is 15:25:07.123. CAST(s AS DATETIME) rounded both bounds to 07 on MySQL.
+        new object[]
+        {
+            "created_at >= timestamp(\"2024-03-08T15:25:07.1Z\") && created_at < timestamp(\"2024-03-08T15:25:07.2Z\")",
+            new long[] { 23 },
+        },
+        new object[]
+        {
+            "created_at > timestamp(\"2024-03-08T15:25:07.2Z\") && created_at < timestamp(\"2024-03-09T00:00:00Z\")",
+            Array.Empty<long>(),
+        },
+    };
+
+    protected void AssertSelects(string cel, long[] expected)
+    {
+        SuiteEnvironment spec = ConformanceSuite.Instance.Environments["default"];
+        var ast = ConformanceEnvironments.Build(spec, false).Compile(cel);
+        var options = ConformanceEnvironments.Options(spec, ConformanceRunner.Implemented[_engine.Name]);
+
+        string sql = Cel2SqlConverter.Convert(ast, options);
+        _engine.QueryIds("SELECT id FROM people WHERE " + sql, null).Order()
+            .Should().Equal(expected, "inline SQL: " + sql);
+
+        ConvertResult result = Cel2SqlConverter.ConvertParameterized(ast, options);
+        _engine.QueryIds("SELECT id FROM people WHERE " + result.Sql, result.Parameters).Order()
+            .Should().Equal(expected, "parameterized SQL: " + result.Sql);
+    }
+}
+
+public sealed class PostgresRegexAndTimestampLiteralIntegrationTest
+    : RegexAndTimestampLiteralIntegrationTestBase, IClassFixture<ConformanceEngine<PostgresFixture>>
+{
+    public PostgresRegexAndTimestampLiteralIntegrationTest(ConformanceEngine<PostgresFixture> engine) : base(engine) { }
+
+    [Theory]
+    [MemberData(nameof(RegexCases))]
+    public void Regex(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(TimestampCases))]
+    public void TimestampLiteral(string cel, long[] expected) => AssertSelects(cel, expected);
+}
+
+public sealed class MySqlRegexAndTimestampLiteralIntegrationTest
+    : RegexAndTimestampLiteralIntegrationTestBase, IClassFixture<ConformanceEngine<MySqlFixture>>
+{
+    public MySqlRegexAndTimestampLiteralIntegrationTest(ConformanceEngine<MySqlFixture> engine) : base(engine) { }
+
+    [Theory]
+    [MemberData(nameof(RegexCases))]
+    public void Regex(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(TimestampCases))]
+    public void TimestampLiteral(string cel, long[] expected) => AssertSelects(cel, expected);
+}
+
+public sealed class SqliteRegexAndTimestampLiteralIntegrationTest
+    : RegexAndTimestampLiteralIntegrationTestBase, IClassFixture<ConformanceEngine<SqliteFixture>>
+{
+    public SqliteRegexAndTimestampLiteralIntegrationTest(ConformanceEngine<SqliteFixture> engine) : base(engine) { }
+
+    [Theory]
+    [MemberData(nameof(TimestampCases))]
+    public void TimestampLiteral(string cel, long[] expected) => AssertSelects(cel, expected);
+}
+
+public sealed class DuckDbRegexAndTimestampLiteralIntegrationTest
+    : RegexAndTimestampLiteralIntegrationTestBase, IClassFixture<ConformanceEngine<DuckDbFixture>>
+{
+    public DuckDbRegexAndTimestampLiteralIntegrationTest(ConformanceEngine<DuckDbFixture> engine) : base(engine) { }
+
+    [Theory]
+    [MemberData(nameof(RegexCases))]
+    public void Regex(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(TimestampCases))]
+    public void TimestampLiteral(string cel, long[] expected) => AssertSelects(cel, expected);
+}

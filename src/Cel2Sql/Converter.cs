@@ -770,14 +770,7 @@ internal sealed class Converter
             }
             case CelConstantKind.StringValue:
             {
-                if (_parameterize)
-                {
-                    WriteParam(c.StringValue);
-                }
-                else
-                {
-                    _dialect.WriteStringLiteral(_str, c.StringValue);
-                }
+                WriteStringValue(c.StringValue);
                 break;
             }
             case CelConstantKind.BytesValue:
@@ -899,6 +892,22 @@ internal sealed class Converter
             sb.Append('.').Append(digits, 1, digits.Length - 1);
         }
         return sb.Append('e').Append(exp.ToString(CultureInfo.InvariantCulture)).ToString();
+    }
+
+    /// <summary>
+    /// Writes a string value as a literal, or as a placeholder with the value bound when the
+    /// conversion is parameterized.
+    /// </summary>
+    private void WriteStringValue(string value)
+    {
+        if (_parameterize)
+        {
+            WriteParam(value);
+        }
+        else
+        {
+            _dialect.WriteStringLiteral(_str, value);
+        }
     }
 
     /// <summary>Writes a parameter placeholder and records the value.</summary>
@@ -3370,6 +3379,7 @@ internal sealed class Converter
         CelExprNode target = call.Target
                 ?? throw ConversionException.Of(ErrorMessages.InvalidArguments, "split() requires a target");
         CelExprNode delim = call.Args[0];
+        long limitVal = -1;
 
         if (call.Args.Count > 1)
         {
@@ -3379,20 +3389,32 @@ internal sealed class Converter
                 throw ConversionException.Of(ErrorMessages.UnsupportedExpression,
                         "the limit of split() must be an integer literal");
             }
-            long limitVal = limit.Constant().Int64Value;
-            if (limitVal >= 0)
-            {
-                _dialect.WriteSplitWithLimit(_str,
-                        () => Visit(target),
-                        () => Visit(delim),
-                        limitVal);
-                return;
-            }
+            limitVal = limit.Constant().Int64Value;
         }
 
-        _dialect.WriteSplit(_str,
-                () => Visit(target),
-                () => Visit(delim));
+        SqlWriter writeDelim = () => Visit(delim);
+        // A dialect whose split reads the delimiter as a regular expression (Spark) gets a
+        // literal delimiter quoted, inline or as the bound value, and cannot take one that is
+        // not a literal (conformance SPEC.md, "Splitting a string", "The delimiter on Spark").
+        // A limit of 0 or 1 does not write the delimiter.
+        if (_dialect.SplitDelimiterIsRegex && (limitVal < 0 || limitVal >= 2))
+        {
+            if (delim.Kind != CelExprKind.Constant || delim.Constant().Kind != CelConstantKind.StringValue)
+            {
+                throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                        "split() with a delimiter that is not a string literal is not supported in this dialect");
+            }
+            string quoted = _dialect.QuoteSplitDelimiter(delim.Constant().StringValue);
+            writeDelim = () => WriteStringValue(quoted);
+        }
+
+        if (limitVal >= 0)
+        {
+            _dialect.WriteSplitWithLimit(_str, () => Visit(target), writeDelim, limitVal);
+            return;
+        }
+
+        _dialect.WriteSplit(_str, () => Visit(target), writeDelim);
     }
 
     /// <summary>Converts list.join() or list.join(delim) to ARRAY_TO_STRING.</summary>
@@ -3702,6 +3724,13 @@ internal sealed class Converter
         {
             throw ConversionException.Of(ErrorMessages.InvalidArguments,
                     "timestamp() takes one argument, or a datetime and a time zone");
+        }
+        // A string literal goes to WriteTimestampLiteral with its text: on MySQL and SQLite the
+        // form depends on its fraction of a second (conformance SPEC.md, "Timestamp literals").
+        if (arg.Kind == CelExprKind.Constant && arg.Constant().Kind == CelConstantKind.StringValue)
+        {
+            _dialect.WriteTimestampLiteral(_str, arg.Constant().StringValue, () => Visit(arg));
+            return;
         }
         _dialect.WriteTimestampCast(_str, () => Visit(arg));
     }

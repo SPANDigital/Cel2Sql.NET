@@ -1,3 +1,4 @@
+using System.Text;
 using Cel2Sql.Errors;
 
 namespace Cel2Sql.Dialects.Postgres;
@@ -61,18 +62,122 @@ internal static class PostgresRegex
         // 7. Check nesting depth
         RegexGuard.CheckNestingDepth(pattern, UserMessage);
 
-        // 8. Convert RE2 to POSIX
-        string posix = pattern;
-        posix = posix.Replace("\\b", "\\y");
-        posix = posix.Replace("\\B", "[^[:alnum:]_]");
-        posix = posix.Replace("\\d", "[[:digit:]]");
-        posix = posix.Replace("\\D", "[^[:digit:]]");
-        posix = posix.Replace("\\w", "[[:alnum:]_]");
-        posix = posix.Replace("\\W", "[^[:alnum:]_]");
-        posix = posix.Replace("\\s", "[[:space:]]");
-        posix = posix.Replace("\\S", "[^[:space:]]");
-        posix = posix.Replace("(?:", "(");
+        // 8. Rewrite the class escapes to their POSIX forms
+        string posix = RewriteClassEscapes(pattern);
 
         return new RegexResult(posix, caseInsensitive);
+    }
+
+    /// <summary>
+    /// The PostgreSQL ARE form of each Perl class escape. <c>\B</c> is <c>\Y</c>, ARE's "not at
+    /// the beginning or end of a word": both are zero-width, where a bracket expression would
+    /// consume a character.
+    /// </summary>
+    private static string? ClassEscapeForm(char escaped) => escaped switch
+    {
+        'd' => "[[:digit:]]",
+        'D' => "[^[:digit:]]",
+        'w' => "[[:alnum:]_]",
+        'W' => "[^[:alnum:]_]",
+        's' => "[[:space:]]",
+        'S' => "[^[:space:]]",
+        'b' => "\\y",
+        'B' => "\\Y",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Writes each Perl class escape of an RE2 pattern in its PostgreSQL form and copies
+    /// everything else as it stands (conformance SPEC.md, "Rewriting regular expressions"). The
+    /// pattern is read from left to right, and three things are copied whole: an escape other
+    /// than a class escape (<c>\\d</c> is a backslash and then <c>d</c>); a bracket expression,
+    /// from <c>[</c> to the <c>]</c> that closes it, where a <c>]</c> right after the <c>[</c> or
+    /// after <c>[^</c> is a member, and so is a class such as <c>[:alpha:]</c> (a class escape
+    /// inside one is read by PostgreSQL itself: <c>[\d-]</c> stays <c>[\d-]</c>, where
+    /// <c>[[[:digit:]]-]</c> would not match <c>5</c>); and quoted text, from <c>\Q</c> to
+    /// <c>\E</c> or the end of the pattern. A non-capturing group <c>(?:...)</c> is read by
+    /// PostgreSQL's ARE and is not rewritten.
+    /// </summary>
+    internal static string RewriteClassEscapes(string pattern)
+    {
+        var output = new StringBuilder(pattern.Length);
+        int i = 0;
+        while (i < pattern.Length)
+        {
+            char c = pattern[i];
+            if (c == '\\' && i + 1 < pattern.Length)
+            {
+                char next = pattern[i + 1];
+                if (next == 'Q')
+                {
+                    int close = pattern.IndexOf("\\E", i + 2, StringComparison.Ordinal);
+                    int end = close < 0 ? pattern.Length : close + 2;
+                    output.Append(pattern, i, end - i);
+                    i = end;
+                    continue;
+                }
+                string? form = ClassEscapeForm(next);
+                if (form != null)
+                {
+                    output.Append(form);
+                }
+                else
+                {
+                    output.Append(pattern, i, 2);
+                }
+                i += 2;
+            }
+            else if (c == '[')
+            {
+                int end = BracketExpressionEnd(pattern, i);
+                output.Append(pattern, i, end - i);
+                i = end;
+            }
+            else
+            {
+                output.Append(c);
+                i++;
+            }
+        }
+        return output.ToString();
+    }
+
+    /// <summary>
+    /// Returns the index just past the <c>]</c> that closes the bracket expression opening at
+    /// <paramref name="start"/>, or the length of the pattern if none does.
+    /// </summary>
+    private static int BracketExpressionEnd(string pattern, int start)
+    {
+        int j = start + 1;
+        if (j < pattern.Length && pattern[j] == '^')
+        {
+            j++;
+        }
+        if (j < pattern.Length && pattern[j] == ']')
+        {
+            j++;
+        }
+        while (j < pattern.Length)
+        {
+            char c = pattern[j];
+            if (c == ']')
+            {
+                return j + 1;
+            }
+            if (c == '\\')
+            {
+                j += 2;
+            }
+            else if (c == '[' && j + 1 < pattern.Length && pattern[j + 1] == ':')
+            {
+                int close = pattern.IndexOf(":]", j + 2, StringComparison.Ordinal);
+                j = close < 0 ? j + 1 : close + 2;
+            }
+            else
+            {
+                j++;
+            }
+        }
+        return pattern.Length;
     }
 }

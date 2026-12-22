@@ -155,7 +155,9 @@ internal static class RegexGuard
 
     /// <summary>
     /// Validates that no quantified groups contain inner quantifiers (nested quantifiers).
-    /// This detects patterns like <c>(a+)+</c> that can cause catastrophic backtracking.
+    /// This detects patterns like <c>(a+)+</c> and <c>(?:a+)+</c> that can cause catastrophic
+    /// backtracking. The <c>?</c> right after a group's <c>(</c> opens the group and is not a
+    /// quantifier, so <c>(?:ab)+</c> is accepted.
     /// </summary>
     private static void ValidateNoNestedQuantifiers(string pattern, string userMessage)
     {
@@ -167,18 +169,22 @@ internal static class RegexGuard
         {
             char ch = pattern[i];
 
-            // Skip escaped characters
-            if (i > 0 && pattern[i - 1] == '\\')
-            {
-                continue;
-            }
-
             switch (ch)
             {
+                case '\\':
+                    // Skip the escaped character: \( opens no group, and \+ is no quantifier.
+                    i++;
+                    break;
                 case '(':
                     depth++;
                     stackTop++;
                     groupHasQuantifier[stackTop] = false;
+                    // The ? of (?: and of (?i) opens the group and quantifies nothing: (?:ab)+
+                    // holds no quantifier (conformance SPEC.md, "Rewriting regular expressions").
+                    if (i + 1 < pattern.Length && pattern[i + 1] == '?')
+                    {
+                        i++;
+                    }
                     break;
                 case ')':
                     if (depth > 0)

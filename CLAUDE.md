@@ -74,6 +74,10 @@ The dialect name lives in the `DialectName` enum. Each dialect lives in `Cel2Sql
 - `XxxValidation.cs` &mdash; field name validation, reserved keyword set.
 - `XxxRegex.cs` &mdash; RE2 -> dialect-native regex conversion with ReDoS protection (except SQLite, which doesn't support regex).
 
+Regular expressions (conformance SPEC.md, "Rewriting regular expressions"): a pattern reaches the engine as written. `(?:` is never rewritten; only `PostgresRegex.RewriteClassEscapes` rewrites PostgreSQL's class escapes (`\d` `[[:digit:]]` ... `\b` `\y`, `\B` `\Y`), copying a bracket expression (a `]` right after `[` or `[^` is a member, `[:alpha:]` too), any other escape and `\Q...\E` whole. `RegexGuard.CheckCatastrophicQuantifiers` refuses a quantified group that holds a quantifier (`(a+)+`, `(?:a+)+`); the `?` right after a group's `(` is no quantifier, so `(?:ab)+` converts, and a backslash skips the character after it.
+
+Timestamp literals (SPEC.md, "Timestamp literals"): `Converter.CallTimestampFromString` passes a string literal to `IDialect.WriteTimestampLiteral` with its text (default `WriteTimestampCast`); MySQL writes `CAST(s AS DATETIME(6))` and SQLite `strftime('%Y-%m-%d %H:%M:%f', s)` when `TimestampFraction.Digits` (significant fraction digits) is not 0, SQLite refusing more than 3. Spark's split delimiter (SPEC.md, "Splitting a string"): where `IDialect.SplitDelimiterIsRegex`, `Converter.CallSplit` writes a string-literal delimiter as `IDialect.QuoteSplitDelimiter` gives it (inline or bound) and refuses any other delimiter with `UnsupportedDialectFeature`, unless the limit is 0 or 1. MySQL `double()` is `CAST(x AS DOUBLE)` and `join()` throws; SQLite parenthesises a computed list index inside its JSON path; `has()` is `JSON_QUERY(...) IS NOT NULL` on BigQuery and `array_contains(json_object_keys(...), 'k')` on Spark (SPEC.md, "has() on BigQuery and Spark").
+
 Seven dialects: `Postgres`, `MySql`, `Sqlite`, `DuckDb`, `BigQuery`, `Spark`, `OpenSearch`. Default is PostgreSQL.
 
 Key dialect differences to be aware of:

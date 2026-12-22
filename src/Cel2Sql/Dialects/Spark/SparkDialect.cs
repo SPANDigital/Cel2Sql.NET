@@ -235,11 +235,20 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(", '$.").Append(EscapeJsonFieldName(fieldName)).Append("')");
     }
 
+    /// <summary>
+    /// <c>array_contains(json_object_keys(x), 'k')</c>: <c>json_object_keys</c> lists the keys of
+    /// the outermost object, a key whose value is null among them, where
+    /// <c>get_json_object(x, '$.k')</c> is NULL for it, and <c>has()</c> is true of such a key
+    /// (conformance SPEC.md, "has() on BigQuery and Spark"). It is NULL when <c>x</c> is NULL or
+    /// not an object.
+    /// </summary>
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
-        w.Append("get_json_object(");
+        w.Append("array_contains(json_object_keys(");
         writeBase();
-        w.Append(", '$.").Append(EscapeJsonFieldName(fieldName)).Append("') IS NOT NULL");
+        w.Append("), ");
+        WriteStringLiteral(w, fieldName);
+        w.Append(')');
     }
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
@@ -288,16 +297,35 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override bool CoalescesJsonListMembership => true;
 
+    /// <summary>
+    /// The last key among the keys of its parent, read with <c>get_json_object</c>, which gives
+    /// an object as its JSON text:
+    /// <c>array_contains(json_object_keys(get_json_object(x, '$.a')), 'b')</c>. A missing parent
+    /// makes the test NULL. See <see cref="WriteJsonExistence"/>.
+    /// </summary>
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
-        w.Append("get_json_object(");
-        writeRoot();
-        w.Append(", '$");
-        foreach (string segment in pathSegments)
+        if (pathSegments.Count == 0)
         {
-            w.Append('.').Append(EscapeJsonFieldName(segment));
+            throw ConversionException.Of(ErrorMessages.InvalidFieldAccess, "a JSON path existence check needs a key");
         }
-        w.Append("') IS NOT NULL");
+        string last = pathSegments[pathSegments.Count - 1];
+        if (pathSegments.Count == 1)
+        {
+            WriteJsonExistence(w, false, last, writeRoot);
+            return;
+        }
+        WriteJsonExistence(w, false, last, () =>
+        {
+            w.Append("get_json_object(");
+            writeRoot();
+            w.Append(", '$");
+            for (int i = 0; i < pathSegments.Count - 1; i++)
+            {
+                w.Append('.').Append(EscapeJsonFieldName(pathSegments[i]));
+            }
+            w.Append("')");
+        });
     }
 
     /// <summary>
@@ -426,6 +454,28 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         {
             w.Append('(').Append(quantity).Append(") * INTERVAL 1 ").Append(unit);
         }
+    }
+
+    /// <summary>
+    /// True: Spark's <c>split</c> takes a Java regular expression, where CEL's delimiter is a
+    /// plain string: <c>split('bob@example.com', '.')</c> splits at every character (conformance
+    /// SPEC.md, "Splitting a string", "The delimiter on Spark").
+    /// </summary>
+    public override bool SplitDelimiterIsRegex => true;
+
+    /// <summary>A backslash before each of <c>\^$.|?*+()[]{}</c>, so the Java regular expression matches the delimiter as text.</summary>
+    public override string QuoteSplitDelimiter(string delimiter)
+    {
+        var quoted = new StringBuilder(delimiter.Length);
+        foreach (char c in delimiter)
+        {
+            if ("\\^$.|?*+()[]{}".Contains(c))
+            {
+                quoted.Append('\\');
+            }
+            quoted.Append(c);
+        }
+        return quoted.ToString();
     }
 
     public override void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim)

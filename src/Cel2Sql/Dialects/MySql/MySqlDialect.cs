@@ -162,7 +162,10 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
                 w.Append("BINARY");
                 break;
             case "double":
-                w.Append("DECIMAL");
+                // DECIMAL alone is DECIMAL(10, 0), which rounds: CAST('1.5' AS DECIMAL) is 2.
+                // DOUBLE as a cast target needs MySQL 8.0.17 or later (conformance SPEC.md,
+                // "double()").
+                w.Append("DOUBLE");
                 break;
             case "int":
                 w.Append("SIGNED");
@@ -191,6 +194,24 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append("CAST(");
         writeExpr();
         w.Append(" AS DATETIME)");
+    }
+
+    /// <summary>
+    /// <c>CAST(s AS DATETIME)</c> for a whole second, or a fraction of zeros only, and
+    /// <c>CAST(s AS DATETIME(6))</c> for a fraction of up to six digits: <c>DATETIME</c> is
+    /// <c>DATETIME(0)</c>, which rounds the fraction, <c>07.500</c> to <c>08</c> (conformance
+    /// SPEC.md, "Timestamp literals").
+    /// </summary>
+    public override void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral)
+    {
+        if (TimestampFraction.Digits(literal) == 0)
+        {
+            WriteTimestampCast(w, writeLiteral);
+            return;
+        }
+        w.Append("CAST(");
+        writeLiteral();
+        w.Append(" AS DATETIME(6))");
     }
 
     // --- Arrays ---
@@ -515,11 +536,16 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         throw ConversionException.Of("Unsupported operation", "string split is not supported in MySQL");
     }
 
+    /// <summary>
+    /// Unsupported: MySQL has no function that joins the elements of a JSON array.
+    /// <c>JSON_UNQUOTE(l)</c> is the JSON text of the list whatever the delimiter, and
+    /// <c>GROUP_CONCAT</c> over <c>JSON_TABLE</c> truncates its result at
+    /// <c>group_concat_max_len</c> and is NULL for an empty list, whose join is the empty string
+    /// (conformance SPEC.md, "Joining a list").
+    /// </summary>
     public override void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim)
     {
-        w.Append("JSON_UNQUOTE(");
-        writeArray();
-        w.Append(')');
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature, "join() is not supported in MySQL");
     }
 
     public override void WriteFormat(StringBuilder w, string formatSpec, IReadOnlyList<SqlWriter> writeArgs)

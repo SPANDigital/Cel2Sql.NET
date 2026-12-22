@@ -118,6 +118,31 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>datetime(s)</c> for a whole second, or a fraction of zeros only, whose text then
+    /// equals a whole second stored without a fraction; <c>strftime('%Y-%m-%d %H:%M:%f', s)</c>
+    /// for a fraction of one to three digits, which <c>datetime()</c> drops; and an
+    /// unsupported-dialect-feature error for four digits or more, which <c>%f</c>, keeping
+    /// milliseconds only, cannot hold (conformance SPEC.md, "Timestamp literals").
+    /// </summary>
+    public override void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral)
+    {
+        int digits = TimestampFraction.Digits(literal);
+        if (digits == 0)
+        {
+            WriteTimestampCast(w, writeLiteral);
+            return;
+        }
+        if (digits > 3)
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "a timestamp literal finer than a millisecond is not supported in SQLite");
+        }
+        w.Append("strftime('%Y-%m-%d %H:%M:%f', ");
+        writeLiteral();
+        w.Append(')');
+    }
+
     // --- Arrays ---
 
     public override void WriteArrayLiteralOpen(StringBuilder w)
@@ -157,9 +182,12 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     {
         w.Append("json_extract(");
         writeArray();
-        w.Append(", '$[' || ");
+        // || binds more tightly than every other binary operator on SQLite, so the index is
+        // always in parentheses: '$[' || n + 1 || ']' is ('$[' || n) + (1 || ']'), a number
+        // (conformance SPEC.md, "Computed list indexes").
+        w.Append(", '$[' || (");
         writeIndex();
-        w.Append(" || ']')");
+        w.Append(") || ']')");
     }
 
     public override void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index)
