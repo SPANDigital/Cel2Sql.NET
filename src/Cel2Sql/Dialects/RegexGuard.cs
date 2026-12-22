@@ -34,7 +34,6 @@ internal static class RegexGuard
     internal const int MaxNestingDepth = 10;
 
     private static readonly Regex NestedQuantifiers = new("[*+][*+]", RegexOptions.Compiled);
-    private static readonly Regex QuantifiedAlternation = new(@"\([^)]*\|[^)]*\)[*+]", RegexOptions.Compiled);
 
     /// <summary>Rejects patterns longer than <see cref="MaxPatternLength"/> characters.</summary>
     internal static void CheckLength(string pattern, string userMessage)
@@ -123,10 +122,14 @@ internal static class RegexGuard
         }
     }
 
-    /// <summary>Detects quantified alternation (<c>(a|b)+</c>) that could cause ReDoS.</summary>
+    /// <summary>
+    /// Detects quantified alternation (<c>(a|b)+</c>) that could cause ReDoS, also where the
+    /// alternation is in a nested group (<c>(a|(?:aa))+</c>, <c>(x(a|aa))+</c>) or the repetition
+    /// is counted without a fixed count (<c>(a|aa){2,}</c>, <c>(a|aa){2,5}</c>).
+    /// </summary>
     internal static void CheckQuantifiedAlternation(string re2Pattern, string userMessage)
     {
-        if (QuantifiedAlternation.IsMatch(MaskLiterals(re2Pattern)))
+        if (HasQuantifiedAlternation(MaskLiterals(re2Pattern)))
         {
             throw ConversionException.Of(
                 userMessage,
@@ -340,6 +343,78 @@ internal static class RegexGuard
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Reports whether a group that holds an alternation, at its own level or in a group nested
+    /// in it, repeats without bound: it is followed by <c>*</c>, <c>+</c> or a <c>{n,}</c> or
+    /// <c>{n,m}</c> repetition. <c>(a|aa)+b</c>, <c>(a|(?:aa))+b</c> and <c>(x(a|aa))+b</c> each
+    /// try every way of splitting a run of <c>a</c> among the alternatives. A <c>|</c> outside
+    /// every group, as in <c>a|b+</c>, and an alternation in a group that is not repeated,
+    /// <c>(?:a|b)c+</c>, are not refused; nor are <c>{n}</c> and <c>?</c>, which are bounded. The
+    /// pattern is the one <see cref="MaskLiterals"/> returns, so a <c>|</c> in a bracket
+    /// expression or after a backslash is no alternation.
+    /// </summary>
+    private static bool HasQuantifiedAlternation(string pattern)
+    {
+        bool[] hasAlternation = new bool[pattern.Length + 1]; // per open group: holds an alternation
+        int top = -1;
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            switch (pattern[i])
+            {
+                case '\\':
+                    i++;
+                    break;
+                case '(':
+                    hasAlternation[++top] = false;
+                    break;
+                case '|':
+                    if (top >= 0)
+                    {
+                        hasAlternation[top] = true;
+                    }
+                    break;
+                case ')':
+                    if (top < 0 || !hasAlternation[top--])
+                    {
+                        break;
+                    }
+                    if (UnboundedRepeatAt(pattern, i + 1))
+                    {
+                        return true;
+                    }
+                    if (top >= 0)
+                    {
+                        hasAlternation[top] = true;
+                    }
+                    break;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Reports whether <c>pattern[i..]</c> opens with <c>*</c>, <c>+</c> or a counted repetition
+    /// with a comma, <c>{n,}</c> or <c>{n,m}</c>.
+    /// </summary>
+    private static bool UnboundedRepeatAt(string pattern, int i)
+    {
+        if (i >= pattern.Length)
+        {
+            return false;
+        }
+        char ch = pattern[i];
+        if (ch == '*' || ch == '+')
+        {
+            return true;
+        }
+        if (ch == '{')
+        {
+            int end = pattern.IndexOf('}', i);
+            return end > i && pattern.IndexOf(',', i, end - i) >= 0;
+        }
+        return false;
     }
 
     /// <summary>

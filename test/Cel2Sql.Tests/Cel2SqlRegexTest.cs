@@ -170,6 +170,74 @@ public class Cel2SqlRegexTest
         }
     }
 
+    /// <summary><c>name.matches("&lt;pattern&gt;")</c>, the pattern written as a CEL string literal.</summary>
+    private static string Matches(string pattern) => "name.matches(\"" + pattern.Replace(@"\", @"\\", StringComparison.Ordinal) + "\")";
+
+    /// <summary>
+    /// A group holding an alternation, at its own level or in a nested group, followed by
+    /// <c>*</c>, <c>+</c>, <c>{n,}</c> or <c>{n,m}</c> is refused on every dialect with regular
+    /// expressions, by the dialect and by the converter, inline and parameterized: each tries
+    /// every way of splitting a run of <c>a</c> among the alternatives.
+    /// </summary>
+    [Theory]
+    [InlineData("(a|a)*b")]
+    [InlineData("(a|(aa))+b")]
+    [InlineData("((aa)|a)+b")]
+    [InlineData("(x(a|aa))+b")]
+    [InlineData("(a|(?:aa))+b")]
+    [InlineData("(?:a|(?:aa))*b")]
+    [InlineData("(?:(?:aa)|a)+b")]
+    [InlineData("(a|(?:aa)){1,}b")]
+    [InlineData("(a|aa){2,}b")]
+    [InlineData("(a|aa){2,5}b")]
+    public void Guard_QuantifiedAlternation_Refused(string pattern)
+    {
+        var ast = CelTestEnv.Compile(Matches(pattern));
+        foreach (var dialect in RegexDialects())
+        {
+            string name = dialect.Name.ToString();
+            var direct = () => dialect.ConvertRegex(pattern);
+            direct.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+                .Which.InternalDetails.Should().Contain("quantified alternation", name);
+            var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect));
+            convert.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+                .Which.InternalDetails.Should().Contain("quantified alternation", name);
+            var bound = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect));
+            bound.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+                .Which.InternalDetails.Should().Contain("quantified alternation", name);
+        }
+    }
+
+    /// <summary>
+    /// A repeated group without an alternation, an alternation that is bounded (<c>{n}</c>,
+    /// <c>?</c>) or not repeated, a <c>|</c> outside every group, in a bracket expression or after
+    /// a backslash: none is a quantified alternation, and each converts on every dialect with
+    /// regular expressions.
+    /// </summary>
+    [Theory]
+    [InlineData("(?:ab)+")]
+    [InlineData("(abc)+")]
+    [InlineData("a+b+c+")]
+    [InlineData("(a|b){3}")]
+    [InlineData("(a|b)?")]
+    [InlineData("(?:a|b)c+")]
+    [InlineData("a|b+")]
+    [InlineData("((a)(b))+")]
+    [InlineData("([|]a)+")]
+    [InlineData(@"(\|a)+")]
+    public void Guard_BoundedOrUnrepeatedAlternation_Accepted(string pattern)
+    {
+        var ast = CelTestEnv.Compile(Matches(pattern));
+        foreach (var dialect in RegexDialects())
+        {
+            string name = dialect.Name.ToString();
+            var direct = () => dialect.ConvertRegex(pattern);
+            direct.Should().NotThrow(name);
+            Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect)).Should().NotBeNullOrEmpty(name);
+            Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect)).Sql.Should().NotBeNullOrEmpty(name);
+        }
+    }
+
     /// <summary>A quantified group with no quantifier inside it converts, the group kept as written.</summary>
     [Theory]
     [InlineData(TestDialects.MySql, "name REGEXP '(?:a|b)c(?:ab)*'")]
