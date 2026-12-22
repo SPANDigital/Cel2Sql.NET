@@ -535,7 +535,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `[\d-]` stays `[\d-]`. A quantified group that holds a quantifier, `(a+)+` or `(?:a+)+`, is
 > refused as a ReDoS risk; `(?:ab)+` converts. Until the conformance suite v0.17.0 `(?:` was
 > rewritten to `(` (also in `[(?:]` and `\(?:`), `(?:ab)+` was refused, and PostgreSQL's `\B` was
-> `[^[:alnum:]_]`, which consumed a character.
+> `[^[:alnum:]_]`, which consumed a character. The ReDoS guard reads each bracket expression (a `]`
+> first and `[:alpha:]` are members), escape (`\p{..}` and `\x{..}` with their braces) and `\Q...\E`
+> as one character, so a `)`, `|` or quantifier inside one is not syntax: `([)*a]+)+b`, which is
+> `([...]+)+b`, `([^)]+)+b` and `(a|[)a])*b` are refused, where the `)` of the set used to close the
+> group and let them through, and `([+])+`, `(\p{L})+`, `\++` and `[(?=]x`, refused for a `+`, `(` or
+> `{` that is not syntax, now convert.
 
 > **JSON access on DuckDB** &mdash; before DuckDB 2.0, `->` and `->>` bind more loosely than whatever
 > stands to their left, so `age > 30 AND page->>'title' = 'test'` fails there. On DuckDB a JSON

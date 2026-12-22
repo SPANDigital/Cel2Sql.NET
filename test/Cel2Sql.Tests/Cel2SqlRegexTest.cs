@@ -97,6 +97,79 @@ public class Cel2SqlRegexTest
         }
     }
 
+    /// <summary>The six dialects with regular expressions.</summary>
+    private static IEnumerable<Cel2Sql.Dialects.IDialect> RegexDialects() => new Cel2Sql.Dialects.IDialect[]
+    {
+        TestDialects.Get(TestDialects.PostgreSql), TestDialects.Get(TestDialects.MySql), TestDialects.Get(TestDialects.DuckDb),
+        TestDialects.Get(TestDialects.BigQuery), TestDialects.Get(TestDialects.Spark), new Cel2Sql.Dialects.OpenSearch.OpenSearchDialect(),
+    };
+
+    /// <summary>
+    /// The ReDoS guard reads a bracket expression (a <c>]</c> first in the set or after
+    /// <c>[^</c> is a member, as is <c>[:alpha:]</c>), an escape and <c>\Q...\E</c> as one
+    /// character: a <c>)</c>, <c>|</c> or quantifier inside one is not syntax. Each of these is
+    /// <c>([...]+)+b</c>, or <c>(a|[...])*b</c>, and is refused on every dialect with regular
+    /// expressions; <c>(a+a)+b</c>, whose inner quantifier is not right before the <c>)</c>, too.
+    /// </summary>
+    [Theory]
+    [InlineData("([)*a]+)+b", "nested quantifiers")]
+    [InlineData("(?:[)*a]+)+b", "nested quantifiers")]
+    [InlineData("([^)]+)+b", "nested quantifiers")]
+    [InlineData("([]a)]+)+b", "nested quantifiers")]
+    [InlineData("([^])a]+)+b", "nested quantifiers")]
+    [InlineData("([[:alpha:])]+)+b", "nested quantifiers")]
+    [InlineData(@"([\])a]+)+b", "nested quantifiers")]
+    [InlineData(@"\Q[\E(a+)+]", "nested quantifiers")]
+    [InlineData("(a+a)+b", "nested quantifiers")]
+    [InlineData("(a|[)a])*b", "quantified alternation")]
+    public void Guard_BracketExpressionIsOneCharacter_Refused(string pattern, string reason)
+    {
+        foreach (var dialect in RegexDialects())
+        {
+            var convert = () => dialect.ConvertRegex(pattern);
+            var e = convert.Should().Throw<Cel2Sql.Errors.ConversionException>(dialect.Name.ToString()).Which;
+            e.InternalDetails.Should().ContainAny(new[] { reason, "does not compile" }, dialect.Name.ToString());
+        }
+    }
+
+    /// <summary>The same patterns are refused through the converter, inline and parameterized.</summary>
+    [Theory]
+    [InlineData(@"name.matches(""([)*a]+)+b"")")]
+    [InlineData(@"name.matches(""(?:[)*a]+)+b"")")]
+    [InlineData(@"name.matches(""(a|[)a])*b"")")]
+    public void Guard_BracketExpressionIsOneCharacter_RefusedByTheConverter(string celExpr)
+    {
+        var ast = CelTestEnv.Compile(celExpr);
+        foreach (var dialect in RegexDialects())
+        {
+            var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect));
+            convert.Should().Throw<Cel2Sql.Errors.ConversionException>(dialect.Name.ToString());
+            var bound = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect));
+            bound.Should().Throw<Cel2Sql.Errors.ConversionException>(dialect.Name.ToString());
+        }
+    }
+
+    /// <summary>
+    /// A <c>+</c>, <c>(</c> or <c>{</c> that is not syntax no longer gets a pattern refused: a
+    /// <c>+</c> in a bracket expression is a member, the braces of <c>\p{L}</c> are no
+    /// quantifier, <c>\++</c> is one or more literal <c>+</c>, and <c>[(?=]x</c> is a set of
+    /// three characters, not a lookahead.
+    /// </summary>
+    [Theory]
+    [InlineData("([+])+")]
+    [InlineData(@"(\p{L})+")]
+    [InlineData(@"\++")]
+    [InlineData("[(?=]x")]
+    [InlineData("[(?:]")]
+    public void Guard_LiteralSyntaxCharacter_Accepted(string pattern)
+    {
+        foreach (var dialect in RegexDialects())
+        {
+            var convert = () => dialect.ConvertRegex(pattern);
+            convert.Should().NotThrow(dialect.Name.ToString());
+        }
+    }
+
     /// <summary>A quantified group with no quantifier inside it converts, the group kept as written.</summary>
     [Theory]
     [InlineData(TestDialects.MySql, "name REGEXP '(?:a|b)c(?:ab)*'")]
