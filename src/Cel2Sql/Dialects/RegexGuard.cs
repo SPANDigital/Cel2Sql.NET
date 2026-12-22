@@ -309,18 +309,11 @@ internal static class RegexGuard
                     if (depth > 0)
                     {
                         depth--;
-                        if (i + 1 < pattern.Length)
+                        if (QuantifierAt(pattern, i + 1) && stackTop >= 0 && groupHasQuantifier[stackTop])
                         {
-                            char next = pattern[i + 1];
-                            if (next == '*' || next == '+' || next == '?' || next == '{')
-                            {
-                                if (stackTop >= 0 && groupHasQuantifier[stackTop])
-                                {
-                                    throw ConversionException.Of(
-                                        userMessage,
-                                        "regex contains catastrophic nested quantifiers that could cause ReDoS");
-                                }
-                            }
+                            throw ConversionException.Of(
+                                userMessage,
+                                "regex contains catastrophic nested quantifiers that could cause ReDoS");
                         }
                         if (stackTop > 0 && groupHasQuantifier[stackTop])
                         {
@@ -336,7 +329,7 @@ internal static class RegexGuard
                 case '+':
                 case '?':
                 case '{':
-                    if (stackTop >= 0)
+                    if (stackTop >= 0 && QuantifierAt(pattern, i))
                     {
                         groupHasQuantifier[stackTop] = true;
                     }
@@ -351,8 +344,9 @@ internal static class RegexGuard
     /// <c>{n,m}</c> repetition. <c>(a|aa)+b</c>, <c>(a|(?:aa))+b</c> and <c>(x(a|aa))+b</c> each
     /// try every way of splitting a run of <c>a</c> among the alternatives. A <c>|</c> outside
     /// every group, as in <c>a|b+</c>, and an alternation in a group that is not repeated,
-    /// <c>(?:a|b)c+</c>, are not refused; nor are <c>{n}</c> and <c>?</c>, which are bounded. The
-    /// pattern is the one <see cref="MaskLiterals"/> returns, so a <c>|</c> in a bracket
+    /// <c>(?:a|b)c+</c>, are not refused; nor are <c>{n}</c> and <c>?</c>, which are bounded, and
+    /// a brace that opens no counted repetition, <c>(a|b){red,blue}</c>, which RE2 reads as
+    /// literal text. The pattern is the one <see cref="MaskLiterals"/> returns, so a <c>|</c> in a bracket
     /// expression or after a backslash is no alternation.
     /// </summary>
     private static bool HasQuantifiedAlternation(string pattern)
@@ -409,12 +403,55 @@ internal static class RegexGuard
         {
             return true;
         }
-        if (ch == '{')
+        int end = CountedRepeatEnd(pattern, i);
+        return end > 0 && pattern.IndexOf(',', i, end - i) >= 0;
+    }
+
+    /// <summary>
+    /// Reports whether <c>pattern[i..]</c> opens with a quantifier: <c>*</c>, <c>+</c>,
+    /// <c>?</c> or a counted repetition, <c>{n}</c>, <c>{n,}</c> or <c>{n,m}</c>.
+    /// </summary>
+    private static bool QuantifierAt(string pattern, int i)
+    {
+        if (i >= pattern.Length)
         {
-            int end = pattern.IndexOf('}', i);
-            return end > i && pattern.IndexOf(',', i, end - i) >= 0;
+            return false;
         }
-        return false;
+        char ch = pattern[i];
+        return ch == '*' || ch == '+' || ch == '?' || CountedRepeatEnd(pattern, i) > 0;
+    }
+
+    /// <summary>
+    /// Returns the offset of the closing brace of the counted repetition, <c>{n}</c>,
+    /// <c>{n,}</c> or <c>{n,m}</c>, opening at <c>pattern[i]</c>, or -1 if none opens there.
+    /// RE2 reads any other brace, such as <c>{red,blue}</c>, <c>{,3}</c> or <c>{2,x}</c>, as
+    /// literal text.
+    /// </summary>
+    private static int CountedRepeatEnd(string pattern, int i)
+    {
+        if (i >= pattern.Length || pattern[i] != '{')
+        {
+            return -1;
+        }
+        int j = SkipDigits(pattern, i + 1);
+        if (j == i + 1)
+        {
+            return -1;
+        }
+        if (j < pattern.Length && pattern[j] == ',')
+        {
+            j = SkipDigits(pattern, j + 1);
+        }
+        return j < pattern.Length && pattern[j] == '}' ? j : -1;
+    }
+
+    private static int SkipDigits(string pattern, int i)
+    {
+        while (i < pattern.Length && char.IsAsciiDigit(pattern[i]))
+        {
+            i++;
+        }
+        return i;
     }
 
     /// <summary>

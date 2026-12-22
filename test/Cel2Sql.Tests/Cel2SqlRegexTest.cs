@@ -153,7 +153,8 @@ public class Cel2SqlRegexTest
     /// A <c>+</c>, <c>(</c> or <c>{</c> that is not syntax no longer gets a pattern refused: a
     /// <c>+</c> in a bracket expression is a member, the braces of <c>\p{L}</c> are no
     /// quantifier, <c>\++</c> is one or more literal <c>+</c>, and <c>[(?=]x</c> is a set of
-    /// three characters, not a lookahead.
+    /// three characters, not a lookahead. A brace that opens no counted repetition
+    /// (<c>{n}</c>, <c>{n,}</c>, <c>{n,m}</c>) is literal text in RE2, not a quantifier.
     /// </summary>
     [Theory]
     [InlineData("([+])+")]
@@ -161,6 +162,8 @@ public class Cel2SqlRegexTest
     [InlineData(@"\++")]
     [InlineData("[(?=]x")]
     [InlineData("[(?:]")]
+    [InlineData("(a{x}b)+")]
+    [InlineData("(a+){x}")]
     public void Guard_LiteralSyntaxCharacter_Accepted(string pattern)
     {
         foreach (var dialect in RegexDialects())
@@ -188,6 +191,7 @@ public class Cel2SqlRegexTest
     [InlineData("(?:a|(?:aa))*b")]
     [InlineData("(?:(?:aa)|a)+b")]
     [InlineData("(a|(?:aa)){1,}b")]
+    [InlineData("(a|(aa)){1,}b")]
     [InlineData("(a|aa){2,}b")]
     [InlineData("(a|aa){2,5}b")]
     public void Guard_QuantifiedAlternation_Refused(string pattern)
@@ -225,6 +229,10 @@ public class Cel2SqlRegexTest
     [InlineData("((a)(b))+")]
     [InlineData("([|]a)+")]
     [InlineData(@"(\|a)+")]
+    [InlineData("(a|b){red,blue}")] // a brace that opens no counted repetition is literal text
+    [InlineData("(a|b){,3}x")]
+    [InlineData("(a|b){x}")]
+    [InlineData("(a|b){2,x}")]
     public void Guard_BoundedOrUnrepeatedAlternation_Accepted(string pattern)
     {
         var ast = CelTestEnv.Compile(Matches(pattern));
