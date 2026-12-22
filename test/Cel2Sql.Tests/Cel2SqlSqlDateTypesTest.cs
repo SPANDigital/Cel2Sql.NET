@@ -184,6 +184,10 @@ public class Cel2SqlSqlDateTypesTest
         yield return new object[] { TestDialects.PostgreSql, timestamp, "created_at + INTERVAL '1 MONTH' > created_at" };
         yield return new object[] { TestDialects.BigQuery, timestamp, "created_at + INTERVAL 1 MONTH > created_at" };
         yield return new object[] { TestDialects.Sqlite, timestamp, "datetime(created_at, '+'||1||' months') > created_at" };
+        // On SQLite an interval on a timestamp literal with a fraction keeps the fraction, which
+        // datetime() would drop.
+        yield return new object[] { TestDialects.Sqlite, "timestamp(\"2024-01-31T10:00:00.250Z\") + interval(1, MONTH) > created_at",
+            "strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-01-31T10:00:00.250Z'), '+'||1||' months') > created_at" };
         yield return new object[] { OpenSearch, timestamp, "DATE_ADD(created_at, INTERVAL 1 MONTH) > created_at" };
 
         // An operand of the infix form keeps the parentheses arithmetic gives it.

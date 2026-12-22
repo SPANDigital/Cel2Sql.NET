@@ -470,6 +470,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `strftime('%Y-%m-%d %H:%M:%f', s)` for one to three digits, throwing ("Unsupported dialect
 > feature") for four or more, which it cannot hold; a whole second, or a fraction of zeros only,
 > keeps `CAST(s AS DATETIME)` and `datetime(s)`, as does `timestamp(x)` of anything but a literal.
+> On SQLite arithmetic on a literal with a fraction keeps it:
+> `timestamp("2024-03-08T15:25:07.500Z") + duration("1s")` is
+> `strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`,
+> where `datetime(x, '+1 seconds')` dropped the fraction and the sum equalled no literal; arithmetic
+> on anything else keeps `datetime(x, m)`.
 > A computed list index on SQLite is in parentheses inside the JSON path,
 > `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 

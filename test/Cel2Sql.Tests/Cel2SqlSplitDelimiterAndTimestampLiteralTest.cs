@@ -83,4 +83,37 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     [InlineData(TestDialects.Sqlite, "created_at = datetime(name)")]
     public void TimestampOfANonLiteral_KeepsThePlainCast(string dialect, string expectedSql) =>
         Convert("created_at == timestamp(name)", dialect).Should().Be(expectedSql);
+
+    /// <summary>
+    /// On SQLite arithmetic on a literal with a fraction keeps it, where <c>datetime()</c> would
+    /// drop it, and so does arithmetic on that; arithmetic on anything else keeps
+    /// <c>datetime()</c> (conformance SPEC.md, "Intervals").
+    /// </summary>
+    [Theory]
+    [InlineData(@"timestamp(""2024-03-08T15:25:07.500Z"") + duration(""1s"") == timestamp(""2024-03-08T15:25:08.500Z"")",
+        "strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')"
+        + " = strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:08.500Z')")]
+    [InlineData(@"created_at < timestamp(""2024-01-01T00:19:59.600Z"") - duration(""1h"") - duration(""-1h"")",
+        "created_at < strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f',"
+        + " strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')")]
+    [InlineData(@"duration(""1s"") + timestamp(""2024-03-08T15:25:07.5Z"") > created_at",
+        "strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.5Z'), '+1 seconds') > created_at")]
+    [InlineData(@"created_at + duration(""1s"") < timestamp(""2024-01-01T00:20:00.600Z"")",
+        "datetime(created_at, '+1 seconds') < strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T00:20:00.600Z')")]
+    [InlineData(@"timestamp(""2024-01-01T00:20:00Z"") + duration(""1s"") > created_at",
+        "datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds') > created_at")]
+    [InlineData(@"timestamp(name) + duration(""1s"") > created_at",
+        "datetime(datetime(name), '+1 seconds') > created_at")]
+    public void Sqlite_ArithmeticOnAFractionalLiteral_KeepsTheFraction(string cel, string expectedSql) =>
+        Convert(cel, TestDialects.Sqlite).Should().Be(expectedSql);
+
+    [Fact]
+    public void Sqlite_ArithmeticOnAFractionalLiteral_KeepsTheFractionWhenBound()
+    {
+        var result = Cel2SqlConverter.ConvertParameterized(
+            Env.Compile(@"timestamp(""2024-03-08T15:25:07.500Z"") + duration(""1s"") == timestamp(""2024-03-08T15:25:08.500Z"")"),
+            o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)));
+        result.Sql.Should().Be("strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', ?), '+1 seconds')"
+            + " = strftime('%Y-%m-%d %H:%M:%f', ?)");
+    }
 }
