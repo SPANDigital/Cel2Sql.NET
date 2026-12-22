@@ -153,7 +153,8 @@ public class Cel2SqlRegexTest
     /// A <c>+</c>, <c>(</c> or <c>{</c> that is not syntax no longer gets a pattern refused: a
     /// <c>+</c> in a bracket expression is a member, the braces of <c>\p{L}</c> are no
     /// quantifier, <c>\++</c> is one or more literal <c>+</c>, and <c>[(?=]x</c> is a set of
-    /// three characters, not a lookahead.
+    /// three characters, not a lookahead. A brace that opens no counted repetition
+    /// (<c>{n}</c>, <c>{n,}</c>, <c>{n,m}</c>) is literal text in RE2, not a quantifier.
     /// </summary>
     [Theory]
     [InlineData("([+])+")]
@@ -161,12 +162,87 @@ public class Cel2SqlRegexTest
     [InlineData(@"\++")]
     [InlineData("[(?=]x")]
     [InlineData("[(?:]")]
+    [InlineData("(a{x}b)+")]
+    [InlineData("(a+){x}")]
     public void Guard_LiteralSyntaxCharacter_Accepted(string pattern)
     {
         foreach (var dialect in RegexDialects())
         {
             var convert = () => dialect.ConvertRegex(pattern);
             convert.Should().NotThrow(dialect.Name.ToString());
+        }
+    }
+
+    /// <summary><c>name.matches("&lt;pattern&gt;")</c>, the pattern written as a CEL string literal.</summary>
+    private static string Matches(string pattern) => "name.matches(\"" + pattern.Replace(@"\", @"\\", StringComparison.Ordinal) + "\")";
+
+    /// <summary>
+    /// A group holding an alternation, at its own level or in a nested group, followed by
+    /// <c>*</c>, <c>+</c>, <c>{n,}</c> or <c>{n,m}</c> is refused on every dialect with regular
+    /// expressions, by the dialect and by the converter, inline and parameterized: each tries
+    /// every way of splitting a run of <c>a</c> among the alternatives.
+    /// </summary>
+    [Theory]
+    [InlineData("(a|a)*b")]
+    [InlineData("(a|(aa))+b")]
+    [InlineData("((aa)|a)+b")]
+    [InlineData("(x(a|aa))+b")]
+    [InlineData("(a|(?:aa))+b")]
+    [InlineData("(?:a|(?:aa))*b")]
+    [InlineData("(?:(?:aa)|a)+b")]
+    [InlineData("(a|(?:aa)){1,}b")]
+    [InlineData("(a|(aa)){1,}b")]
+    [InlineData("(a|aa){2,}b")]
+    [InlineData("(a|aa){2,5}b")]
+    public void Guard_QuantifiedAlternation_Refused(string pattern)
+    {
+        var ast = CelTestEnv.Compile(Matches(pattern));
+        foreach (var dialect in RegexDialects())
+        {
+            string name = dialect.Name.ToString();
+            var direct = () => dialect.ConvertRegex(pattern);
+            direct.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+                .Which.InternalDetails.Should().Contain("quantified alternation", name);
+            var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect));
+            convert.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+                .Which.InternalDetails.Should().Contain("quantified alternation", name);
+            var bound = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect));
+            bound.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+                .Which.InternalDetails.Should().Contain("quantified alternation", name);
+        }
+    }
+
+    /// <summary>
+    /// A repeated group without an alternation, an alternation that is bounded (<c>{n}</c>,
+    /// <c>?</c>) or not repeated, a <c>|</c> outside every group, in a bracket expression or after
+    /// a backslash: none is a quantified alternation, and each converts on every dialect with
+    /// regular expressions.
+    /// </summary>
+    [Theory]
+    [InlineData("(?:ab)+")]
+    [InlineData("(abc)+")]
+    [InlineData("a+b+c+")]
+    [InlineData("(a|b){3}")]
+    [InlineData("(a|b)?")]
+    [InlineData("(?:a|b)c+")]
+    [InlineData("a|b+")]
+    [InlineData("((a)(b))+")]
+    [InlineData("([|]a)+")]
+    [InlineData(@"(\|a)+")]
+    [InlineData("(a|b){red,blue}")] // a brace that opens no counted repetition is literal text
+    [InlineData("(a|b){,3}x")]
+    [InlineData("(a|b){x}")]
+    [InlineData("(a|b){2,x}")]
+    public void Guard_BoundedOrUnrepeatedAlternation_Accepted(string pattern)
+    {
+        var ast = CelTestEnv.Compile(Matches(pattern));
+        foreach (var dialect in RegexDialects())
+        {
+            string name = dialect.Name.ToString();
+            var direct = () => dialect.ConvertRegex(pattern);
+            direct.Should().NotThrow(name);
+            Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect)).Should().NotBeNullOrEmpty(name);
+            Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect)).Sql.Should().NotBeNullOrEmpty(name);
         }
     }
 

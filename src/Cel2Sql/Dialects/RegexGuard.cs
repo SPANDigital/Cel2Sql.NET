@@ -34,7 +34,6 @@ internal static class RegexGuard
     internal const int MaxNestingDepth = 10;
 
     private static readonly Regex NestedQuantifiers = new("[*+][*+]", RegexOptions.Compiled);
-    private static readonly Regex QuantifiedAlternation = new(@"\([^)]*\|[^)]*\)[*+]", RegexOptions.Compiled);
 
     /// <summary>Rejects patterns longer than <see cref="MaxPatternLength"/> characters.</summary>
     internal static void CheckLength(string pattern, string userMessage)
@@ -123,10 +122,14 @@ internal static class RegexGuard
         }
     }
 
-    /// <summary>Detects quantified alternation (<c>(a|b)+</c>) that could cause ReDoS.</summary>
+    /// <summary>
+    /// Detects quantified alternation (<c>(a|b)+</c>) that could cause ReDoS, also where the
+    /// alternation is in a nested group (<c>(a|(?:aa))+</c>, <c>(x(a|aa))+</c>) or the repetition
+    /// is counted without a fixed count (<c>(a|aa){2,}</c>, <c>(a|aa){2,5}</c>).
+    /// </summary>
     internal static void CheckQuantifiedAlternation(string re2Pattern, string userMessage)
     {
-        if (QuantifiedAlternation.IsMatch(MaskLiterals(re2Pattern)))
+        if (HasQuantifiedAlternation(MaskLiterals(re2Pattern)))
         {
             throw ConversionException.Of(
                 userMessage,
@@ -306,18 +309,11 @@ internal static class RegexGuard
                     if (depth > 0)
                     {
                         depth--;
-                        if (i + 1 < pattern.Length)
+                        if (QuantifierAt(pattern, i + 1) && stackTop >= 0 && groupHasQuantifier[stackTop])
                         {
-                            char next = pattern[i + 1];
-                            if (next == '*' || next == '+' || next == '?' || next == '{')
-                            {
-                                if (stackTop >= 0 && groupHasQuantifier[stackTop])
-                                {
-                                    throw ConversionException.Of(
-                                        userMessage,
-                                        "regex contains catastrophic nested quantifiers that could cause ReDoS");
-                                }
-                            }
+                            throw ConversionException.Of(
+                                userMessage,
+                                "regex contains catastrophic nested quantifiers that could cause ReDoS");
                         }
                         if (stackTop > 0 && groupHasQuantifier[stackTop])
                         {
@@ -333,13 +329,129 @@ internal static class RegexGuard
                 case '+':
                 case '?':
                 case '{':
-                    if (stackTop >= 0)
+                    if (stackTop >= 0 && QuantifierAt(pattern, i))
                     {
                         groupHasQuantifier[stackTop] = true;
                     }
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Reports whether a group that holds an alternation, at its own level or in a group nested
+    /// in it, repeats without bound: it is followed by <c>*</c>, <c>+</c> or a <c>{n,}</c> or
+    /// <c>{n,m}</c> repetition. <c>(a|aa)+b</c>, <c>(a|(?:aa))+b</c> and <c>(x(a|aa))+b</c> each
+    /// try every way of splitting a run of <c>a</c> among the alternatives. A <c>|</c> outside
+    /// every group, as in <c>a|b+</c>, and an alternation in a group that is not repeated,
+    /// <c>(?:a|b)c+</c>, are not refused; nor are <c>{n}</c> and <c>?</c>, which are bounded, and
+    /// a brace that opens no counted repetition, <c>(a|b){red,blue}</c>, which RE2 reads as
+    /// literal text. The pattern is the one <see cref="MaskLiterals"/> returns, so a <c>|</c> in a bracket
+    /// expression or after a backslash is no alternation.
+    /// </summary>
+    private static bool HasQuantifiedAlternation(string pattern)
+    {
+        bool[] hasAlternation = new bool[pattern.Length + 1]; // per open group: holds an alternation
+        int top = -1;
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            switch (pattern[i])
+            {
+                case '\\':
+                    i++;
+                    break;
+                case '(':
+                    hasAlternation[++top] = false;
+                    break;
+                case '|':
+                    if (top >= 0)
+                    {
+                        hasAlternation[top] = true;
+                    }
+                    break;
+                case ')':
+                    if (top < 0 || !hasAlternation[top--])
+                    {
+                        break;
+                    }
+                    if (UnboundedRepeatAt(pattern, i + 1))
+                    {
+                        return true;
+                    }
+                    if (top >= 0)
+                    {
+                        hasAlternation[top] = true;
+                    }
+                    break;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Reports whether <c>pattern[i..]</c> opens with <c>*</c>, <c>+</c> or a counted repetition
+    /// with a comma, <c>{n,}</c> or <c>{n,m}</c>.
+    /// </summary>
+    private static bool UnboundedRepeatAt(string pattern, int i)
+    {
+        if (i >= pattern.Length)
+        {
+            return false;
+        }
+        char ch = pattern[i];
+        if (ch == '*' || ch == '+')
+        {
+            return true;
+        }
+        int end = CountedRepeatEnd(pattern, i);
+        return end > 0 && pattern.IndexOf(',', i, end - i) >= 0;
+    }
+
+    /// <summary>
+    /// Reports whether <c>pattern[i..]</c> opens with a quantifier: <c>*</c>, <c>+</c>,
+    /// <c>?</c> or a counted repetition, <c>{n}</c>, <c>{n,}</c> or <c>{n,m}</c>.
+    /// </summary>
+    private static bool QuantifierAt(string pattern, int i)
+    {
+        if (i >= pattern.Length)
+        {
+            return false;
+        }
+        char ch = pattern[i];
+        return ch == '*' || ch == '+' || ch == '?' || CountedRepeatEnd(pattern, i) > 0;
+    }
+
+    /// <summary>
+    /// Returns the offset of the closing brace of the counted repetition, <c>{n}</c>,
+    /// <c>{n,}</c> or <c>{n,m}</c>, opening at <c>pattern[i]</c>, or -1 if none opens there.
+    /// RE2 reads any other brace, such as <c>{red,blue}</c>, <c>{,3}</c> or <c>{2,x}</c>, as
+    /// literal text.
+    /// </summary>
+    private static int CountedRepeatEnd(string pattern, int i)
+    {
+        if (i >= pattern.Length || pattern[i] != '{')
+        {
+            return -1;
+        }
+        int j = SkipDigits(pattern, i + 1);
+        if (j == i + 1)
+        {
+            return -1;
+        }
+        if (j < pattern.Length && pattern[j] == ',')
+        {
+            j = SkipDigits(pattern, j + 1);
+        }
+        return j < pattern.Length && pattern[j] == '}' ? j : -1;
+    }
+
+    private static int SkipDigits(string pattern, int i)
+    {
+        while (i < pattern.Length && char.IsAsciiDigit(pattern[i]))
+        {
+            i++;
+        }
+        return i;
     }
 
     /// <summary>
