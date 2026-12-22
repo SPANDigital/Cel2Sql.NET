@@ -470,6 +470,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `strftime('%Y-%m-%d %H:%M:%f', s)` for one to three digits, throwing ("Unsupported dialect
 > feature") for four or more, which it cannot hold; a whole second, or a fraction of zeros only,
 > keeps `CAST(s AS DATETIME)` and `datetime(s)`, as does `timestamp(x)` of anything but a literal.
+> On SQLite arithmetic on a literal with a fraction keeps it:
+> `timestamp("2024-03-08T15:25:07.500Z") + duration("1s")` is
+> `strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`,
+> where `datetime(x, '+1 seconds')` dropped the fraction and the sum equalled no literal; arithmetic
+> on anything else keeps `datetime(x, m)`.
 > A computed list index on SQLite is in parentheses inside the JSON path,
 > `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 
@@ -535,7 +540,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `[\d-]` stays `[\d-]`. A quantified group that holds a quantifier, `(a+)+` or `(?:a+)+`, is
 > refused as a ReDoS risk; `(?:ab)+` converts. Until the conformance suite v0.17.0 `(?:` was
 > rewritten to `(` (also in `[(?:]` and `\(?:`), `(?:ab)+` was refused, and PostgreSQL's `\B` was
-> `[^[:alnum:]_]`, which consumed a character.
+> `[^[:alnum:]_]`, which consumed a character. The ReDoS guard reads each bracket expression (a `]`
+> first and `[:alpha:]` are members), escape (`\p{..}` and `\x{..}` with their braces) and `\Q...\E`
+> as one character, so a `)`, `|` or quantifier inside one is not syntax: `([)*a]+)+b`, which is
+> `([...]+)+b`, `([^)]+)+b` and `(a|[)a])*b` are refused, where the `)` of the set used to close the
+> group and let them through, and `([+])+`, `(\p{L})+`, `\++` and `[(?=]x`, refused for a `+`, `(` or
+> `{` that is not syntax, now convert.
 
 > **JSON access on DuckDB** &mdash; before DuckDB 2.0, `->` and `->>` bind more loosely than whatever
 > stands to their left, so `age > 30 AND page->>'title' = 'test'` fails there. On DuckDB a JSON

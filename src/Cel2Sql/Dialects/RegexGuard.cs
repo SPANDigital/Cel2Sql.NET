@@ -15,6 +15,12 @@ namespace Cel2Sql.Dialects;
 /// pipeline so each dialect can compose them in its own order, with its own
 /// user-facing message and engine label, preserving the exact behaviour of the
 /// Go/Java upstreams it is ported from.</para>
+///
+/// <para>Every check after <see cref="CheckLength"/> and <see cref="CheckCompiles"/> reads the
+/// pattern through <see cref="MaskLiterals"/>: a <c>(</c>, <c>)</c>, <c>|</c> or quantifier
+/// inside a bracket expression, an escape or quoted text is not syntax. Read as syntax it could
+/// close a group early and hide a nested quantifier (<c>([)*a]+)+b</c> is <c>([...]+)+b</c>), or
+/// be taken for a lookahead (<c>[(?=]x</c> is a set of three characters).</para>
 /// </summary>
 internal static class RegexGuard
 {
@@ -63,8 +69,9 @@ internal static class RegexGuard
     /// supported by the target engine. <paramref name="engineLabel"/> names the
     /// engine in the detail message (e.g. "DuckDB regex", "PostgreSQL POSIX regex").
     /// </summary>
-    internal static void CheckUnsupportedConstructs(string pattern, string userMessage, string engineLabel)
+    internal static void CheckUnsupportedConstructs(string re2Pattern, string userMessage, string engineLabel)
     {
+        string pattern = MaskLiterals(re2Pattern);
         if (pattern.Contains("(?=", StringComparison.Ordinal) || pattern.Contains("(?!", StringComparison.Ordinal))
         {
             throw ConversionException.Of(
@@ -90,8 +97,9 @@ internal static class RegexGuard
     /// (<c>a**</c>) and quantified groups that themselves contain quantifiers
     /// (<c>(a+)+</c>) — which can cause exponential backtracking (ReDoS).
     /// </summary>
-    internal static void CheckCatastrophicQuantifiers(string pattern, string userMessage)
+    internal static void CheckCatastrophicQuantifiers(string re2Pattern, string userMessage)
     {
+        string pattern = MaskLiterals(re2Pattern);
         if (NestedQuantifiers.IsMatch(pattern))
         {
             throw ConversionException.Of(
@@ -102,9 +110,9 @@ internal static class RegexGuard
     }
 
     /// <summary>Rejects patterns with more than <see cref="MaxGroups"/> capture groups.</summary>
-    internal static void CheckGroupCount(string pattern, string userMessage)
+    internal static void CheckGroupCount(string re2Pattern, string userMessage)
     {
-        int groupCount = CountUnescapedParens(pattern);
+        int groupCount = CountUnescapedParens(MaskLiterals(re2Pattern));
         if (groupCount > MaxGroups)
         {
             throw ConversionException.Of(
@@ -116,9 +124,9 @@ internal static class RegexGuard
     }
 
     /// <summary>Detects quantified alternation (<c>(a|b)+</c>) that could cause ReDoS.</summary>
-    internal static void CheckQuantifiedAlternation(string pattern, string userMessage)
+    internal static void CheckQuantifiedAlternation(string re2Pattern, string userMessage)
     {
-        if (QuantifiedAlternation.IsMatch(pattern))
+        if (QuantifiedAlternation.IsMatch(MaskLiterals(re2Pattern)))
         {
             throw ConversionException.Of(
                 userMessage,
@@ -127,9 +135,9 @@ internal static class RegexGuard
     }
 
     /// <summary>Rejects patterns nested deeper than <see cref="MaxNestingDepth"/>.</summary>
-    internal static void CheckNestingDepth(string pattern, string userMessage)
+    internal static void CheckNestingDepth(string re2Pattern, string userMessage)
     {
-        int maxDepth = ComputeMaxNestingDepth(pattern);
+        int maxDepth = ComputeMaxNestingDepth(MaskLiterals(re2Pattern));
         if (maxDepth > MaxNestingDepth)
         {
             throw ConversionException.Of(
@@ -143,14 +151,122 @@ internal static class RegexGuard
     /// Rejects inline flags other than <c>(?i)</c> (i.e. <c>(?m</c>, <c>(?s</c>,
     /// <c>(?-</c>). <paramref name="engineLabel"/> names the engine in the detail message.
     /// </summary>
-    internal static void CheckInlineFlags(string pattern, string userMessage, string engineLabel)
+    internal static void CheckInlineFlags(string re2Pattern, string userMessage, string engineLabel)
     {
+        string pattern = MaskLiterals(re2Pattern);
         if (pattern.Contains("(?m", StringComparison.Ordinal) || pattern.Contains("(?s", StringComparison.Ordinal) || pattern.Contains("(?-", StringComparison.Ordinal))
         {
             throw ConversionException.Of(
                 userMessage,
                 "inline flags other than (?i) are not supported in " + engineLabel);
         }
+    }
+
+    /// <summary>
+    /// Returns the pattern with each piece that matches one character, and holds no group,
+    /// alternation or quantifier, replaced by the single character <c>x</c>: a bracket expression
+    /// from <c>[</c> to the <c>]</c> that closes it, an escape such as <c>\(</c> or <c>\d</c> (with
+    /// its braces, for <c>\p{Greek}</c> and <c>\x{41}</c>), and quoted text from <c>\Q</c> to
+    /// <c>\E</c> or the end. In a bracket expression a <c>]</c> right after the <c>[</c> or after
+    /// <c>[^</c> is a member, and so are a class such as <c>[:alpha:]</c> and an escaped character.
+    /// The result has the groups, alternations and quantifiers of the pattern and nothing else
+    /// that the structural checks read as syntax. An unterminated bracket expression is left as it
+    /// stands, from its <c>[</c> to the end, for the compile check to refuse.
+    /// </summary>
+    internal static string MaskLiterals(string pattern)
+    {
+        var output = new System.Text.StringBuilder(pattern.Length);
+        int i = 0;
+        while (i < pattern.Length)
+        {
+            char ch = pattern[i];
+            if (ch == '\\')
+            {
+                if (i + 1 < pattern.Length && pattern[i + 1] == 'Q')
+                {
+                    int end = pattern.IndexOf("\\E", i + 2, StringComparison.Ordinal);
+                    i = end < 0 ? pattern.Length : end + 2;
+                }
+                else
+                {
+                    i = SkipEscape(pattern, i);
+                }
+                output.Append('x');
+            }
+            else if (ch == '[')
+            {
+                int end = BracketEnd(pattern, i);
+                if (end < 0)
+                {
+                    output.Append(pattern, i, pattern.Length - i);
+                    return output.ToString();
+                }
+                output.Append('x');
+                i = end + 1;
+            }
+            else
+            {
+                output.Append(ch);
+                i++;
+            }
+        }
+        return output.ToString();
+    }
+
+    /// <summary>
+    /// Returns the offset just past the escape that begins with the backslash at
+    /// <c>pattern[i]</c>, including a braced argument: <c>\p{Greek}</c>, <c>\x{41}</c>.
+    /// </summary>
+    private static int SkipEscape(string pattern, int i)
+    {
+        if (i + 2 < pattern.Length && pattern[i + 2] == '{' && "pPx".Contains(pattern[i + 1], StringComparison.Ordinal))
+        {
+            int end = pattern.IndexOf('}', i + 2);
+            if (end >= 0)
+            {
+                return end + 1;
+            }
+        }
+        return Math.Min(i + 2, pattern.Length);
+    }
+
+    /// <summary>
+    /// Returns the offset of the <c>]</c> that closes the bracket expression opening at
+    /// <c>pattern[start]</c>, or -1 if none does.
+    /// </summary>
+    private static int BracketEnd(string pattern, int start)
+    {
+        int i = start + 1;
+        if (i < pattern.Length && pattern[i] == '^')
+        {
+            i++;
+        }
+        if (i < pattern.Length && pattern[i] == ']')
+        {
+            i++; // a ] first in the set is a member
+        }
+        while (i < pattern.Length)
+        {
+            char ch = pattern[i];
+            if (ch == '\\')
+            {
+                i = SkipEscape(pattern, i);
+            }
+            else if (ch == ']')
+            {
+                return i;
+            }
+            else if (string.CompareOrdinal(pattern, i, "[:", 0, 2) == 0)
+            {
+                int end = pattern.IndexOf(":]", i + 2, StringComparison.Ordinal);
+                i = end < 0 ? i + 1 : end + 2;
+            }
+            else
+            {
+                i++;
+            }
+        }
+        return -1;
     }
 
     /// <summary>

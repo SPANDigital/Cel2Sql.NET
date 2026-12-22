@@ -11,7 +11,8 @@ namespace Cel2Sql.IntegrationTests;
 /// "Timestamp literals" (suite v0.17.0) on patterns and literals the suite's cases do not reach:
 /// <c>\B</c>, which PostgreSQL writes <c>\Y</c> (zero-width; a bracket expression would consume a
 /// character), a <c>]</c> first in a bracket expression that holds a class escape, a quantified
-/// non-capturing group, and timestamp literals with a fraction of zeros and of one digit. The
+/// non-capturing group, timestamp literals with a fraction of zeros and of one digit, and
+/// arithmetic on a timestamp literal with a fraction (SQLite's <c>datetime()</c> dropped it). The
 /// data are the suite's fixtures (dataset <c>people</c>), loaded by
 /// <see cref="ConformanceEngine{TFixture}"/>; the expected ids are CEL's. Each check runs with
 /// inline SQL and with bound parameters.
@@ -34,7 +35,10 @@ public abstract class RegexAndTimestampLiteralIntegrationTestBase
         new object[] { "name.matches(\"(?:es)+t\")", new long[] { 17, 18 } },
     };
 
-    /// <summary>Timestamp literals: a fraction of zeros only, and a fraction of one digit.</summary>
+    /// <summary>
+    /// Timestamp literals: a fraction of zeros only, a fraction of one digit, and arithmetic on a
+    /// literal with a fraction.
+    /// </summary>
     public static IEnumerable<object[]> TimestampCases() => new[]
     {
         new object[] { "created_at == timestamp(\"2024-01-01T10:00:00.000Z\")", new long[] { 1 } },
@@ -48,6 +52,21 @@ public abstract class RegexAndTimestampLiteralIntegrationTestBase
         {
             "created_at > timestamp(\"2024-03-08T15:25:07.2Z\") && created_at < timestamp(\"2024-03-09T00:00:00Z\")",
             Array.Empty<long>(),
+        },
+        // SQLite: arithmetic on a literal with a fraction was datetime(), which dropped it:
+        // 15:25:06.123 plus a second was 15:25:07, and row 23 was not selected; and the sum of
+        // two literals equalled no literal.
+        new object[] { "created_at == timestamp(\"2024-03-08T15:25:06.123Z\") + duration(\"1s\")", new long[] { 23 } },
+        new object[]
+        {
+            "created_at == timestamp(\"2024-03-08T16:25:08.123Z\") - duration(\"1h\") - duration(\"1s\")",
+            new long[] { 23 },
+        },
+        new object[]
+        {
+            "created_at == timestamp(\"2024-03-08T15:25:07.123Z\")"
+                + " && timestamp(\"2024-03-08T15:25:07.500Z\") + duration(\"1s\") == timestamp(\"2024-03-08T15:25:08.500Z\")",
+            new long[] { 23 },
         },
     };
 

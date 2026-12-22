@@ -138,10 +138,17 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
                 "a timestamp literal finer than a millisecond is not supported in SQLite");
         }
-        w.Append("strftime('%Y-%m-%d %H:%M:%f', ");
+        w.Append(FractionalTimestampOpen);
         writeLiteral();
         w.Append(')');
     }
+
+    /// <summary>
+    /// Opens the form of a timestamp with a fraction of a second: a timestamp literal with one
+    /// (<see cref="WriteTimestampLiteral"/>), and arithmetic on such a value
+    /// (<see cref="WriteModified"/>).
+    /// </summary>
+    private const string FractionalTimestampOpen = "strftime('%Y-%m-%d %H:%M:%f', ";
 
     // --- Arrays ---
 
@@ -371,25 +378,18 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     /// <summary>
     /// <c>date(x, modifier)</c>, <c>time(x, modifier)</c> or <c>datetime(x, modifier)</c> by
-    /// <paramref name="dateType"/>, the modifier negated for <c>-</c>.
+    /// <paramref name="dateType"/>, the modifier negated for <c>-</c>. A datetime with a fraction
+    /// of a second keeps it (see <see cref="WriteModified"/>).
     /// </summary>
     public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)
     {
-        w.Append(dateType switch
+        string function = dateType switch
         {
-            Cel.SqlTypes.DateName => "date(",
-            Cel.SqlTypes.TimeName => "time(",
-            _ => "datetime(",
-        });
-        writeDate();
-        w.Append(", ");
-        int start = w.Length;
-        writeInterval();
-        if ("-".Equals(op, StringComparison.Ordinal))
-        {
-            NegateModifier(w, start);
-        }
-        w.Append(')');
+            Cel.SqlTypes.DateName => "date",
+            Cel.SqlTypes.TimeName => "time",
+            _ => "datetime",
+        };
+        WriteModified(w, function, op, writeDate, writeInterval);
     }
 
     /// <summary>
@@ -443,20 +443,81 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// type: a duration is a <c>datetime()</c> modifier such as <c>'+1 hours'</c>, and
     /// subtracting one means writing the modifier with the opposite sign. Prefixing the
     /// modifier with another sign does not work, because <c>'-+1 hours'</c> is not a valid
-    /// modifier and makes <c>datetime()</c> return NULL.
+    /// modifier and makes <c>datetime()</c> return NULL. A timestamp with a fraction of a second
+    /// keeps it (see <see cref="WriteModified"/>).
     /// </summary>
-    public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)
+    public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur) =>
+        WriteModified(w, "datetime", op, writeTs, writeDur);
+
+    /// <summary>
+    /// Writes <c>function(x, m)</c>, the value <c>x</c> moved by the modifier <c>m</c>, with the
+    /// sign of <c>m</c> flipped for <c>-</c>. <c>datetime()</c> drops a fraction of a second, so
+    /// where <c>x</c> is itself written in <see cref="FractionalTimestampOpen"/> form (a timestamp
+    /// literal with a fraction, or arithmetic on one), <c>datetime(x, m)</c> is
+    /// <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>. A duration or interval SQLite takes is a whole
+    /// number of seconds or more, so the result keeps the literal's fraction, and its text
+    /// compares as a literal with that fraction does (conformance SPEC.md, "Timestamp literals").
+    /// Any other <c>x</c> keeps <c>datetime()</c>, as the suite asserts (SPEC.md, "Intervals").
+    /// </summary>
+    private static void WriteModified(StringBuilder w, string function, string op, SqlWriter writeValue, SqlWriter writeModifier)
     {
-        w.Append("datetime(");
-        writeTs();
+        int open = w.Length;
+        w.Append(function).Append('(');
+        int valueStart = w.Length;
+        writeValue();
+        if (function == "datetime" && IsFractionalTimestamp(w, valueStart))
+        {
+            w.Remove(open, valueStart - open).Insert(open, FractionalTimestampOpen);
+        }
         w.Append(", ");
         int start = w.Length;
-        writeDur();
+        writeModifier();
         if ("-".Equals(op, StringComparison.Ordinal))
         {
             NegateModifier(w, start);
         }
         w.Append(')');
+    }
+
+    /// <summary>
+    /// Whether the SQL from offset <paramref name="start"/> to the end of <paramref name="w"/> is
+    /// one call in <see cref="FractionalTimestampOpen"/> form: it opens with it, and the
+    /// parenthesis that opens closes at the end. Parentheses in quoted text do not count.
+    /// </summary>
+    private static bool IsFractionalTimestamp(StringBuilder w, int start)
+    {
+        if (w.Length - start < FractionalTimestampOpen.Length
+            || w.ToString(start, FractionalTimestampOpen.Length) != FractionalTimestampOpen)
+        {
+            return false;
+        }
+        int depth = 0;
+        bool inQuote = false;
+        for (int i = start; i < w.Length; i++)
+        {
+            char ch = w[i];
+            if (ch == '\'')
+            {
+                inQuote = !inQuote; // '' inside quoted text toggles twice
+            }
+            else if (inQuote)
+            {
+                continue;
+            }
+            else if (ch == '(')
+            {
+                depth++;
+            }
+            else if (ch == ')')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return i == w.Length - 1;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>
