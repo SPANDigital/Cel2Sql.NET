@@ -473,8 +473,8 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > Outside a comparison, on SQLite, arithmetic on a literal with a fraction keeps it:
 > `timestamp("2024-03-08T15:25:07.500Z") + duration("1s")` is
 > `strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`,
-> where `datetime(x, '+1 seconds')` dropped the fraction; arithmetic on anything else keeps
-> `datetime(x, m)`.
+> where `datetime(x, '+1 seconds')` dropped the fraction; so does arithmetic by a duration under a
+> second (see "Durations under a second"); arithmetic on anything else keeps `datetime(x, m)`.
 
 > **Timestamp comparisons on SQLite** &mdash; SQLite holds a timestamp as text, which compares as
 > time only when both sides have as many digits in their fraction of a second (`...07.1` is less
@@ -493,7 +493,10 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `INTERVAL 100000 MICROSECOND` there (OpenSearch already wrote it so), and SQLite has no
 > millisecond modifier, so it is `'+0.1 seconds'`, in the fewest digits (conformance SPEC.md,
 > "Durations"). Until the conformance suite v0.18.0 they were `INTERVAL 100 MILLISECOND`, a syntax
-> error on MySQL, and `'+100 milliseconds'`, which SQLite reads as NULL.
+> error on MySQL, and `'+100 milliseconds'`, which SQLite reads as NULL. Outside a comparison, on
+> SQLite, arithmetic by such a duration is `strftime('%Y-%m-%d %H:%M:%f', x, '+0.1 seconds')`, as
+> `datetime(x, '+0.1 seconds')` adds the fraction and drops it: until this was fixed
+> `(updated_at + duration("100ms")).getMilliseconds()` was 0 on every row.
 > A computed list index on SQLite is in parentheses inside the JSON path,
 > `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 

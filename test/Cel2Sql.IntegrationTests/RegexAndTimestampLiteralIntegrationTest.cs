@@ -12,7 +12,8 @@ namespace Cel2Sql.IntegrationTests;
 /// <c>\B</c>, which PostgreSQL writes <c>\Y</c> (zero-width; a bracket expression would consume a
 /// character), a <c>]</c> first in a bracket expression that holds a class escape, a quantified
 /// non-capturing group, timestamp literals with a fraction of zeros and of one digit, and
-/// arithmetic on a timestamp literal with a fraction (SQLite's <c>datetime()</c> dropped it). The
+/// arithmetic on a timestamp literal with a fraction or by a duration under a second (SQLite's
+/// <c>datetime()</c> dropped the fraction). The
 /// data are the suite's fixtures (dataset <c>people</c>), loaded by
 /// <see cref="ConformanceEngine{TFixture}"/>; the expected ids are CEL's. Each check runs with
 /// inline SQL and with bound parameters.
@@ -36,8 +37,8 @@ public abstract class RegexAndTimestampLiteralIntegrationTestBase
     };
 
     /// <summary>
-    /// Timestamp literals: a fraction of zeros only, a fraction of one digit, and arithmetic on a
-    /// literal with a fraction.
+    /// Timestamp literals: a fraction of zeros only, a fraction of one digit, arithmetic on a
+    /// literal with a fraction, and arithmetic by a duration under a second.
     /// </summary>
     public static IEnumerable<object[]> TimestampCases() => new[]
     {
@@ -67,6 +68,16 @@ public abstract class RegexAndTimestampLiteralIntegrationTestBase
             "created_at == timestamp(\"2024-03-08T15:25:07.123Z\")"
                 + " && timestamp(\"2024-03-08T15:25:07.500Z\") + duration(\"1s\") == timestamp(\"2024-03-08T15:25:08.500Z\")",
             new long[] { 23 },
+        },
+        // SQLite: arithmetic by a duration under a second, outside a comparison, was
+        // datetime(x, '+0.1 seconds'), which added the fraction and dropped it, so the
+        // milliseconds were 0 on every row. updated_at of row 1 is 08:00:07.1, of rows 2, 3 and 4
+        // 07.12, 07 and 07.123; the others are null.
+        new object[] { "(updated_at + duration(\"100ms\")).getMilliseconds() == 200", new long[] { 1 } },
+        new object[]
+        {
+            "(timestamp(\"2024-03-08T15:25:07Z\") + duration(\"100ms\")).getMilliseconds() == 100",
+            Enumerable.Range(1, 29).Select(i => (long)i).ToArray(),
         },
     };
 
