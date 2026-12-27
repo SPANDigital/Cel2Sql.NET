@@ -44,14 +44,12 @@ public class Cel2SqlRegexTest
         yield return Case("function_form", "!matches(name, \"a+\")", TestDialects.DuckDb, "NOT regexp_matches(name, 'a+')");
         yield return Case("function_form", "matches(name + \"x\", email)", TestDialects.PostgreSql, "name || 'x' ~ email");
 
-        // PostgreSQL rewrites a class escape only outside a bracket expression, an escape and
-        // \Q...\E (conformance SPEC.md, "Rewriting regular expressions"); \B is the zero-width \Y.
+        // PostgreSQL rewrites a class escape only outside a bracket expression or an escape
+        // (conformance SPEC.md, "Rewriting regular expressions"); \B is the zero-width \Y.
         yield return Case("pg_not_word_boundary", @"name.matches(""a\\B"")", TestDialects.PostgreSql, @"name ~ 'a\Y'");
         yield return Case("pg_bracket_close_first", @"name.matches(""[]\\d-]"")", TestDialects.PostgreSql, @"name ~ '[]\d-]'");
         yield return Case("pg_bracket_negated_close_first", @"name.matches(""[^]\\w]\\w"")", TestDialects.PostgreSql, @"name ~ '[^]\w][[:alnum:]_]'");
         yield return Case("pg_bracket_posix_class", @"name.matches(""[[:alpha:]\\d]\\s"")", TestDialects.PostgreSql, @"name ~ '[[:alpha:]\d][[:space:]]'");
-        yield return Case("pg_quoted_text", @"name.matches(""\\Q\\d[\\E\\d"")", TestDialects.PostgreSql, @"name ~ '\Q\d[\E[[:digit:]]'");
-        yield return Case("pg_quoted_text_to_end", @"name.matches(""a\\Q\\d"")", TestDialects.PostgreSql, @"name ~ 'a\Q\d'");
         yield return Case("pg_escaped_backslash", @"name.matches(""\\\\d"")", TestDialects.PostgreSql, @"name ~ '\\d'");
         yield return Case("pg_non_capturing_group_kept", @"name.matches(""(?i)(?:\\d)+"")", TestDialects.PostgreSql, @"name ~* '(?:[[:digit:]])+'");
     }
@@ -106,8 +104,8 @@ public class Cel2SqlRegexTest
 
     /// <summary>
     /// The ReDoS guard reads a bracket expression (a <c>]</c> first in the set or after
-    /// <c>[^</c> is a member, as is <c>[:alpha:]</c>), an escape and <c>\Q...\E</c> as one
-    /// character: a <c>)</c>, <c>|</c> or quantifier inside one is not syntax. Each of these is
+    /// <c>[^</c> is a member, as is <c>[:alpha:]</c>) and an escape as one character: a
+    /// <c>)</c>, <c>|</c> or quantifier inside one is not syntax. Each of these is
     /// <c>([...]+)+b</c>, or <c>(a|[...])*b</c>, and is refused on every dialect with regular
     /// expressions; <c>(a+a)+b</c>, whose inner quantifier is not right before the <c>)</c>, too.
     /// </summary>
@@ -119,7 +117,6 @@ public class Cel2SqlRegexTest
     [InlineData("([^])a]+)+b", "nested quantifiers")]
     [InlineData("([[:alpha:])]+)+b", "nested quantifiers")]
     [InlineData(@"([\])a]+)+b", "nested quantifiers")]
-    [InlineData(@"\Q[\E(a+)+]", "nested quantifiers")]
     [InlineData("(a+a)+b", "nested quantifiers")]
     [InlineData("(a|[)a])*b", "quantified alternation")]
     public void Guard_BracketExpressionIsOneCharacter_Refused(string pattern, string reason)
@@ -269,6 +266,53 @@ public class Cel2SqlRegexTest
         foreach (var dialect in RegexDialects())
         {
             AssertRefused(dialect, pattern);
+        }
+    }
+
+    /// <summary>
+    /// A flag group with white space in it, <c>(?x )</c>, <c>(?x :...)</c>, <c>(? i)</c> or
+    /// <c>(?i x)</c>, is refused on every dialect with regular expressions: Java skips the space
+    /// once <c>x</c> is on, so <c>(?x )(a+) +b</c> is <c>(a+)+b</c> on Spark and OpenSearch.
+    /// Quoted text, <c>\Q...\E</c>, empty or not, is refused too: read as one character, an
+    /// empty quote hid the quantifier on the group before it, so <c>(a+)\Q\E+b</c>, which is
+    /// <c>(a+)+b</c>, passed.
+    /// </summary>
+    [Theory]
+    [InlineData("(?x )(a+) +b", "extended mode")]
+    [InlineData("(?x :(a+) +b)", "extended mode")]
+    [InlineData("(?ix)a", "extended mode")]
+    [InlineData("(?i x)a", "extended mode")]
+    [InlineData("(? i)a", "white space")]
+    [InlineData("(?i :a)", "white space")]
+    [InlineData("(?i\t)a", "white space")]
+    [InlineData(@"(a+)\Q\E+b", "quoted text")]
+    [InlineData(@"(a|aa)\Q\E+b", "quoted text")]
+    [InlineData(@"a\Qb\Ec", "quoted text")]
+    [InlineData(@"\Q[\E(a+)+]", "quoted text")]
+    [InlineData(@"\Q\d[\E\d", "quoted text")]
+    [InlineData(@"a\Q\d", "quoted text")]
+    [InlineData(@"[\Q]\E]", "quoted text")]
+    public void Guard_FlagGroupWithSpaceOrQuotedText_Refused(string pattern, string reason)
+    {
+        foreach (var dialect in RegexDialects())
+        {
+            AssertRefused(dialect, pattern);
+        }
+        // PostgreSQL does not compile the pattern first, so the guard gives its own reason there.
+        var postgres = () => TestDialects.Get(TestDialects.PostgreSql).ConvertRegex(pattern);
+        postgres.Should().Throw<Cel2Sql.Errors.ConversionException>()
+            .Which.InternalDetails.Should().Contain(reason);
+    }
+
+    /// <summary>An escaped backslash before <c>Q</c> is no quoted text, and a space in a group is no flag.</summary>
+    [Theory]
+    [InlineData(@"\\Q")]
+    [InlineData("(?:a b)")]
+    public void Guard_EscapedBackslashOrSpaceInGroup_Accepted(string pattern)
+    {
+        foreach (var dialect in RegexDialects())
+        {
+            AssertAccepted(dialect, pattern);
         }
     }
 
