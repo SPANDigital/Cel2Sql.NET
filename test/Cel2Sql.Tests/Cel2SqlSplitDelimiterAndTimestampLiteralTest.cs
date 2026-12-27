@@ -89,12 +89,17 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
         convert.Should().Throw<ConversionException>().Which.Message.Should().Be(ErrorMessages.UnsupportedDialectFeature);
     }
 
-    /// <summary>A string that is not a literal keeps the plain cast: its fraction is known only when the query runs.</summary>
+    /// <summary>
+    /// A string that is not a literal keeps the plain cast: its fraction is known only when the
+    /// query runs. In a comparison on SQLite <c>julianday()</c> reads the string itself, as
+    /// <c>datetime()</c> would drop its fraction; outside one it keeps <c>datetime()</c>.
+    /// </summary>
     [Theory]
-    [InlineData(TestDialects.MySql, "created_at = CAST(name AS DATETIME)")]
-    [InlineData(TestDialects.Sqlite, "julianday(created_at) = julianday(datetime(name))")]
-    public void TimestampOfANonLiteral_KeepsThePlainCast(string dialect, string expectedSql) =>
-        Convert("created_at == timestamp(name)", dialect).Should().Be(expectedSql);
+    [InlineData(TestDialects.MySql, "created_at == timestamp(name)", "created_at = CAST(name AS DATETIME)")]
+    [InlineData(TestDialects.Sqlite, "created_at == timestamp(name)", "julianday(created_at) = julianday(name)")]
+    [InlineData(TestDialects.Sqlite, "timestamp(name).getHours() == 8", "CAST(strftime('%H', datetime(name)) AS INTEGER) = 8")]
+    public void TimestampOfANonLiteral_KeepsThePlainCast(string dialect, string cel, string expectedSql) =>
+        Convert(cel, dialect).Should().Be(expectedSql);
 
     /// <summary>
     /// On SQLite a comparison of two timestamps compares the <c>julianday()</c> of each side,
@@ -114,7 +119,11 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     [InlineData(@"created_at - duration(""1500us"") >= created_at",
         "julianday(created_at, '-0.0015 seconds') >= julianday(created_at)")]
     [InlineData(@"timestamp(name) + duration(""1s"") > created_at",
-        "julianday(datetime(name), '+1 seconds') > julianday(created_at)")]
+        "julianday(name, '+1 seconds') > julianday(created_at)")]
+    [InlineData(@"timestamp(name) == timestamp(""2024-05-01T08:00:07.100Z"")",
+        "julianday(name) = julianday('2024-05-01T08:00:07.100Z')")]
+    [InlineData(@"timestamp(name + ""Z"") - duration(""50ms"") != updated_at",
+        "julianday(name || 'Z', '-0.05 seconds') != julianday(updated_at)")]
     [InlineData(@"created_at != timestamp(""2024-01-01T00:20:00Z"")",
         "julianday(created_at) != julianday('2024-01-01T00:20:00Z')")]
     [InlineData(@"created_at != created_at",
@@ -150,4 +159,64 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
         "CAST(strftime('%H', datetime(datetime(name), '+1 seconds')) AS INTEGER) = 0")]
     public void Sqlite_ArithmeticOnAFractionalLiteral_KeepsTheFraction(string cel, string expectedSql) =>
         Convert(cel, TestDialects.Sqlite).Should().Be(expectedSql);
+
+    /// <summary>
+    /// On SQLite, outside a comparison, arithmetic by a duration with a fraction of a second keeps
+    /// the fraction: <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>, where <c>datetime()</c> would add
+    /// it and drop it (conformance SPEC.md, "Durations"). A whole duration keeps
+    /// <c>datetime()</c> on a column, as SPEC.md "Intervals" writes it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"(timestamp(""2024-03-08T15:25:07Z"") + duration(""100ms"")).getMilliseconds() == 100",
+        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', datetime('2024-03-08T15:25:07Z'), '+0.1 seconds')), 4) AS INTEGER) = 100")]
+    [InlineData(@"(updated_at + duration(""100ms"")).getMilliseconds() == 200",
+        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.1 seconds')), 4) AS INTEGER) = 200")]
+    [InlineData(@"(created_at - duration(""1500ms"")).getMilliseconds() == 500",
+        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '-1.5 seconds')), 4) AS INTEGER) = 500")]
+    [InlineData(@"(created_at - duration(""-250ms"") + duration(""1h"")).getHours() == 1",
+        "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+0.25 seconds'), '+1 hours')) AS INTEGER) = 1")]
+    [InlineData(@"(created_at + duration(""1500us"")).getMilliseconds() == 1",
+        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+0.0015 seconds')), 4) AS INTEGER) = 1")]
+    [InlineData(@"(created_at + duration(""1h"")).getMilliseconds() == 0",
+        "CAST(substr(strftime('%f', datetime(created_at, '+1 hours')), 4) AS INTEGER) = 0")]
+    [InlineData(@"(created_at + duration(""2s"")).getSeconds() == 2",
+        "CAST(strftime('%S', datetime(created_at, '+2 seconds')) AS INTEGER) = 2")]
+    public void Sqlite_ArithmeticByASubSecondDuration_KeepsTheFraction(string cel, string expectedSql) =>
+        Convert(cel, TestDialects.Sqlite).Should().Be(expectedSql);
+
+    [Fact]
+    public void Sqlite_ArithmeticByASubSecondDuration_KeepsTheFractionWhenBound()
+    {
+        var result = Cel2SqlConverter.ConvertParameterized(
+            Env.Compile(@"(timestamp(""2024-03-08T15:25:07Z"") + duration(""100ms"")).getMilliseconds() == 100"),
+            o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)));
+        result.Sql.Should().Be("CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', datetime(?), '+0.1 seconds')), 4) AS INTEGER) = ?");
+        result.Parameters.Should().Equal("2024-03-08T15:25:07Z", 100L);
+    }
+
+    /// <summary>An environment with a JSON map of dyn values and an int, for <c>timestamp()</c> of them.</summary>
+    private static readonly CelEnvironment DynEnv = CelEnvironment.NewBuilder()
+        .AddVariable("page", CelVarType.Map(CelVarType.String, CelVarType.Dyn))
+        .AddVariable("created_at", CelVarType.Timestamp)
+        .AddVariable("age", CelVarType.Int)
+        .Build();
+
+    /// <summary>
+    /// In a comparison on SQLite <c>timestamp(x)</c> of a dyn value, such as a field of a JSON
+    /// map, is <c>julianday(x)</c> like that of a string, as <c>datetime(x)</c> would drop its
+    /// fraction; outside a comparison, and for a number, it keeps <c>datetime(x)</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(@"timestamp(page.when) == created_at",
+        "julianday(json_extract(page, '$.when')) = julianday(created_at)")]
+    [InlineData(@"timestamp(page.when) - duration(""100ms"") < timestamp(""2024-05-01T08:00:07.100Z"")",
+        "julianday(json_extract(page, '$.when'), '-0.1 seconds') < julianday('2024-05-01T08:00:07.100Z')")]
+    [InlineData(@"timestamp(page.when).getHours() == 8",
+        "CAST(strftime('%H', datetime(json_extract(page, '$.when'))) AS INTEGER) = 8")]
+    [InlineData(@"timestamp(age) == created_at",
+        "julianday(datetime(age)) = julianday(created_at)")]
+    public void Sqlite_TimestampOfADynValue_ComparesItsText(string cel, string expectedSql) =>
+        Cel2SqlConverter.Convert(DynEnv.Compile(cel),
+                o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)).WithJsonVariables("page"))
+            .Should().Be(expectedSql);
 }

@@ -1240,7 +1240,9 @@ internal sealed class Converter
     /// <summary>
     /// The timestamp <paramref name="expr"/> moved by <paramref name="moves"/> for
     /// <see cref="IDialect.WriteTimestampComparisonOperand"/>: a literal, <c>timestamp(s)</c> of a
-    /// string literal, is written as <c>s</c> alone; anything else as it otherwise is.
+    /// string literal, is written as <c>s</c> alone; anything else as it otherwise is. For
+    /// <c>timestamp(s)</c> of any string <c>s</c>, or of a dyn value (a JSON field),
+    /// <see cref="TimestampOperand.WriteString"/> writes <c>s</c> alone too.
     /// </summary>
     private TimestampOperand TimestampOperandOf(CelExprNode expr, IReadOnlyList<TimestampMove> moves)
     {
@@ -1252,7 +1254,15 @@ internal sealed class Converter
                 CelExprNode arg = call.Args[0];
                 if (arg.Kind == CelExprKind.Constant && arg.Constant().Kind == CelConstantKind.StringValue)
                 {
-                    return new TimestampOperand(() => Visit(arg), arg.Constant().StringValue, moves);
+                    return new TimestampOperand(() => Visit(arg), arg.Constant().StringValue, moves, () => Visit(arg));
+                }
+                // A string, or a value that may hold one: dyn, such as a field of a JSON map
+                // declared map<string,dyn>, or of no known type. A timestamp, a number (CEL's
+                // seconds since the epoch) and anything else keep the dialect's cast.
+                CelTypeRef? argType = GetType(arg);
+                if (argType == null || argType.Kind is CelTypeKind.String or CelTypeKind.Dyn or CelTypeKind.Unknown)
+                {
+                    return new TimestampOperand(() => Visit(expr), null, moves, () => Visit(arg));
                 }
             }
         }

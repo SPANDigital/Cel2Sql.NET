@@ -161,7 +161,9 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// One side of a comparison of two timestamps as its <c>julianday()</c>:
     /// <c>julianday(x)</c> for a column or another timestamp expression, <c>julianday(s)</c> for a
     /// literal <c>timestamp(s)</c>, written as it is (<c>julianday()</c> reads its <c>T</c> and
-    /// <c>Z</c>), and <c>julianday(x, m1, m2, ...)</c> for <c>x</c> moved by durations or
+    /// <c>Z</c>), and so is <c>timestamp(s)</c> of a string that is not a literal,
+    /// <c>julianday(s)</c> rather than <c>julianday(datetime(s))</c>, as <c>datetime()</c> drops a
+    /// fraction of a second; and <c>julianday(x, m1, m2, ...)</c> for <c>x</c> moved by durations or
     /// intervals whose modifiers are <c>m1</c>, <c>m2</c>, ..., each negated for <c>-</c>. SQLite
     /// holds a timestamp as text, which compares as time only when both sides have as many digits
     /// in their fraction, and <c>datetime(x, m)</c> drops the fraction; <c>julianday()</c> reads
@@ -176,7 +178,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             CheckLiteralFraction(operand.Literal);
         }
         w.Append("julianday(");
-        operand.Write();
+        (operand.WriteString ?? operand.Write)();
         foreach (TimestampMove move in operand.Moves)
         {
             w.Append(", ");
@@ -519,12 +521,17 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// <summary>
     /// Writes <c>function(x, m)</c>, the value <c>x</c> moved by the modifier <c>m</c>, with the
     /// sign of <c>m</c> flipped for <c>-</c>. <c>datetime()</c> drops a fraction of a second, so
-    /// where <c>x</c> is itself written in <see cref="FractionalTimestampOpen"/> form (a timestamp
-    /// literal with a fraction, or arithmetic on one), <c>datetime(x, m)</c> is
-    /// <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>. A duration or interval SQLite takes is a whole
-    /// number of seconds or more, so the result keeps the literal's fraction, and its text
-    /// compares as a literal with that fraction does (conformance SPEC.md, "Timestamp literals").
-    /// Any other <c>x</c> keeps <c>datetime()</c>, as the suite asserts (SPEC.md, "Intervals").
+    /// where the result has one, <c>datetime(x, m)</c> is
+    /// <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c> instead: where <c>x</c> is itself written in
+    /// <see cref="FractionalTimestampOpen"/> form (a timestamp literal with a fraction, or
+    /// arithmetic on one), and where <c>m</c> is a duration with a fraction of a second, such as
+    /// <c>'+0.1 seconds'</c> (<see cref="WriteDuration"/>), which <c>datetime()</c> would add and
+    /// then drop (conformance SPEC.md, "Durations"). The result's text then compares as a literal
+    /// with that fraction does (SPEC.md, "Timestamp literals"). Any other <c>x</c> and <c>m</c>
+    /// keep <c>datetime()</c>, as the suite asserts (SPEC.md, "Intervals"). This is the form of
+    /// arithmetic outside a comparison, such as the operand of an accessor; in a comparison of two
+    /// timestamps each side is <c>julianday(x, m)</c> instead
+    /// (<see cref="WriteTimestampComparisonOperand"/>; SPEC.md, "Timestamp comparisons on SQLite").
     /// </summary>
     private static void WriteModified(StringBuilder w, string function, string op, SqlWriter writeValue, SqlWriter writeModifier)
     {
@@ -532,10 +539,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(function).Append('(');
         int valueStart = w.Length;
         writeValue();
-        if (function == "datetime" && IsFractionalTimestamp(w, valueStart))
-        {
-            w.Remove(open, valueStart - open).Insert(open, FractionalTimestampOpen);
-        }
+        bool fractional = function == "datetime" && IsFractionalTimestamp(w, valueStart);
         w.Append(", ");
         int start = w.Length;
         writeModifier();
@@ -543,7 +547,42 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         {
             NegateModifier(w, start);
         }
+        fractional = fractional || (function == "datetime" && IsFractionalSecondsModifier(w, start));
         w.Append(')');
+        if (fractional)
+        {
+            w.Remove(open, valueStart - open).Insert(open, FractionalTimestampOpen);
+        }
+    }
+
+    /// <summary>
+    /// Whether the SQL from offset <paramref name="start"/> to the end of <paramref name="w"/> is
+    /// a modifier that <see cref="WriteDuration"/> writes with a fraction of a second, such as
+    /// <c>'+0.1 seconds'</c> or <c>'-1.5 seconds'</c>.
+    /// </summary>
+    private static bool IsFractionalSecondsModifier(StringBuilder w, int start)
+    {
+        const string suffix = " seconds'";
+        int end = w.Length - suffix.Length;
+        if (end - start < 5 || w[start] != '\'' || (w[start + 1] != '+' && w[start + 1] != '-')
+            || w.ToString(end, suffix.Length) != suffix)
+        {
+            return false;
+        }
+        int point = -1;
+        for (int i = start + 2; i < end; i++)
+        {
+            char ch = w[i];
+            if (ch == '.' && point < 0)
+            {
+                point = i;
+            }
+            else if (ch < '0' || ch > '9')
+            {
+                return false;
+            }
+        }
+        return point > start + 2 && point < end - 1;
     }
 
     /// <summary>
