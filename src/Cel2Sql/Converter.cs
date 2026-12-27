@@ -178,6 +178,10 @@ internal sealed class Converter
     // The ids of the operands of AND being written: a disjunction that a negation pushed down
     // to the leaves gives there is parenthesized (IDialect.PushesNegationDown).
     private readonly HashSet<long> _andOperands = new();
+    // The ids of the operands of the comparisons of two timestamps being written, where the
+    // dialect compares a value computed from each side (IDialect.ComparesTimestampOperands).
+    // Visit writes such an operand through WriteTimestampComparisonOperand.
+    private readonly HashSet<long> _timestampComparisonOperands = new();
 
     // Parenthesising JSON accesses for dialects that need it
     // (IDialect.JsonAccessNeedsParentheses; see WriteJsonAccess).
@@ -570,6 +574,11 @@ internal sealed class Converter
             _nextAtTop = false;
             _exprUnderNot = _nextUnderNot;
             _nextUnderNot = false;
+            if (_timestampComparisonOperands.Contains(expr.Id))
+            {
+                WriteTimestampComparisonOperand(expr);
+                return;
+            }
             CelExprKind kind = expr.Kind;
             switch (kind)
             {
@@ -1117,6 +1126,7 @@ internal sealed class Converter
         string fun = call.Function;
 
         bool value = _dialect.ExistsAsFieldPredicate && IsValueOperator(fun);
+        bool timestamps = MarkTimestampComparisonOperands(call, fun);
         if (value) _searchValueDepth++;
         try
         {
@@ -1125,7 +1135,128 @@ internal sealed class Converter
         finally
         {
             if (value) _searchValueDepth--;
+            if (timestamps)
+            {
+                _timestampComparisonOperands.Remove(call.Args[0].Id);
+                _timestampComparisonOperands.Remove(call.Args[1].Id);
+            }
         }
+    }
+
+    /// <summary>
+    /// Marks the operands of <paramref name="call"/> to be written through
+    /// <see cref="IDialect.WriteTimestampComparisonOperand"/> where it is a comparison of two
+    /// timestamps and the dialect compares a value computed from each side
+    /// (<see cref="IDialect.ComparesTimestampOperands"/>; conformance SPEC.md, "Timestamp
+    /// comparisons on SQLite"). <see cref="Visit"/> writes a marked operand with
+    /// <see cref="WriteTimestampComparisonOperand"/> wherever the comparison writes it, in the
+    /// null-safe forms of <c>==</c> and <c>!=</c> too. Returns whether it marked them; the marks
+    /// are lifted when the comparison is written.
+    /// </summary>
+    private bool MarkTimestampComparisonOperands(CelCallNode call, string fun)
+    {
+        if (!_dialect.ComparesTimestampOperands
+            || fun is not (EQUALS or NOT_EQUALS or LESS or LESS_EQUALS or GREATER or GREATER_EQUALS)
+            || call.Args.Count != 2
+            || !IsTimestampType(GetType(call.Args[0]))
+            || !IsTimestampType(GetType(call.Args[1])))
+        {
+            return false;
+        }
+        _timestampComparisonOperands.Add(call.Args[0].Id);
+        _timestampComparisonOperands.Add(call.Args[1].Id);
+        return true;
+    }
+
+    /// <summary>
+    /// Writes <paramref name="expr"/>, a marked operand of a comparison of two timestamps
+    /// (<see cref="MarkTimestampComparisonOperands"/>), through
+    /// <see cref="IDialect.WriteTimestampComparisonOperand"/>: the dialect is told whether it is a
+    /// literal, <c>timestamp(s)</c> of a string literal, and the durations or intervals it is
+    /// moved by where it is timestamp arithmetic, <c>x + d</c> or <c>x - d</c>, <c>x</c> itself
+    /// possibly arithmetic or a literal; anything else is written as it otherwise is. The mark is
+    /// lifted while the operand is written, so that writing it as it otherwise is does not come
+    /// back here, and put back after, as an operand may be written more than once.
+    /// </summary>
+    private void WriteTimestampComparisonOperand(CelExprNode expr)
+    {
+        _timestampComparisonOperands.Remove(expr.Id);
+        try
+        {
+            var moves = new List<TimestampMove>();
+            CelExprNode timestamp = expr;
+            while (TimestampMoveOf(timestamp) is { } split)
+            {
+                moves.Add(split.Move);
+                timestamp = split.Base;
+            }
+            moves.Reverse();
+            _dialect.WriteTimestampComparisonOperand(_str, TimestampOperandOf(timestamp, moves));
+        }
+        finally
+        {
+            _timestampComparisonOperands.Add(expr.Id);
+        }
+    }
+
+    /// <summary>
+    /// Splits <paramref name="expr"/>, where it is a timestamp plus or minus a duration or an
+    /// interval (<c>x + d</c>, <c>x - d</c> or <c>d + x</c>), into <c>x</c> and the move by
+    /// <c>d</c>; null for anything else.
+    /// </summary>
+    private (CelExprNode Base, TimestampMove Move)? TimestampMoveOf(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call)
+        {
+            return null;
+        }
+        CelCallNode call = expr.Call();
+        string fun = call.Function;
+        if ((fun != ADD && fun != SUBTRACT) || call.Target != null || call.Args.Count != 2)
+        {
+            return null;
+        }
+        CelExprNode lhs = call.Args[0];
+        CelExprNode rhs = call.Args[1];
+        CelTypeRef? lhsType = GetType(lhs);
+        CelTypeRef? rhsType = GetType(rhs);
+        static bool IsMove(CelTypeRef? type) => IsDurationType(type) || SqlTypes.IsInterval(type);
+        CelExprNode timestamp, move;
+        if (IsTimestampType(lhsType) && IsMove(rhsType))
+        {
+            (timestamp, move) = (lhs, rhs);
+        }
+        else if (fun == ADD && IsTimestampType(rhsType) && IsMove(lhsType))
+        {
+            (timestamp, move) = (rhs, lhs);
+        }
+        else
+        {
+            return null;
+        }
+        return (timestamp, new TimestampMove(fun == ADD ? "+" : "-", () => VisitMaybeNested(expr, move)));
+    }
+
+    /// <summary>
+    /// The timestamp <paramref name="expr"/> moved by <paramref name="moves"/> for
+    /// <see cref="IDialect.WriteTimestampComparisonOperand"/>: a literal, <c>timestamp(s)</c> of a
+    /// string literal, is written as <c>s</c> alone; anything else as it otherwise is.
+    /// </summary>
+    private TimestampOperand TimestampOperandOf(CelExprNode expr, IReadOnlyList<TimestampMove> moves)
+    {
+        if (expr.Kind == CelExprKind.Call)
+        {
+            CelCallNode call = expr.Call();
+            if (call.Function == TYPE_CONVERT_TIMESTAMP && call.Target == null && call.Args.Count == 1)
+            {
+                CelExprNode arg = call.Args[0];
+                if (arg.Kind == CelExprKind.Constant && arg.Constant().Kind == CelConstantKind.StringValue)
+                {
+                    return new TimestampOperand(() => Visit(arg), arg.Constant().StringValue, moves);
+                }
+            }
+        }
+        return new TimestampOperand(() => Visit(expr), null, moves);
     }
 
     /// <summary>

@@ -127,19 +127,66 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral)
     {
-        int digits = TimestampFraction.Digits(literal);
+        int digits = CheckLiteralFraction(literal);
         if (digits == 0)
         {
             WriteTimestampCast(w, writeLiteral);
             return;
         }
+        w.Append(FractionalTimestampOpen);
+        writeLiteral();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// The number of digits of the fraction of a second of a timestamp literal
+    /// (<see cref="TimestampFraction.Digits"/>); throws an unsupported-dialect-feature error for
+    /// more than three, which SQLite, keeping milliseconds only, cannot hold.
+    /// </summary>
+    private static int CheckLiteralFraction(string literal)
+    {
+        int digits = TimestampFraction.Digits(literal);
         if (digits > 3)
         {
             throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
                 "a timestamp literal finer than a millisecond is not supported in SQLite");
         }
-        w.Append(FractionalTimestampOpen);
-        writeLiteral();
+        return digits;
+    }
+
+    /// <summary>True: a comparison of two timestamps compares their <c>julianday()</c>.</summary>
+    public override bool ComparesTimestampOperands => true;
+
+    /// <summary>
+    /// One side of a comparison of two timestamps as its <c>julianday()</c>:
+    /// <c>julianday(x)</c> for a column or another timestamp expression, <c>julianday(s)</c> for a
+    /// literal <c>timestamp(s)</c>, written as it is (<c>julianday()</c> reads its <c>T</c> and
+    /// <c>Z</c>), and <c>julianday(x, m1, m2, ...)</c> for <c>x</c> moved by durations or
+    /// intervals whose modifiers are <c>m1</c>, <c>m2</c>, ..., each negated for <c>-</c>. SQLite
+    /// holds a timestamp as text, which compares as time only when both sides have as many digits
+    /// in their fraction, and <c>datetime(x, m)</c> drops the fraction; <c>julianday()</c> reads
+    /// either to the millisecond (conformance SPEC.md, "Timestamp comparisons on SQLite"). A
+    /// literal with a fraction finer than a millisecond fails, as in
+    /// <see cref="WriteTimestampLiteral"/>.
+    /// </summary>
+    public override void WriteTimestampComparisonOperand(StringBuilder w, TimestampOperand operand)
+    {
+        if (operand.Literal != null)
+        {
+            CheckLiteralFraction(operand.Literal);
+        }
+        w.Append("julianday(");
+        operand.Write();
+        foreach (TimestampMove move in operand.Moves)
+        {
+            w.Append(", ");
+            int start = w.Length;
+            move.Write();
+            if ("-".Equals(move.Op, StringComparison.Ordinal))
+            {
+                NegateModifier(w, start);
+            }
+        }
         w.Append(')');
     }
 
@@ -301,8 +348,28 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     // --- Timestamps ---
 
+    /// <summary>
+    /// A <c>datetime()</c> modifier, <c>'+90 seconds'</c>, <c>'-1 hours'</c>. SQLite has no
+    /// millisecond or microsecond modifier (<c>'+100 milliseconds'</c> makes <c>datetime()</c> and
+    /// <c>julianday()</c> return NULL), so a duration of a fraction of a second is a number of
+    /// seconds with its fraction, in the fewest digits: <c>'+0.1 seconds'</c>,
+    /// <c>'-1.5 seconds'</c> (conformance SPEC.md, "Durations").
+    /// </summary>
     public override void WriteDuration(StringBuilder w, long value, string unit)
     {
+        int scale = unit switch { "MILLISECOND" => 3, "MICROSECOND" => 6, _ => 0 };
+        if (scale > 0)
+        {
+            decimal seconds = Math.Abs((decimal)value);
+            for (int k = 0; k < scale; k++)
+            {
+                seconds /= 10;
+            }
+            w.Append('\'').Append(value < 0 ? '-' : '+')
+                .Append(seconds.ToString("0.#########", CultureInfo.InvariantCulture))
+                .Append(" seconds'");
+            return;
+        }
         w.Append(string.Format(CultureInfo.InvariantCulture, "'{0:+0;-0} {1}s'", value, unit.ToLowerInvariant()));
     }
 

@@ -63,6 +63,9 @@ internal static class PostgresRegex
         // 7. Check nesting depth
         RegexGuard.CheckNestingDepth(pattern, UserMessage);
 
+        // Rule 9 (conformance SPEC.md, "Regular expression safety"): the pattern compiles as RE2.
+        RegexGuard.CheckRe2Syntax(re2Pattern, UserMessage);
+
         // 8. Rewrite the class escapes to their POSIX forms
         string posix = RewriteClassEscapes(pattern);
 

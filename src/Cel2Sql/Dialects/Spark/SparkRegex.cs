@@ -32,11 +32,17 @@ internal static class SparkRegex
         RegexGuard.CheckCompiles(re2Pattern, UserMessage);
         RegexGuard.CheckUnsupportedConstructs(re2Pattern, UserMessage, EngineLabel);
         RegexGuard.CheckBraces(re2Pattern, UserMessage, RegexGuard.BraceMode.CountOnly);
+        // Rule 8: ICU and Java read [ and && in a bracket expression as a nested class and an
+        // intersection.
+        RegexGuard.CheckBracketSets(re2Pattern, UserMessage);
         RegexGuard.CheckCatastrophicQuantifiers(re2Pattern, UserMessage);
         RegexGuard.CheckGroupCount(re2Pattern, UserMessage);
         RegexGuard.CheckQuantifiedAlternation(re2Pattern, UserMessage);
         RegexGuard.CheckNestingDepth(re2Pattern, UserMessage);
         RegexGuard.CheckInlineFlags(re2Pattern, UserMessage, EngineLabel);
+
+        // Rule 9 (conformance SPEC.md, "Regular expression safety"): the pattern compiles as RE2.
+        RegexGuard.CheckRe2Syntax(re2Pattern, UserMessage);
 
         // Spark's java.util.regex engine handles inline (?i) natively, so the
         // pattern passes through unchanged with caseInsensitive=false.

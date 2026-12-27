@@ -63,57 +63,91 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     [InlineData(TestDialects.MySql, "2024-01-01T10:00:00.000Z", "CAST('2024-01-01T10:00:00.000Z' AS DATETIME)")]
     [InlineData(TestDialects.MySql, "2024-01-01T10:00:00.5+02:00", "CAST('2024-01-01T10:00:00.5+02:00' AS DATETIME(6))")]
     [InlineData(TestDialects.MySql, "2024-01-01T10:00:00.000001Z", "CAST('2024-01-01T10:00:00.000001Z' AS DATETIME(6))")]
-    [InlineData(TestDialects.Sqlite, "2024-01-01T10:00:00Z", "datetime('2024-01-01T10:00:00Z')")]
-    [InlineData(TestDialects.Sqlite, "2024-01-01T10:00:00.000Z", "datetime('2024-01-01T10:00:00.000Z')")]
-    [InlineData(TestDialects.Sqlite, "2024-01-01T10:00:00.1200Z", "strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T10:00:00.1200Z')")]
     [InlineData(TestDialects.PostgreSql, "2024-01-01T10:00:00.123456Z", "CAST('2024-01-01T10:00:00.123456Z' AS TIMESTAMP WITH TIME ZONE)")]
     public void TimestampLiteral_FormFollowsTheFraction(string dialect, string literal, string expectedSql) =>
         Convert($"created_at == timestamp(\"{literal}\")", dialect).Should().Be("created_at = " + expectedSql);
 
-    [Fact]
-    public void Sqlite_TimestampLiteralFinerThanAMillisecond_IsUnsupported()
+    /// <summary>
+    /// On SQLite the form of a literal outside a comparison follows its fraction (conformance
+    /// SPEC.md, "Timestamp literals"): <c>datetime(s)</c> for none, <c>strftime(...)</c> for up
+    /// to three digits, trailing zeros not counted.
+    /// </summary>
+    [Theory]
+    [InlineData("2024-01-01T10:00:00Z", "datetime('2024-01-01T10:00:00Z')")]
+    [InlineData("2024-01-01T10:00:00.000Z", "datetime('2024-01-01T10:00:00.000Z')")]
+    [InlineData("2024-01-01T10:00:00.1200Z", "strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T10:00:00.1200Z')")]
+    public void Sqlite_TimestampLiteralOutsideAComparison_FormFollowsTheFraction(string literal, string expectedSql) =>
+        Convert($"timestamp(\"{literal}\").getHours() == 10", TestDialects.Sqlite)
+            .Should().Be($"CAST(strftime('%H', {expectedSql}) AS INTEGER) = 10");
+
+    [Theory]
+    [InlineData(@"created_at == timestamp(""2024-01-01T10:00:00.0001Z"")")]
+    [InlineData(@"timestamp(""2024-01-01T10:00:00.0001Z"").getHours() == 10")]
+    public void Sqlite_TimestampLiteralFinerThanAMillisecond_IsUnsupported(string cel)
     {
-        var convert = () => Convert(@"created_at == timestamp(""2024-01-01T10:00:00.0001Z"")", TestDialects.Sqlite);
+        var convert = () => Convert(cel, TestDialects.Sqlite);
         convert.Should().Throw<ConversionException>().Which.Message.Should().Be(ErrorMessages.UnsupportedDialectFeature);
     }
 
     /// <summary>A string that is not a literal keeps the plain cast: its fraction is known only when the query runs.</summary>
     [Theory]
     [InlineData(TestDialects.MySql, "created_at = CAST(name AS DATETIME)")]
-    [InlineData(TestDialects.Sqlite, "created_at = datetime(name)")]
+    [InlineData(TestDialects.Sqlite, "julianday(created_at) = julianday(datetime(name))")]
     public void TimestampOfANonLiteral_KeepsThePlainCast(string dialect, string expectedSql) =>
         Convert("created_at == timestamp(name)", dialect).Should().Be(expectedSql);
 
     /// <summary>
-    /// On SQLite arithmetic on a literal with a fraction keeps it, where <c>datetime()</c> would
-    /// drop it, and so does arithmetic on that; arithmetic on anything else keeps
-    /// <c>datetime()</c> (conformance SPEC.md, "Intervals").
+    /// On SQLite a comparison of two timestamps compares the <c>julianday()</c> of each side,
+    /// whatever the sides are: a literal as it is written, and a timestamp moved by durations as
+    /// <c>julianday(x, m1, m2, ...)</c>, a duration under a second in seconds with its fraction
+    /// (conformance SPEC.md, "Timestamp comparisons on SQLite", "Durations").
     /// </summary>
     [Theory]
     [InlineData(@"timestamp(""2024-03-08T15:25:07.500Z"") + duration(""1s"") == timestamp(""2024-03-08T15:25:08.500Z"")",
-        "strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')"
-        + " = strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:08.500Z')")]
+        "julianday('2024-03-08T15:25:07.500Z', '+1 seconds') = julianday('2024-03-08T15:25:08.500Z')")]
     [InlineData(@"created_at < timestamp(""2024-01-01T00:19:59.600Z"") - duration(""1h"") - duration(""-1h"")",
-        "created_at < strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f',"
-        + " strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')")]
+        "julianday(created_at) < julianday('2024-01-01T00:19:59.600Z', '-1 hours', '+1 hours')")]
     [InlineData(@"duration(""1s"") + timestamp(""2024-03-08T15:25:07.5Z"") > created_at",
-        "strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.5Z'), '+1 seconds') > created_at")]
-    [InlineData(@"created_at + duration(""1s"") < timestamp(""2024-01-01T00:20:00.600Z"")",
-        "datetime(created_at, '+1 seconds') < strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T00:20:00.600Z')")]
-    [InlineData(@"timestamp(""2024-01-01T00:20:00Z"") + duration(""1s"") > created_at",
-        "datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds') > created_at")]
+        "julianday('2024-03-08T15:25:07.5Z', '+1 seconds') > julianday(created_at)")]
+    [InlineData(@"created_at + duration(""250ms"") <= timestamp(""2024-01-01T00:20:00.600Z"")",
+        "julianday(created_at, '+0.25 seconds') <= julianday('2024-01-01T00:20:00.600Z')")]
+    [InlineData(@"created_at - duration(""1500us"") >= created_at",
+        "julianday(created_at, '-0.0015 seconds') >= julianday(created_at)")]
     [InlineData(@"timestamp(name) + duration(""1s"") > created_at",
-        "datetime(datetime(name), '+1 seconds') > created_at")]
-    public void Sqlite_ArithmeticOnAFractionalLiteral_KeepsTheFraction(string cel, string expectedSql) =>
+        "julianday(datetime(name), '+1 seconds') > julianday(created_at)")]
+    [InlineData(@"created_at != timestamp(""2024-01-01T00:20:00Z"")",
+        "julianday(created_at) != julianday('2024-01-01T00:20:00Z')")]
+    [InlineData(@"created_at != created_at",
+        "julianday(created_at) IS NOT julianday(created_at)")]
+    public void Sqlite_TimestampComparison_ComparesJulianDays(string cel, string expectedSql) =>
         Convert(cel, TestDialects.Sqlite).Should().Be(expectedSql);
 
+    /// <summary>A literal bound as a parameter is <c>julianday(?)</c> by the same rule.</summary>
     [Fact]
-    public void Sqlite_ArithmeticOnAFractionalLiteral_KeepsTheFractionWhenBound()
+    public void Sqlite_TimestampComparison_ComparesJulianDaysWhenBound()
     {
         var result = Cel2SqlConverter.ConvertParameterized(
             Env.Compile(@"timestamp(""2024-03-08T15:25:07.500Z"") + duration(""1s"") == timestamp(""2024-03-08T15:25:08.500Z"")"),
             o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)));
-        result.Sql.Should().Be("strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', ?), '+1 seconds')"
-            + " = strftime('%Y-%m-%d %H:%M:%f', ?)");
+        result.Sql.Should().Be("julianday(?, '+1 seconds') = julianday(?)");
+        result.Parameters.Should().Equal("2024-03-08T15:25:07.500Z", "2024-03-08T15:25:08.500Z");
     }
+
+    /// <summary>
+    /// On SQLite, outside a comparison, arithmetic on a literal with a fraction keeps it, where
+    /// <c>datetime()</c> would drop it, and so does arithmetic on that; arithmetic on anything
+    /// else keeps <c>datetime()</c> (conformance SPEC.md, "Intervals").
+    /// </summary>
+    [Theory]
+    [InlineData(@"(timestamp(""2024-03-08T15:25:07.500Z"") + duration(""1s"")).getHours() == 15",
+        "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')) AS INTEGER) = 15")]
+    [InlineData(@"(timestamp(""2024-01-01T00:19:59.600Z"") - duration(""1h"") - duration(""-1h"")).getHours() == 0",
+        "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f',"
+        + " strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')) AS INTEGER) = 0")]
+    [InlineData(@"(timestamp(""2024-01-01T00:20:00Z"") + duration(""1s"")).getHours() == 0",
+        "CAST(strftime('%H', datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds')) AS INTEGER) = 0")]
+    [InlineData(@"(timestamp(name) + duration(""1s"")).getHours() == 0",
+        "CAST(strftime('%H', datetime(datetime(name), '+1 seconds')) AS INTEGER) = 0")]
+    public void Sqlite_ArithmeticOnAFractionalLiteral_KeepsTheFraction(string cel, string expectedSql) =>
+        Convert(cel, TestDialects.Sqlite).Should().Be(expectedSql);
 }

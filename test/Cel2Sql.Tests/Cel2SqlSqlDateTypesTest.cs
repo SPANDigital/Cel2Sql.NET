@@ -183,11 +183,17 @@ public class Cel2SqlSqlDateTypesTest
         const string timestamp = "created_at + interval(1, MONTH) > created_at";
         yield return new object[] { TestDialects.PostgreSql, timestamp, "created_at + INTERVAL '1 MONTH' > created_at" };
         yield return new object[] { TestDialects.BigQuery, timestamp, "created_at + INTERVAL 1 MONTH > created_at" };
-        yield return new object[] { TestDialects.Sqlite, timestamp, "datetime(created_at, '+'||1||' months') > created_at" };
-        // On SQLite an interval on a timestamp literal with a fraction keeps the fraction, which
-        // datetime() would drop.
+        // On SQLite a comparison of two timestamps compares the julianday() of each side, with the
+        // interval as a modifier (conformance SPEC.md, "Timestamp comparisons on SQLite").
+        yield return new object[] { TestDialects.Sqlite, timestamp, "julianday(created_at, '+'||1||' months') > julianday(created_at)" };
         yield return new object[] { TestDialects.Sqlite, "timestamp(\"2024-01-31T10:00:00.250Z\") + interval(1, MONTH) > created_at",
-            "strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-01-31T10:00:00.250Z'), '+'||1||' months') > created_at" };
+            "julianday('2024-01-31T10:00:00.250Z', '+'||1||' months') > julianday(created_at)" };
+        yield return new object[] { TestDialects.Sqlite, "created_at - interval(n, DAY) < created_at",
+            "julianday(created_at, -(n)||' days') < julianday(created_at)" };
+        // Outside a comparison an interval on a timestamp literal with a fraction keeps the
+        // fraction, which datetime() would drop.
+        yield return new object[] { TestDialects.Sqlite, "(timestamp(\"2024-01-31T10:00:00.250Z\") + interval(1, MONTH)).getMilliseconds() == 250",
+            "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-01-31T10:00:00.250Z'), '+'||1||' months')), 4) AS INTEGER) = 250" };
         yield return new object[] { OpenSearch, timestamp, "DATE_ADD(created_at, INTERVAL 1 MONTH) > created_at" };
 
         // An operand of the infix form keeps the parentheses arithmetic gives it.

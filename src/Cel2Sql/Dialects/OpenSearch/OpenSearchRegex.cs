@@ -28,11 +28,17 @@ internal static class OpenSearchRegex
         RegexGuard.CheckCompiles(toValidate, UserMessage);
         RegexGuard.CheckUnsupportedConstructs(toValidate, UserMessage, EngineLabel);
         RegexGuard.CheckBraces(toValidate, UserMessage, RegexGuard.BraceMode.CountOnly);
+        // Rule 8: ICU and Java read [ and && in a bracket expression as a nested class and an
+        // intersection.
+        RegexGuard.CheckBracketSets(toValidate, UserMessage);
         RegexGuard.CheckCatastrophicQuantifiers(toValidate, UserMessage);
         RegexGuard.CheckGroupCount(toValidate, UserMessage);
         RegexGuard.CheckQuantifiedAlternation(toValidate, UserMessage);
         RegexGuard.CheckNestingDepth(toValidate, UserMessage);
         RegexGuard.CheckInlineFlags(toValidate, UserMessage, EngineLabel);
+
+        // Rule 9 (conformance SPEC.md, "Regular expression safety"): the pattern compiles as RE2.
+        RegexGuard.CheckRe2Syntax(re2Pattern, UserMessage);
 
         return new RegexResult(re2Pattern, false);
     }

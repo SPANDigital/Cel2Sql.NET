@@ -594,6 +594,13 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: the infix operator. OpenSearch and SQLite override.</summary>
     public virtual bool DateIntervalArithmeticIsInfix => true;
 
+    /// <summary>Default: false, the timestamps are compared as they are written. SQLite overrides.</summary>
+    public virtual bool ComparesTimestampOperands => false;
+
+    /// <summary>Default: throws; used only where <see cref="ComparesTimestampOperands"/> is true.</summary>
+    public virtual void WriteTimestampComparisonOperand(StringBuilder w, TimestampOperand operand) =>
+        throw new NotSupportedException(GetType().Name + " compares timestamps as they are written");
+
     /// <summary>Default: <see cref="DateIntervalArithmeticIsInfix"/>. BigQuery overrides.</summary>
     public virtual bool TimeIntervalArithmeticIsInfix => DateIntervalArithmeticIsInfix;
 

@@ -108,6 +108,12 @@ internal static class RegexGuard
                 userMessage,
                 "quoted text \\Q...\\E is not supported in " + engineLabel);
         }
+        if (BackreferenceIn(re2Pattern) is { } digit)
+        {
+            throw ConversionException.Of(
+                userMessage,
+                "backreference \\" + digit + " is not supported in " + engineLabel);
+        }
         string pattern = MaskLiterals(re2Pattern);
         if (pattern.Contains("(?=", StringComparison.Ordinal) || pattern.Contains("(?!", StringComparison.Ordinal))
         {
@@ -126,6 +132,112 @@ internal static class RegexGuard
             throw ConversionException.Of(
                 userMessage,
                 "named capture groups (?P<name>...) are not supported in " + engineLabel);
+        }
+    }
+
+    /// <summary>
+    /// The digit of the first backreference in the pattern, a backslash and a digit 1 to 9,
+    /// anywhere, a bracket expression included; null if there is none. RE2 has no backreferences:
+    /// a single digit after a backslash does not compile, and <c>\12</c> is an octal escape there,
+    /// where PostgreSQL, ICU and Java read a backreference (conformance SPEC.md, "Regular
+    /// expression safety", rule 6). An escaped backslash, <c>\\1</c>, is a backslash and then
+    /// <c>1</c>.
+    /// </summary>
+    private static char? BackreferenceIn(string pattern)
+    {
+        for (int i = 0; i + 1 < pattern.Length; i++)
+        {
+            if (pattern[i] == '\\')
+            {
+                if (pattern[i + 1] is >= '1' and <= '9')
+                {
+                    return pattern[i + 1];
+                }
+                i++;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Rejects a bracket expression that holds a <c>[</c> other than an escaped <c>\[</c> (a POSIX
+    /// class such as <c>[:alpha:]</c> included), or the two characters <c>&amp;&amp;</c>. In RE2
+    /// and PostgreSQL's ARE such a <c>[</c> is a member of the set and <c>&amp;&amp;</c> two
+    /// members; ICU (MySQL) and Java (Spark, OpenSearch) read <c>[</c> as the start of a nested
+    /// class and <c>&amp;&amp;</c> as intersection, so the set ends elsewhere or means something
+    /// else (conformance SPEC.md, "Regular expression safety", rule 8). Called by those dialects
+    /// only. The bracket expression is read as <see cref="MaskLiterals"/> reads it; one with no
+    /// closing <c>]</c> runs to the end of the pattern.
+    /// </summary>
+    internal static void CheckBracketSets(string re2Pattern, string userMessage)
+    {
+        int n = re2Pattern.Length;
+        int i = 0;
+        while (i < n)
+        {
+            char ch = re2Pattern[i];
+            if (ch == '\\')
+            {
+                i = SkipEscape(re2Pattern, i);
+                continue;
+            }
+            if (ch != '[')
+            {
+                i++;
+                continue;
+            }
+            int end = BracketEnd(re2Pattern, i);
+            if (end < 0)
+            {
+                end = n;
+            }
+            int j = i + 1;
+            if (j < end && re2Pattern[j] == '^')
+            {
+                j++;
+            }
+            if (j < end && re2Pattern[j] == ']')
+            {
+                j++;
+            }
+            while (j < end)
+            {
+                char c = re2Pattern[j];
+                if (c == '\\')
+                {
+                    j = SkipEscape(re2Pattern, j);
+                    continue;
+                }
+                if (c == '[')
+                {
+                    throw ConversionException.Of(
+                        userMessage,
+                        "a [ inside a bracket expression opens a nested class on this dialect; write a literal bracket as \\[");
+                }
+                if (c == '&' && j + 1 < n && re2Pattern[j + 1] == '&')
+                {
+                    throw ConversionException.Of(
+                        userMessage,
+                        "&& inside a bracket expression is an intersection on this dialect");
+                }
+                j++;
+            }
+            i = end + 1;
+        }
+    }
+
+    /// <summary>
+    /// Rejects a pattern that does not compile as RE2 (<see cref="Re2Syntax.Error"/>, a port of
+    /// Go's <c>regexp/syntax</c>), whatever the dialect's engine (conformance SPEC.md, "Regular
+    /// expression safety", rule 9). Every regex dialect runs it last.
+    /// </summary>
+    internal static void CheckRe2Syntax(string re2Pattern, string userMessage)
+    {
+        if (Re2Syntax.Error(re2Pattern) is { } error)
+        {
+            throw ConversionException.Of(
+                userMessage,
+                "pattern does not compile as RE2: " + error);
         }
     }
 
