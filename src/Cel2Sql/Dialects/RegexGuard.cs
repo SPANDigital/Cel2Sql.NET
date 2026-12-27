@@ -24,6 +24,31 @@ namespace Cel2Sql.Dialects;
 /// </summary>
 internal static class RegexGuard
 {
+    /// <summary>
+    /// How a dialect's regex engine reads a <c>{</c> that does not open a well-formed counted
+    /// repetition, <c>{n}</c>, <c>{n,}</c> or <c>{n,m}</c>: a <c>{</c> before text that is not a
+    /// count, such as <c>{x}</c> or <c>{red,blue}</c>, or with no closing <c>}</c>.
+    /// </summary>
+    internal enum BraceMode
+    {
+        /// <summary>RE2's reading (DuckDB, BigQuery): such a brace is literal text.</summary>
+        Literal,
+
+        /// <summary>
+        /// PostgreSQL's ARE reading: a <c>{</c> followed by a character other than a digit is
+        /// literal text, and a <c>{</c> followed by a digit opens a bound, which must be well
+        /// formed: <c>a{x}</c> matches <c>a{x}</c>, and <c>a{2,x}</c> does not compile.
+        /// </summary>
+        LiteralBeforeNonDigit,
+
+        /// <summary>
+        /// The reading of Java regular expressions (Spark, OpenSearch) and ICU (MySQL): every
+        /// <c>{</c> opens a counted repetition, and one that is not well formed does not compile
+        /// ("Illegal repetition").
+        /// </summary>
+        CountOnly,
+    }
+
     /// <summary>Maximum allowed regex pattern length.</summary>
     internal const int MaxPatternLength = 500;
 
@@ -151,18 +176,136 @@ internal static class RegexGuard
     }
 
     /// <summary>
-    /// Rejects inline flags other than <c>(?i)</c> (i.e. <c>(?m</c>, <c>(?s</c>,
-    /// <c>(?-</c>). <paramref name="engineLabel"/> names the engine in the detail message.
+    /// Rejects an inline flag group that the engines read differently. Extended mode,
+    /// <c>(?x)</c> alone or with other flags, makes Java and PostgreSQL ignore white space in
+    /// the pattern, so <c>a{1, }</c> is <c>a{1,}</c> there and literal text in RE2, which does
+    /// not have the flag. A standalone flag group, such as <c>(?i)</c>, is allowed only at the
+    /// start of the pattern: after an atom RE2 attaches a quantifier that follows the group to
+    /// the atom, so <c>(a+)(?i)+b</c> is <c>(a+)+b</c>, and PostgreSQL, MySQL and Java reject
+    /// the pattern. Flags other than <c>(?i)</c> (<c>(?m</c>, <c>(?s</c>, <c>(?-</c>) are
+    /// refused anywhere. <paramref name="engineLabel"/> names the engine in the detail message.
     /// </summary>
     internal static void CheckInlineFlags(string re2Pattern, string userMessage, string engineLabel)
     {
         string pattern = MaskLiterals(re2Pattern);
-        if (pattern.Contains("(?m", StringComparison.Ordinal) || pattern.Contains("(?s", StringComparison.Ordinal) || pattern.Contains("(?-", StringComparison.Ordinal))
+        for (int i = 0; i + 1 < pattern.Length; i++)
         {
-            throw ConversionException.Of(
-                userMessage,
-                "inline flags other than (?i) are not supported in " + engineLabel);
+            if (pattern[i] != '(' || pattern[i + 1] != '?')
+            {
+                continue;
+            }
+            int j = i + 2;
+            while (j < pattern.Length && (char.IsAsciiLetter(pattern[j]) || pattern[j] == '-'))
+            {
+                j++;
+            }
+            if (j == i + 2 || j == pattern.Length || (pattern[j] != ')' && pattern[j] != ':'))
+            {
+                continue; // (?:, (?=, (?P<name>, ... or no flag group
+            }
+            string flags = pattern.Substring(i + 2, j - i - 2);
+            if (flags.Contains('x', StringComparison.Ordinal))
+            {
+                throw ConversionException.Of(
+                    userMessage,
+                    "extended mode (?x) is not supported in " + engineLabel);
+            }
+            if (flags.IndexOfAny(new[] { 'm', 's', '-' }) >= 0)
+            {
+                throw ConversionException.Of(
+                    userMessage,
+                    "inline flags other than (?i) are not supported in " + engineLabel);
+            }
+            if (pattern[j] == ')' && i > 0)
+            {
+                throw ConversionException.Of(
+                    userMessage,
+                    "an inline flag group such as (?i) is supported only at the start of the pattern in " + engineLabel);
+            }
         }
+    }
+
+    /// <summary>
+    /// Rejects a <c>{</c> that does not open a well-formed counted repetition where the engines
+    /// disagree on it or the dialect's engine rejects it. A well-formed count is <c>{n}</c>,
+    /// <c>{n,}</c> or <c>{n,m}</c>, of ASCII digits with no spaces and no leading zero on a number
+    /// of more than one digit (<see cref="CountedRepeatEnd"/>). A count with a space or such a
+    /// leading zero, <c>{1, }</c> or <c>{01,2}</c>, is refused on every dialect: RE2 reads it as
+    /// literal text, and PostgreSQL, MySQL and Java as a count or an error. Any other brace, such
+    /// as <c>{x}</c>, <c>{red,blue}</c> or a <c>{</c> with no closing <c>}</c>, is literal text in
+    /// RE2 and is refused where <paramref name="braces"/> says the engine rejects it. The pattern
+    /// is read through <see cref="MaskLiterals"/>, so a brace in a bracket expression or after a
+    /// backslash, <c>\{</c> or <c>\p{L}</c>, is not seen.
+    /// </summary>
+    internal static void CheckBraces(string re2Pattern, string userMessage, BraceMode braces)
+    {
+        string pattern = MaskLiterals(re2Pattern);
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] != '{' || CountedRepeatEnd(pattern, i) > 0)
+            {
+                continue;
+            }
+            if (AmbiguousCountAt(pattern, i) is { } text)
+            {
+                throw ConversionException.Of(
+                    userMessage,
+                    "repetition count " + text + " has a space or a leading zero, which regex engines read differently; write it as {n}, {n,} or {n,m}");
+            }
+            switch (braces)
+            {
+                case BraceMode.Literal:
+                    break;
+                case BraceMode.LiteralBeforeNonDigit:
+                    if (i + 1 < pattern.Length && char.IsAsciiDigit(pattern[i + 1]))
+                    {
+                        throw ConversionException.Of(
+                            userMessage,
+                            "a { followed by a digit must open a repetition count {n}, {n,} or {n,m} on this dialect");
+                    }
+                    break;
+                default:
+                    throw ConversionException.Of(
+                        userMessage,
+                        "a { must open a repetition count {n}, {n,} or {n,m} on this dialect; write a literal brace as \\{");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the brace opening at <c>pattern[i]</c> when it holds only digits, commas and white
+    /// space, at least one digit, and a space or a number of more than one digit with a leading
+    /// zero, such as <c>{01,2}</c>, <c>{1, }</c> or <c>{ 3}</c>; otherwise <c>null</c>.
+    /// </summary>
+    private static string? AmbiguousCountAt(string pattern, int i)
+    {
+        int end = pattern.IndexOf('}', i);
+        if (end < 0)
+        {
+            return null;
+        }
+        bool digits = false, space = false, leadingZero = false;
+        for (int k = i + 1; k < end; k++)
+        {
+            char c = pattern[k];
+            if (char.IsAsciiDigit(c))
+            {
+                digits = true;
+                if (c == '0' && !char.IsAsciiDigit(pattern[k - 1]) && k + 1 < end && char.IsAsciiDigit(pattern[k + 1]))
+                {
+                    leadingZero = true;
+                }
+            }
+            else if (c is ' ' or '\t' or '\n' or '\r' or '\f' or '\v')
+            {
+                space = true;
+            }
+            else if (c != ',')
+            {
+                return null;
+            }
+        }
+        return digits && (space || leadingZero) ? pattern.Substring(i, end - i + 1) : null;
     }
 
     /// <summary>
@@ -346,7 +489,7 @@ internal static class RegexGuard
     /// every group, as in <c>a|b+</c>, and an alternation in a group that is not repeated,
     /// <c>(?:a|b)c+</c>, are not refused; nor are <c>{n}</c> and <c>?</c>, which are bounded, and
     /// a brace that opens no counted repetition, <c>(a|b){red,blue}</c>, which RE2 reads as
-    /// literal text. The pattern is the one <see cref="MaskLiterals"/> returns, so a <c>|</c> in a bracket
+    /// literal text (<see cref="CheckBraces"/> refuses it where the engine does not). The pattern is the one <see cref="MaskLiterals"/> returns, so a <c>|</c> in a bracket
     /// expression or after a backslash is no alternation.
     /// </summary>
     private static bool HasQuantifiedAlternation(string pattern)
@@ -422,10 +565,10 @@ internal static class RegexGuard
     }
 
     /// <summary>
-    /// Returns the offset of the closing brace of the counted repetition, <c>{n}</c>,
-    /// <c>{n,}</c> or <c>{n,m}</c>, opening at <c>pattern[i]</c>, or -1 if none opens there.
-    /// RE2 reads any other brace, such as <c>{red,blue}</c>, <c>{,3}</c> or <c>{2,x}</c>, as
-    /// literal text.
+    /// Returns the offset of the closing brace of the well-formed counted repetition,
+    /// <c>{n}</c>, <c>{n,}</c> or <c>{n,m}</c>, opening at <c>pattern[i]</c>, or -1 if none opens
+    /// there. Each number is ASCII digits with no leading zero unless it is 0.
+    /// <see cref="CheckBraces"/> refuses, or lets through as literal text, every other brace.
     /// </summary>
     private static int CountedRepeatEnd(string pattern, int i)
     {
@@ -433,25 +576,38 @@ internal static class RegexGuard
         {
             return -1;
         }
-        int j = SkipDigits(pattern, i + 1);
-        if (j == i + 1)
+        int j = CountNumberEnd(pattern, i + 1);
+        if (j < 0)
         {
             return -1;
         }
         if (j < pattern.Length && pattern[j] == ',')
         {
-            j = SkipDigits(pattern, j + 1);
+            j++;
+            if (j < pattern.Length && char.IsAsciiDigit(pattern[j]))
+            {
+                j = CountNumberEnd(pattern, j);
+                if (j < 0)
+                {
+                    return -1;
+                }
+            }
         }
         return j < pattern.Length && pattern[j] == '}' ? j : -1;
     }
 
-    private static int SkipDigits(string pattern, int i)
+    /// <summary>
+    /// Returns the offset just past the number of a count that starts at <c>pattern[i]</c>, or
+    /// -1 if there is none or it has a leading zero.
+    /// </summary>
+    private static int CountNumberEnd(string pattern, int i)
     {
-        while (i < pattern.Length && char.IsAsciiDigit(pattern[i]))
+        int j = i;
+        while (j < pattern.Length && char.IsAsciiDigit(pattern[j]))
         {
-            i++;
+            j++;
         }
-        return i;
+        return j == i || (pattern[i] == '0' && j - i > 1) ? -1 : j;
     }
 
     /// <summary>

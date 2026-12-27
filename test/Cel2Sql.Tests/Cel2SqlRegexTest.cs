@@ -153,8 +153,8 @@ public class Cel2SqlRegexTest
     /// A <c>+</c>, <c>(</c> or <c>{</c> that is not syntax no longer gets a pattern refused: a
     /// <c>+</c> in a bracket expression is a member, the braces of <c>\p{L}</c> are no
     /// quantifier, <c>\++</c> is one or more literal <c>+</c>, and <c>[(?=]x</c> is a set of
-    /// three characters, not a lookahead. A brace that opens no counted repetition
-    /// (<c>{n}</c>, <c>{n,}</c>, <c>{n,m}</c>) is literal text in RE2, not a quantifier.
+    /// three characters, not a lookahead. (A brace that opens no counted repetition is
+    /// covered by <see cref="Guard_BraceThatOpensNoCount_ByDialect"/>.)
     /// </summary>
     [Theory]
     [InlineData("([+])+")]
@@ -162,8 +162,6 @@ public class Cel2SqlRegexTest
     [InlineData(@"\++")]
     [InlineData("[(?=]x")]
     [InlineData("[(?:]")]
-    [InlineData("(a{x}b)+")]
-    [InlineData("(a+){x}")]
     public void Guard_LiteralSyntaxCharacter_Accepted(string pattern)
     {
         foreach (var dialect in RegexDialects())
@@ -229,10 +227,6 @@ public class Cel2SqlRegexTest
     [InlineData("((a)(b))+")]
     [InlineData("([|]a)+")]
     [InlineData(@"(\|a)+")]
-    [InlineData("(a|b){red,blue}")] // a brace that opens no counted repetition is literal text
-    [InlineData("(a|b){,3}x")]
-    [InlineData("(a|b){x}")]
-    [InlineData("(a|b){2,x}")]
     public void Guard_BoundedOrUnrepeatedAlternation_Accepted(string pattern)
     {
         var ast = CelTestEnv.Compile(Matches(pattern));
@@ -244,6 +238,128 @@ public class Cel2SqlRegexTest
             Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect)).Should().NotBeNullOrEmpty(name);
             Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect)).Sql.Should().NotBeNullOrEmpty(name);
         }
+    }
+
+    /// <summary>
+    /// An inline flag group is allowed only at the start of the pattern: after an atom RE2
+    /// attaches a following quantifier to the atom, so <c>(a+)(?i)+b</c> is <c>(a+)+b</c>.
+    /// Extended mode <c>(?x)</c> is refused: Java and PostgreSQL ignore the space in
+    /// <c>{1, }</c>, which RE2 reads as literal text. A count with a leading zero or a space is
+    /// read differently by the engines. Each is refused on every dialect with regular
+    /// expressions, by the dialect and by the converter, inline and parameterized.
+    /// </summary>
+    [Theory]
+    [InlineData("abc(?i)")]
+    [InlineData("(a+)(?i)+b")]
+    [InlineData("(a|aa)(?i)+b")]
+    [InlineData("a(?U)b")]
+    [InlineData("a(?-i)b")]
+    [InlineData("(?x)abc")]
+    [InlineData("(?x)(a+){1, }b")]
+    [InlineData("(?ix)abc")]
+    [InlineData("(?x:a b)")]
+    [InlineData("(a|b){01,2}")]
+    [InlineData("a{01}")]
+    [InlineData("a{00}")]
+    [InlineData("a{1,02}")]
+    [InlineData("a{1, }")]
+    [InlineData("a{ 1}")]
+    public void Guard_FlagGroupOrAmbiguousCount_Refused(string pattern)
+    {
+        foreach (var dialect in RegexDialects())
+        {
+            AssertRefused(dialect, pattern);
+        }
+    }
+
+    /// <summary>
+    /// A flag group at the start, a non-capturing group and a well-formed count, <c>{n}</c>,
+    /// <c>{n,}</c> or <c>{n,m}</c> with no leading zero (0 and 10 are counts), convert on every
+    /// dialect with regular expressions.
+    /// </summary>
+    [Theory]
+    [InlineData("(?i)abc")]
+    [InlineData("(?:ab)+")]
+    [InlineData("a{3}")]
+    [InlineData("a{0}")]
+    [InlineData("a{0,10}")]
+    [InlineData("a{10,}")]
+    [InlineData("(a|b){3}")]
+    [InlineData(@"a\{01,2}")]
+    [InlineData("a[{]01,2}")]
+    public void Guard_LeadingFlagOrWellFormedCount_Accepted(string pattern)
+    {
+        foreach (var dialect in RegexDialects())
+        {
+            AssertAccepted(dialect, pattern);
+        }
+    }
+
+    /// <summary>
+    /// A brace that opens no counted repetition is literal text in RE2 (DuckDB, BigQuery) and,
+    /// before a non-digit, in PostgreSQL's ARE, which rejects a malformed bound after a digit
+    /// (<c>a{2,x}</c>: "invalid repetition count(s)"). Java (Spark, OpenSearch) and ICU (MySQL)
+    /// reject every such brace ("Illegal repetition"), so conversion fails there rather than
+    /// the query.
+    /// </summary>
+    [Theory]
+    [InlineData("(a{x}b)+", true)]
+    [InlineData("(a+){x}", true)]
+    [InlineData("(a|b){red,blue}", true)]
+    [InlineData("(a|b){,3}x", true)]
+    [InlineData("(a|b){x}", true)]
+    [InlineData("a{", true)]
+    [InlineData("(a|b){2,x}", false)]
+    [InlineData("a{2", false)]
+    [InlineData("a{1,2,3}", false)]
+    public void Guard_BraceThatOpensNoCount_ByDialect(string pattern, bool literalOnPostgres)
+    {
+        foreach (var name in new[] { TestDialects.DuckDb, TestDialects.BigQuery })
+        {
+            AssertAccepted(TestDialects.Get(name), pattern);
+        }
+        var postgres = TestDialects.Get(TestDialects.PostgreSql);
+        if (literalOnPostgres)
+        {
+            AssertAccepted(postgres, pattern);
+        }
+        else
+        {
+            AssertRefused(postgres, pattern);
+        }
+        foreach (var dialect in new[] { TestDialects.Get(TestDialects.MySql), TestDialects.Get(TestDialects.Spark), new Cel2Sql.Dialects.OpenSearch.OpenSearchDialect() })
+        {
+            AssertRefused(dialect, pattern);
+        }
+    }
+
+    /// <summary>
+    /// Conversion fails with the regex error: <see cref="Cel2Sql.Errors.ErrorMessages.InvalidPattern"/>,
+    /// or "Invalid regex pattern" on MySQL and BigQuery.
+    /// </summary>
+    private static void AssertRefused(Cel2Sql.Dialects.IDialect dialect, string pattern)
+    {
+        string name = dialect.Name + " " + pattern;
+        var ast = CelTestEnv.Compile(Matches(pattern));
+        var direct = () => dialect.ConvertRegex(pattern);
+        direct.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+            .Which.UserMessage.Should().BeOneOf(new[] { Cel2Sql.Errors.ErrorMessages.InvalidPattern, "Invalid regex pattern" }, name);
+        var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect));
+        convert.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+            .Which.UserMessage.Should().BeOneOf(new[] { Cel2Sql.Errors.ErrorMessages.InvalidPattern, "Invalid regex pattern" }, name);
+        var bound = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect));
+        bound.Should().Throw<Cel2Sql.Errors.ConversionException>(name)
+            .Which.UserMessage.Should().BeOneOf(new[] { Cel2Sql.Errors.ErrorMessages.InvalidPattern, "Invalid regex pattern" }, name);
+    }
+
+    private static void AssertAccepted(Cel2Sql.Dialects.IDialect dialect, string pattern)
+    {
+        string name = dialect.Name + " " + pattern;
+        var ast = CelTestEnv.Compile(Matches(pattern));
+        var direct = () => dialect.ConvertRegex(pattern);
+        direct.Should().NotThrow(name);
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect)).Should().NotBeNullOrEmpty(name);
+        Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect)).Sql.Should().NotBeNullOrEmpty(name);
     }
 
     /// <summary>A quantified group with no quantifier inside it converts, the group kept as written.</summary>
