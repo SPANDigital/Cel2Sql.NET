@@ -16,9 +16,10 @@ namespace Cel2Sql.Dialects;
 /// user-facing message and engine label, preserving the exact behaviour of the
 /// Go/Java upstreams it is ported from.</para>
 ///
-/// <para>Every check after <see cref="CheckLength"/> and <see cref="CheckCompiles"/> reads the
+/// <para>Quoted text, <c>\Q...\E</c>, is refused by <see cref="CheckUnsupportedConstructs"/>.
+/// Every check after <see cref="CheckLength"/> and <see cref="CheckCompiles"/> reads the
 /// pattern through <see cref="MaskLiterals"/>: a <c>(</c>, <c>)</c>, <c>|</c> or quantifier
-/// inside a bracket expression, an escape or quoted text is not syntax. Read as syntax it could
+/// inside a bracket expression or an escape is not syntax. Read as syntax it could
 /// close a group early and hide a nested quantifier (<c>([)*a]+)+b</c> is <c>([...]+)+b</c>), or
 /// be taken for a lookahead (<c>[(?=]x</c> is a set of three characters).</para>
 /// </summary>
@@ -89,12 +90,24 @@ internal static class RegexGuard
     }
 
     /// <summary>
-    /// Rejects lookahead, lookbehind, and named capture groups — constructs not
-    /// supported by the target engine. <paramref name="engineLabel"/> names the
-    /// engine in the detail message (e.g. "DuckDB regex", "PostgreSQL POSIX regex").
+    /// Rejects quoted text, lookahead, lookbehind, and named capture groups — constructs not
+    /// supported by the target engine or read differently by the engines.
+    /// <paramref name="engineLabel"/> names the engine in the detail message (e.g. "DuckDB
+    /// regex", "PostgreSQL POSIX regex").
+    ///
+    /// <para>Quoted text, <c>\Q...\E</c>, empty or not, is refused anywhere, a bracket
+    /// expression included: read as one character, an empty quote hid a quantifier on the group
+    /// before it, so <c>(a+)\Q\E+b</c>, which is <c>(a+)+b</c>, passed. An escaped backslash,
+    /// <c>\\Q</c>, is a backslash and then <c>Q</c>, and is not one.</para>
     /// </summary>
     internal static void CheckUnsupportedConstructs(string re2Pattern, string userMessage, string engineLabel)
     {
+        if (HasQuotedText(re2Pattern))
+        {
+            throw ConversionException.Of(
+                userMessage,
+                "quoted text \\Q...\\E is not supported in " + engineLabel);
+        }
         string pattern = MaskLiterals(re2Pattern);
         if (pattern.Contains("(?=", StringComparison.Ordinal) || pattern.Contains("(?!", StringComparison.Ordinal))
         {
@@ -114,6 +127,23 @@ internal static class RegexGuard
                 userMessage,
                 "named capture groups (?P<name>...) are not supported in " + engineLabel);
         }
+    }
+
+    /// <summary>Reports whether the pattern has a <c>\Q</c> escape anywhere.</summary>
+    private static bool HasQuotedText(string pattern)
+    {
+        for (int i = 0; i + 1 < pattern.Length; i++)
+        {
+            if (pattern[i] == '\\')
+            {
+                if (pattern[i + 1] == 'Q')
+                {
+                    return true;
+                }
+                i++;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -179,7 +209,11 @@ internal static class RegexGuard
     /// Rejects an inline flag group that the engines read differently. Extended mode,
     /// <c>(?x)</c> alone or with other flags, makes Java and PostgreSQL ignore white space in
     /// the pattern, so <c>a{1, }</c> is <c>a{1,}</c> there and literal text in RE2, which does
-    /// not have the flag. A standalone flag group, such as <c>(?i)</c>, is allowed only at the
+    /// not have the flag. A flag group with white space in it, <c>(?x )</c>, <c>(?x :...)</c>,
+    /// <c>(? i)</c> or <c>(?i x)</c>, is refused too: Java skips the space once <c>x</c> is on,
+    /// so <c>(?x )(a+) +b</c> is <c>(a+)+b</c> there. The flag part of a group is every letter,
+    /// <c>-</c> and white space after the <c>(?</c>, so an <c>x</c> or a space anywhere in it is
+    /// refused whatever follows. A standalone flag group, such as <c>(?i)</c>, is allowed only at the
     /// start of the pattern: after an atom RE2 attaches a quantifier that follows the group to
     /// the atom, so <c>(a+)(?i)+b</c> is <c>(a+)+b</c>, and PostgreSQL, MySQL and Java reject
     /// the pattern. Flags other than <c>(?i)</c> (<c>(?m</c>, <c>(?s</c>, <c>(?-</c>) are
@@ -195,13 +229,9 @@ internal static class RegexGuard
                 continue;
             }
             int j = i + 2;
-            while (j < pattern.Length && (char.IsAsciiLetter(pattern[j]) || pattern[j] == '-'))
+            while (j < pattern.Length && (char.IsAsciiLetter(pattern[j]) || pattern[j] == '-' || IsRegexSpace(pattern[j])))
             {
                 j++;
-            }
-            if (j == i + 2 || j == pattern.Length || (pattern[j] != ')' && pattern[j] != ':'))
-            {
-                continue; // (?:, (?=, (?P<name>, ... or no flag group
             }
             string flags = pattern.Substring(i + 2, j - i - 2);
             if (flags.Contains('x', StringComparison.Ordinal))
@@ -209,6 +239,16 @@ internal static class RegexGuard
                 throw ConversionException.Of(
                     userMessage,
                     "extended mode (?x) is not supported in " + engineLabel);
+            }
+            if (flags.Any(IsRegexSpace))
+            {
+                throw ConversionException.Of(
+                    userMessage,
+                    "white space in an inline flag group is not supported in " + engineLabel);
+            }
+            if (j == i + 2 || j == pattern.Length || (pattern[j] != ')' && pattern[j] != ':'))
+            {
+                continue; // (?:, (?=, (?P<name>, ... or no flag group
             }
             if (flags.IndexOfAny(new[] { 'm', 's', '-' }) >= 0)
             {
@@ -224,6 +264,9 @@ internal static class RegexGuard
             }
         }
     }
+
+    /// <summary>The white space Java's extended mode skips.</summary>
+    private static bool IsRegexSpace(char c) => c is ' ' or '\t' or '\n' or '\r' or '\f' or '\v';
 
     /// <summary>
     /// Rejects a <c>{</c> that does not open a well-formed counted repetition where the engines
@@ -311,9 +354,10 @@ internal static class RegexGuard
     /// <summary>
     /// Returns the pattern with each piece that matches one character, and holds no group,
     /// alternation or quantifier, replaced by the single character <c>x</c>: a bracket expression
-    /// from <c>[</c> to the <c>]</c> that closes it, an escape such as <c>\(</c> or <c>\d</c> (with
-    /// its braces, for <c>\p{Greek}</c> and <c>\x{41}</c>), and quoted text from <c>\Q</c> to
-    /// <c>\E</c> or the end. In a bracket expression a <c>]</c> right after the <c>[</c> or after
+    /// from <c>[</c> to the <c>]</c> that closes it, and an escape such as <c>\(</c> or <c>\d</c>
+    /// (with its braces, for <c>\p{Greek}</c> and <c>\x{41}</c>).
+    /// <see cref="CheckUnsupportedConstructs"/> refuses quoted text, <c>\Q...\E</c>, so <c>\Q</c>
+    /// is one more escape here. In a bracket expression a <c>]</c> right after the <c>[</c> or after
     /// <c>[^</c> is a member, and so are a class such as <c>[:alpha:]</c> and an escaped character.
     /// The result has the groups, alternations and quantifiers of the pattern and nothing else
     /// that the structural checks read as syntax. An unterminated bracket expression is left as it
@@ -328,15 +372,7 @@ internal static class RegexGuard
             char ch = pattern[i];
             if (ch == '\\')
             {
-                if (i + 1 < pattern.Length && pattern[i + 1] == 'Q')
-                {
-                    int end = pattern.IndexOf("\\E", i + 2, StringComparison.Ordinal);
-                    i = end < 0 ? pattern.Length : end + 2;
-                }
-                else
-                {
-                    i = SkipEscape(pattern, i);
-                }
+                i = SkipEscape(pattern, i);
                 output.Append('x');
             }
             else if (ch == '[')
