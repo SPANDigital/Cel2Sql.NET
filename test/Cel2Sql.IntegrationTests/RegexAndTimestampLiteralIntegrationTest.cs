@@ -81,6 +81,35 @@ public abstract class RegexAndTimestampLiteralIntegrationTestBase
         },
     };
 
+    /// <summary>
+    /// <c>timestamp(s)</c> of a string with a fraction that is not a literal, in a comparison. Not
+    /// run on MySQL, whose <c>CAST(s AS DATETIME)</c> of a non-literal drops the fraction (a
+    /// known gap outside this check).
+    /// </summary>
+    public static IEnumerable<object[]> NonLiteralTimestampStringCases() => new[]
+    {
+        // SQLite: in a comparison, timestamp(s) of a string that is not a literal was
+        // julianday(datetime(s)), and datetime() dropped the fraction of s: 07.100 became 07, so
+        // row 1 (updated_at 08:00:07.1) was not selected.
+        new object[]
+        {
+            "timestamp(name == \"Alice\" ? \"2024-05-01T08:00:07.100Z\" : \"2000-01-01T00:00:00Z\") == updated_at",
+            new long[] { 1 },
+        },
+        new object[]
+        {
+            "timestamp(name == \"Alice\" ? \"2024-05-01T08:00:07.100Z\" : \"2000-01-01T00:00:00Z\")"
+                + " == timestamp(\"2024-05-01T08:00:07.100Z\")",
+            new long[] { 1 },
+        },
+        new object[]
+        {
+            "timestamp(name == \"Alice\" ? \"2024-05-01T08:00:07.050Z\" : \"2000-01-01T00:00:00Z\")"
+                + " + duration(\"50ms\") == updated_at",
+            new long[] { 1 },
+        },
+    };
+
     protected void AssertSelects(string cel, long[] expected)
     {
         SuiteEnvironment spec = ConformanceSuite.Instance.Environments["default"];
@@ -109,6 +138,10 @@ public sealed class PostgresRegexAndTimestampLiteralIntegrationTest
     [Theory]
     [MemberData(nameof(TimestampCases))]
     public void TimestampLiteral(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(NonLiteralTimestampStringCases))]
+    public void NonLiteralTimestampString(string cel, long[] expected) => AssertSelects(cel, expected);
 }
 
 public sealed class MySqlRegexAndTimestampLiteralIntegrationTest
@@ -133,6 +166,10 @@ public sealed class SqliteRegexAndTimestampLiteralIntegrationTest
     [Theory]
     [MemberData(nameof(TimestampCases))]
     public void TimestampLiteral(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(NonLiteralTimestampStringCases))]
+    public void NonLiteralTimestampString(string cel, long[] expected) => AssertSelects(cel, expected);
 }
 
 public sealed class DuckDbRegexAndTimestampLiteralIntegrationTest
@@ -147,4 +184,8 @@ public sealed class DuckDbRegexAndTimestampLiteralIntegrationTest
     [Theory]
     [MemberData(nameof(TimestampCases))]
     public void TimestampLiteral(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(NonLiteralTimestampStringCases))]
+    public void NonLiteralTimestampString(string cel, long[] expected) => AssertSelects(cel, expected);
 }

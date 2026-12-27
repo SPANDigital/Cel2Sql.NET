@@ -89,12 +89,17 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
         convert.Should().Throw<ConversionException>().Which.Message.Should().Be(ErrorMessages.UnsupportedDialectFeature);
     }
 
-    /// <summary>A string that is not a literal keeps the plain cast: its fraction is known only when the query runs.</summary>
+    /// <summary>
+    /// A string that is not a literal keeps the plain cast: its fraction is known only when the
+    /// query runs. In a comparison on SQLite <c>julianday()</c> reads the string itself, as
+    /// <c>datetime()</c> would drop its fraction; outside one it keeps <c>datetime()</c>.
+    /// </summary>
     [Theory]
-    [InlineData(TestDialects.MySql, "created_at = CAST(name AS DATETIME)")]
-    [InlineData(TestDialects.Sqlite, "julianday(created_at) = julianday(datetime(name))")]
-    public void TimestampOfANonLiteral_KeepsThePlainCast(string dialect, string expectedSql) =>
-        Convert("created_at == timestamp(name)", dialect).Should().Be(expectedSql);
+    [InlineData(TestDialects.MySql, "created_at == timestamp(name)", "created_at = CAST(name AS DATETIME)")]
+    [InlineData(TestDialects.Sqlite, "created_at == timestamp(name)", "julianday(created_at) = julianday(name)")]
+    [InlineData(TestDialects.Sqlite, "timestamp(name).getHours() == 8", "CAST(strftime('%H', datetime(name)) AS INTEGER) = 8")]
+    public void TimestampOfANonLiteral_KeepsThePlainCast(string dialect, string cel, string expectedSql) =>
+        Convert(cel, dialect).Should().Be(expectedSql);
 
     /// <summary>
     /// On SQLite a comparison of two timestamps compares the <c>julianday()</c> of each side,
@@ -114,7 +119,11 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     [InlineData(@"created_at - duration(""1500us"") >= created_at",
         "julianday(created_at, '-0.0015 seconds') >= julianday(created_at)")]
     [InlineData(@"timestamp(name) + duration(""1s"") > created_at",
-        "julianday(datetime(name), '+1 seconds') > julianday(created_at)")]
+        "julianday(name, '+1 seconds') > julianday(created_at)")]
+    [InlineData(@"timestamp(name) == timestamp(""2024-05-01T08:00:07.100Z"")",
+        "julianday(name) = julianday('2024-05-01T08:00:07.100Z')")]
+    [InlineData(@"timestamp(name + ""Z"") - duration(""50ms"") != updated_at",
+        "julianday(name || 'Z', '-0.05 seconds') != julianday(updated_at)")]
     [InlineData(@"created_at != timestamp(""2024-01-01T00:20:00Z"")",
         "julianday(created_at) != julianday('2024-01-01T00:20:00Z')")]
     [InlineData(@"created_at != created_at",

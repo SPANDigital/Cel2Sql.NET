@@ -161,7 +161,9 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// One side of a comparison of two timestamps as its <c>julianday()</c>:
     /// <c>julianday(x)</c> for a column or another timestamp expression, <c>julianday(s)</c> for a
     /// literal <c>timestamp(s)</c>, written as it is (<c>julianday()</c> reads its <c>T</c> and
-    /// <c>Z</c>), and <c>julianday(x, m1, m2, ...)</c> for <c>x</c> moved by durations or
+    /// <c>Z</c>), and so is <c>timestamp(s)</c> of a string that is not a literal,
+    /// <c>julianday(s)</c> rather than <c>julianday(datetime(s))</c>, as <c>datetime()</c> drops a
+    /// fraction of a second; and <c>julianday(x, m1, m2, ...)</c> for <c>x</c> moved by durations or
     /// intervals whose modifiers are <c>m1</c>, <c>m2</c>, ..., each negated for <c>-</c>. SQLite
     /// holds a timestamp as text, which compares as time only when both sides have as many digits
     /// in their fraction, and <c>datetime(x, m)</c> drops the fraction; <c>julianday()</c> reads
@@ -176,7 +178,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             CheckLiteralFraction(operand.Literal);
         }
         w.Append("julianday(");
-        operand.Write();
+        (operand.WriteString ?? operand.Write)();
         foreach (TimestampMove move in operand.Moves)
         {
             w.Append(", ");

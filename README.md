@@ -486,8 +486,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `julianday(created_at, '-1 hours') < julianday('2024-01-01T00:00:00Z')`. It is exact to the
 > millisecond, which is all SQLite keeps. Until the conformance suite v0.18.0 the text of the two
 > sides was compared (`created_at > datetime('2024-06-01T00:00:00Z')`), which missed a value stored
-> with fewer fraction digits than the other side. `IDialect.ComparesTimestampOperands` and
-> `IDialect.WriteTimestampComparisonOperand` (with `TimestampOperand` and `TimestampMove`) carry it.
+> with fewer fraction digits than the other side. `timestamp(s)` of a string that is not a literal
+> is `julianday(s)` too (`julianday(name) = julianday('2024-05-01T08:00:07.100Z')`): it was
+> `julianday(datetime(s))`, and `datetime()` dropped the fraction of `s`.
+> `IDialect.ComparesTimestampOperands` and `IDialect.WriteTimestampComparisonOperand` (with
+> `TimestampOperand`, whose optional `WriteString` writes the string of `timestamp(s)` alone, and
+> `TimestampMove`) carry it.
 
 > **Durations under a second** &mdash; MySQL has no `MILLISECOND` unit, so `duration("100ms")` is
 > `INTERVAL 100000 MICROSECOND` there (OpenSearch already wrote it so), and SQLite has no

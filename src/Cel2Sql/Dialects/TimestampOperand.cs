@@ -15,7 +15,12 @@ namespace Cel2Sql.Dialects;
 /// The durations or intervals the timestamp is moved by, in order: <c>x + d1 - d2</c> has two.
 /// Empty for an operand that is not timestamp arithmetic.
 /// </param>
-public sealed record TimestampOperand(SqlWriter Write, string? Literal, IReadOnlyList<TimestampMove> Moves);
+/// <param name="WriteString">
+/// Where the timestamp is <c>timestamp(s)</c> of a string <c>s</c>, a literal or not, writes
+/// <c>s</c> alone, so that a dialect may read the text itself rather than its timestamp cast
+/// (SQLite's <c>datetime(s)</c> drops a fraction of a second); otherwise null.
+/// </param>
+public sealed record TimestampOperand(SqlWriter Write, string? Literal, IReadOnlyList<TimestampMove> Moves, SqlWriter? WriteString = null);
 
 /// <summary>A duration or an interval added to or subtracted from a timestamp in a <see cref="TimestampOperand"/>.</summary>
 /// <param name="Op"><c>+</c> or <c>-</c>.</param>
