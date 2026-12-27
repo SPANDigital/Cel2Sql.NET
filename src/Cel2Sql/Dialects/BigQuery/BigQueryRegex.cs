@@ -73,6 +73,9 @@ internal static class BigQueryRegex
         // 9. Reject other inline flags
         RegexGuard.CheckInlineFlags(pattern, UserMessage, EngineLabel);
 
+        // Rule 9 (conformance SPEC.md, "Regular expression safety"): the pattern compiles as RE2.
+        RegexGuard.CheckRe2Syntax(re2Pattern, UserMessage);
+
         // A non-capturing group (?:...) is passed as it is written: the engine reads it, and
         // rewriting the text (?: also changed [(?:] and \(?: (conformance SPEC.md, "Rewriting
         // regular expressions").

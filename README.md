@@ -470,11 +470,30 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `strftime('%Y-%m-%d %H:%M:%f', s)` for one to three digits, throwing ("Unsupported dialect
 > feature") for four or more, which it cannot hold; a whole second, or a fraction of zeros only,
 > keeps `CAST(s AS DATETIME)` and `datetime(s)`, as does `timestamp(x)` of anything but a literal.
-> On SQLite arithmetic on a literal with a fraction keeps it:
+> Outside a comparison, on SQLite, arithmetic on a literal with a fraction keeps it:
 > `timestamp("2024-03-08T15:25:07.500Z") + duration("1s")` is
 > `strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`,
-> where `datetime(x, '+1 seconds')` dropped the fraction and the sum equalled no literal; arithmetic
-> on anything else keeps `datetime(x, m)`.
+> where `datetime(x, '+1 seconds')` dropped the fraction; arithmetic on anything else keeps
+> `datetime(x, m)`.
+
+> **Timestamp comparisons on SQLite** &mdash; SQLite holds a timestamp as text, which compares as
+> time only when both sides have as many digits in their fraction of a second (`...07.1` is less
+> than `...07.100` as text). So a comparison of two timestamps (`==`, `!=`, `<`, `<=`, `>`, `>=`)
+> compares the `julianday()` of each side (conformance SPEC.md, "Timestamp comparisons on
+> SQLite"): `julianday(updated_at) < julianday(created_at)`, a literal as it is written,
+> `julianday(created_at) = julianday('2024-03-08T15:25:07.123Z')` (or `julianday(?)` bound), and a
+> timestamp moved by durations or intervals as `julianday(x, m1, m2, ...)`,
+> `julianday(created_at, '-1 hours') < julianday('2024-01-01T00:00:00Z')`. It is exact to the
+> millisecond, which is all SQLite keeps. Until the conformance suite v0.18.0 the text of the two
+> sides was compared (`created_at > datetime('2024-06-01T00:00:00Z')`), which missed a value stored
+> with fewer fraction digits than the other side. `IDialect.ComparesTimestampOperands` and
+> `IDialect.WriteTimestampComparisonOperand` (with `TimestampOperand` and `TimestampMove`) carry it.
+
+> **Durations under a second** &mdash; MySQL has no `MILLISECOND` unit, so `duration("100ms")` is
+> `INTERVAL 100000 MICROSECOND` there (OpenSearch already wrote it so), and SQLite has no
+> millisecond modifier, so it is `'+0.1 seconds'`, in the fewest digits (conformance SPEC.md,
+> "Durations"). Until the conformance suite v0.18.0 they were `INTERVAL 100 MILLISECOND`, a syntax
+> error on MySQL, and `'+100 milliseconds'`, which SQLite reads as NULL.
 > A computed list index on SQLite is in parentheses inside the JSON path,
 > `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 
@@ -549,7 +568,14 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > group nested in it, and followed by `*`, `+`, `{n,}` or `{n,m}` is refused, as it tries every way
 > of splitting a run of `a` among the alternatives: `(a|(?:aa))+b`, `(x(a|aa))+b` and `(a|aa){2,}b`,
 > which passed while the guard saw a `|` only in a group with no `)` before its end, are refused;
-> `(a|b){3}`, `(a|b)?`, `(?:a|b)c+` and `a|b+` still convert.
+> `(a|b){3}`, `(a|b)?`, `(?:a|b)c+` and `a|b+` still convert. From the conformance suite v0.18.0
+> ("Regular expression safety"), a pattern that does not compile as RE2 is refused on every
+> dialect, whatever its engine, by a port of the checks of Go's `regexp/syntax` (so
+> `([a[b]c)]+)+b`, whose set ends at the first `]` in RE2, is refused on PostgreSQL too); a
+> backreference (`\1` to `\9`) is refused anywhere, as `\12` is an octal escape in RE2 and a
+> backreference elsewhere; and on MySQL, Spark and OpenSearch a `[` inside a bracket expression (a
+> POSIX class such as `[[:alpha:]]` included) or `&&` is refused, as ICU and Java read a nested
+> class and an intersection there (`^[\[(]` converts).
 
 > **JSON access on DuckDB** &mdash; before DuckDB 2.0, `->` and `->>` bind more loosely than whatever
 > stands to their left, so `age > 30 AND page->>'title' = 'test'` fails there. On DuckDB a JSON
@@ -755,7 +781,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.16.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.16.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.18.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.18.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

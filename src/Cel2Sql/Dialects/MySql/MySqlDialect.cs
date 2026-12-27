@@ -405,6 +405,22 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     // --- Timestamps ---
 
     /// <summary>
+    /// <c>INTERVAL n UNIT</c>. MySQL has no <c>MILLISECOND</c> unit (<c>INTERVAL 100
+    /// MILLISECOND</c> is a syntax error on 8.0 and 8.4), so a duration in milliseconds is
+    /// written in microseconds, <c>INTERVAL 100000 MICROSECOND</c> (conformance SPEC.md,
+    /// "Durations").
+    /// </summary>
+    public override void WriteDuration(StringBuilder w, long value, string unit)
+    {
+        if (unit == "MILLISECOND")
+        {
+            value *= 1000;
+            unit = "MICROSECOND";
+        }
+        base.WriteDuration(w, value, unit);
+    }
+
+    /// <summary>
     /// MySQL forms of the SQL date and time functions: <c>CAST(s AS DATETIME)</c>,
     /// <c>TIMESTAMP(d, t)</c>, and <c>CONVERT_TZ</c> for a zone (a timestamp is a
     /// <c>DATETIME</c> holding UTC here, as cel2sql's own timestamp literals are). It has no

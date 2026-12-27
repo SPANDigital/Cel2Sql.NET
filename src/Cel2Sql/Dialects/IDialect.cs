@@ -171,6 +171,28 @@ public interface IDialect
     /// </summary>
     void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral);
 
+    /// <summary>
+    /// True when a comparison of two timestamps (<c>==</c>, <c>!=</c>, <c>&lt;</c>, <c>&lt;=</c>,
+    /// <c>&gt;</c>, <c>&gt;=</c>) compares a value computed from each side rather than the sides
+    /// as they are written: the converter then writes each operand through
+    /// <see cref="WriteTimestampComparisonOperand"/>, in the null-safe forms of <c>==</c> and
+    /// <c>!=</c> too. SQLite holds a timestamp as text, which compares as time only when both
+    /// sides have as many digits in their fraction of a second, so it compares the
+    /// <c>julianday()</c> of each side (conformance SPEC.md, "Timestamp comparisons on SQLite").
+    /// The default is false.
+    /// </summary>
+    bool ComparesTimestampOperands { get; }
+
+    /// <summary>
+    /// Writes one operand of a comparison of two timestamps where
+    /// <see cref="ComparesTimestampOperands"/> is true: SQLite <c>julianday(x)</c> for a column or
+    /// another timestamp expression, <c>julianday(s)</c> for a literal <c>timestamp(s)</c> as it is
+    /// written, and <c>julianday(x, m1, m2, ...)</c> for <c>x</c> moved by durations or intervals
+    /// whose modifiers are <c>m1</c>, <c>m2</c>, .... Throws an unsupported-dialect-feature error
+    /// for a literal whose fraction the dialect cannot hold. The default throws.
+    /// </summary>
+    void WriteTimestampComparisonOperand(StringBuilder w, TimestampOperand operand);
+
     // --- Arrays ---
 
     /// <summary>Writes the opening of an array literal.</summary>

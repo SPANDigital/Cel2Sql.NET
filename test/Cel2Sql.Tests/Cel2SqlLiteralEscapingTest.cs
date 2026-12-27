@@ -239,17 +239,18 @@ public class Cel2SqlLiteralEscapingTest
     public static IEnumerable<object[]> DurationArithmeticCases()
     {
         // PostgreSQL needs the quantity and unit quoted; SQLite needs one signed modifier,
-        // because '-+1 hours' makes datetime() return NULL.
+        // because '-+1 hours' makes julianday() return NULL, and compares the julianday() of each
+        // side (conformance SPEC.md, "Timestamp comparisons on SQLite").
         // created_at - duration("60m") is timestamps/timestamp_sub_duration in the conformance suite.
         const string plusSeconds = "created_at + duration(\"90s\") < timestamp(\"2021-09-01T18:00:00Z\")";
         yield return new object[] { plusSeconds, TestDialects.PostgreSql, "created_at + INTERVAL '90 SECOND' < CAST('2021-09-01T18:00:00Z' AS TIMESTAMP WITH TIME ZONE)" };
-        yield return new object[] { plusSeconds, TestDialects.Sqlite, "datetime(created_at, '+90 seconds') < datetime('2021-09-01T18:00:00Z')" };
+        yield return new object[] { plusSeconds, TestDialects.Sqlite, "julianday(created_at, '+90 seconds') < julianday('2021-09-01T18:00:00Z')" };
         yield return new object[] { plusSeconds, TestDialects.MySql, "created_at + INTERVAL 90 SECOND < CAST('2021-09-01T18:00:00Z' AS DATETIME)" };
 
         // Subtracting a negative duration adds it.
         const string minusNegative = "created_at - duration(\"-30m\") < timestamp(\"2021-09-01T18:00:00Z\")";
         yield return new object[] { minusNegative, TestDialects.PostgreSql, "created_at - INTERVAL '-30 MINUTE' < CAST('2021-09-01T18:00:00Z' AS TIMESTAMP WITH TIME ZONE)" };
-        yield return new object[] { minusNegative, TestDialects.Sqlite, "datetime(created_at, '+30 minutes') < datetime('2021-09-01T18:00:00Z')" };
+        yield return new object[] { minusNegative, TestDialects.Sqlite, "julianday(created_at, '+30 minutes') < julianday('2021-09-01T18:00:00Z')" };
     }
 
     [Theory]

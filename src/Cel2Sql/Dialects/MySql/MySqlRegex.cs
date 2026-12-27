@@ -47,6 +47,9 @@ internal static class MySqlRegex
         // 3. Reject lookahead, lookbehind, and named groups
         RegexGuard.CheckUnsupportedConstructs(re2Pattern, UserMessage, EngineLabel);
         RegexGuard.CheckBraces(re2Pattern, UserMessage, RegexGuard.BraceMode.CountOnly);
+        // Rule 8: ICU and Java read [ and && in a bracket expression as a nested class and an
+        // intersection.
+        RegexGuard.CheckBracketSets(re2Pattern, UserMessage);
 
         // 4. Detect catastrophic nested quantifiers
         RegexGuard.CheckCatastrophicQuantifiers(re2Pattern, UserMessage);
@@ -71,6 +74,9 @@ internal static class MySqlRegex
 
         // 9. Reject other inline flags
         RegexGuard.CheckInlineFlags(pattern, UserMessage, EngineLabel);
+
+        // Rule 9 (conformance SPEC.md, "Regular expression safety"): the pattern compiles as RE2.
+        RegexGuard.CheckRe2Syntax(re2Pattern, UserMessage);
 
         // A non-capturing group (?:...) is passed as it is written: the engine reads it, and
         // rewriting the text (?: also changed [(?:] and \(?: (conformance SPEC.md, "Rewriting
