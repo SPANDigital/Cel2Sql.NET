@@ -47,6 +47,7 @@ internal static class BigQueryRegex
 
         // 3. Reject lookahead, lookbehind, and named groups
         RegexGuard.CheckUnsupportedConstructs(re2Pattern, UserMessage, EngineLabel);
+        RegexGuard.CheckBraces(re2Pattern, UserMessage, RegexGuard.BraceMode.Literal);
 
         // 4. Detect catastrophic nested quantifiers
         RegexGuard.CheckCatastrophicQuantifiers(re2Pattern, UserMessage);

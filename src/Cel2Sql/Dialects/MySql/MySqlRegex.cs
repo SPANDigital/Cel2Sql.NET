@@ -46,6 +46,7 @@ internal static class MySqlRegex
 
         // 3. Reject lookahead, lookbehind, and named groups
         RegexGuard.CheckUnsupportedConstructs(re2Pattern, UserMessage, EngineLabel);
+        RegexGuard.CheckBraces(re2Pattern, UserMessage, RegexGuard.BraceMode.CountOnly);
 
         // 4. Detect catastrophic nested quantifiers
         RegexGuard.CheckCatastrophicQuantifiers(re2Pattern, UserMessage);

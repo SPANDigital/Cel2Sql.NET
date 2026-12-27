@@ -545,7 +545,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > as one character, so a `)`, `|` or quantifier inside one is not syntax: `([)*a]+)+b`, which is
 > `([...]+)+b`, `([^)]+)+b` and `(a|[)a])*b` are refused, where the `)` of the set used to close the
 > group and let them through, and `([+])+`, `(\p{L})+`, `\++` and `[(?=]x`, refused for a `+`, `(` or
-> `{` that is not syntax, now convert.
+> `{` that is not syntax, now convert. A group holding an alternation, at its own level or in a
+> group nested in it, and followed by `*`, `+`, `{n,}` or `{n,m}` is refused, as it tries every way
+> of splitting a run of `a` among the alternatives: `(a|(?:aa))+b`, `(x(a|aa))+b` and `(a|aa){2,}b`,
+> which passed while the guard saw a `|` only in a group with no `)` before its end, are refused;
+> `(a|b){3}`, `(a|b)?`, `(?:a|b)c+` and `a|b+` still convert.
 
 > **JSON access on DuckDB** &mdash; before DuckDB 2.0, `->` and `->>` bind more loosely than whatever
 > stands to their left, so `age > 30 AND page->>'title' = 'test'` fails there. On DuckDB a JSON

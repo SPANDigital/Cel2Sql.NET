@@ -48,6 +48,7 @@ internal static class PostgresRegex
 
         // 3. Detect unsupported features (incl. inline flags other than (?i))
         RegexGuard.CheckUnsupportedConstructs(pattern, UserMessage, EngineLabel);
+        RegexGuard.CheckBraces(pattern, UserMessage, RegexGuard.BraceMode.LiteralBeforeNonDigit);
         RegexGuard.CheckInlineFlags(pattern, UserMessage, EngineLabel);
 
         // 4. Detect catastrophic nested quantifiers

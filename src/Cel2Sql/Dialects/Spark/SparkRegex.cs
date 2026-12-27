@@ -31,6 +31,7 @@ internal static class SparkRegex
         RegexGuard.CheckLength(re2Pattern, UserMessage);
         RegexGuard.CheckCompiles(re2Pattern, UserMessage);
         RegexGuard.CheckUnsupportedConstructs(re2Pattern, UserMessage, EngineLabel);
+        RegexGuard.CheckBraces(re2Pattern, UserMessage, RegexGuard.BraceMode.CountOnly);
         RegexGuard.CheckCatastrophicQuantifiers(re2Pattern, UserMessage);
         RegexGuard.CheckGroupCount(re2Pattern, UserMessage);
         RegexGuard.CheckQuantifiedAlternation(re2Pattern, UserMessage);

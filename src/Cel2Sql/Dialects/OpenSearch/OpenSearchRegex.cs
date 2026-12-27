@@ -27,6 +27,7 @@ internal static class OpenSearchRegex
         RegexGuard.CheckLength(toValidate, UserMessage);
         RegexGuard.CheckCompiles(toValidate, UserMessage);
         RegexGuard.CheckUnsupportedConstructs(toValidate, UserMessage, EngineLabel);
+        RegexGuard.CheckBraces(toValidate, UserMessage, RegexGuard.BraceMode.CountOnly);
         RegexGuard.CheckCatastrophicQuantifiers(toValidate, UserMessage);
         RegexGuard.CheckGroupCount(toValidate, UserMessage);
         RegexGuard.CheckQuantifiedAlternation(toValidate, UserMessage);

@@ -46,6 +46,7 @@ internal static class DuckDbRegex
 
         // 3. Reject unsupported features: lookahead, lookbehind, named groups
         RegexGuard.CheckUnsupportedConstructs(re2Pattern, UserMessage, EngineLabel);
+        RegexGuard.CheckBraces(re2Pattern, UserMessage, RegexGuard.BraceMode.Literal);
 
         // 4. Detect catastrophic nested quantifiers
         RegexGuard.CheckCatastrophicQuantifiers(re2Pattern, UserMessage);
