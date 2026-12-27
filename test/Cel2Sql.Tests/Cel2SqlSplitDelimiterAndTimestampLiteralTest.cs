@@ -193,4 +193,30 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
         result.Sql.Should().Be("CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', datetime(?), '+0.1 seconds')), 4) AS INTEGER) = ?");
         result.Parameters.Should().Equal("2024-03-08T15:25:07Z", 100L);
     }
+
+    /// <summary>An environment with a JSON map of dyn values and an int, for <c>timestamp()</c> of them.</summary>
+    private static readonly CelEnvironment DynEnv = CelEnvironment.NewBuilder()
+        .AddVariable("page", CelVarType.Map(CelVarType.String, CelVarType.Dyn))
+        .AddVariable("created_at", CelVarType.Timestamp)
+        .AddVariable("age", CelVarType.Int)
+        .Build();
+
+    /// <summary>
+    /// In a comparison on SQLite <c>timestamp(x)</c> of a dyn value, such as a field of a JSON
+    /// map, is <c>julianday(x)</c> like that of a string, as <c>datetime(x)</c> would drop its
+    /// fraction; outside a comparison, and for a number, it keeps <c>datetime(x)</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(@"timestamp(page.when) == created_at",
+        "julianday(json_extract(page, '$.when')) = julianday(created_at)")]
+    [InlineData(@"timestamp(page.when) - duration(""100ms"") < timestamp(""2024-05-01T08:00:07.100Z"")",
+        "julianday(json_extract(page, '$.when'), '-0.1 seconds') < julianday('2024-05-01T08:00:07.100Z')")]
+    [InlineData(@"timestamp(page.when).getHours() == 8",
+        "CAST(strftime('%H', datetime(json_extract(page, '$.when'))) AS INTEGER) = 8")]
+    [InlineData(@"timestamp(age) == created_at",
+        "julianday(datetime(age)) = julianday(created_at)")]
+    public void Sqlite_TimestampOfADynValue_ComparesItsText(string cel, string expectedSql) =>
+        Cel2SqlConverter.Convert(DynEnv.Compile(cel),
+                o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)).WithJsonVariables("page"))
+            .Should().Be(expectedSql);
 }

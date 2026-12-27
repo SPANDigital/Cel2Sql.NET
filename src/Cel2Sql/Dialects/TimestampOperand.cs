@@ -16,7 +16,8 @@ namespace Cel2Sql.Dialects;
 /// Empty for an operand that is not timestamp arithmetic.
 /// </param>
 /// <param name="WriteString">
-/// Where the timestamp is <c>timestamp(s)</c> of a string <c>s</c>, a literal or not, writes
+/// Where the timestamp is <c>timestamp(s)</c> of a string <c>s</c>, a literal or not, or of a
+/// <c>dyn</c> value that may hold one (such as a field of a JSON map), writes
 /// <c>s</c> alone, so that a dialect may read the text itself rather than its timestamp cast
 /// (SQLite's <c>datetime(s)</c> drops a fraction of a second); otherwise null.
 /// </param>
