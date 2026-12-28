@@ -215,7 +215,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(filter, TestDialects.BigQuery,
             "ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t IS DISTINCT FROM 'x')) > 0");
         yield return Case(filter, TestDialects.Spark,
-            "COALESCE(size((SELECT collect_list(t) FROM EXPLODE(from_json(product.tags, 'ARRAY<STRING>')) AS t WHERE NOT (t <=> 'x'))), 0) > 0");
+            "size(filter(from_json(product.tags, 'ARRAY<STRING>'), t -> NOT (t <=> 'x'))) > 0");
     }
 
     [Theory]
@@ -266,7 +266,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(dynNested, TestDialects.BigQuery,
             "EXISTS (SELECT 1 FROM UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(JSON_QUERY(product.attributes, '$.specs'), '$.finishes'))) AS f WHERE f = 'matte')");
         yield return Case(dynNested, TestDialects.Spark,
-            "EXISTS (SELECT 1 FROM EXPLODE(from_json(get_json_object(get_json_object(product.attributes, '$.specs'), '$.finishes'), 'ARRAY<STRING>')) AS f WHERE f = 'matte')");
+            "exists(from_json(get_json_object(get_json_object(product.attributes, '$.specs'), '$.finishes'), 'ARRAY<STRING>'), f -> f = 'matte')");
         yield return Case(dynOne, TestDialects.PostgreSql,
             "(SELECT COUNT(*) FROM jsonb_array_elements_text(product.metadata->'labels') AS l WHERE l = 'new') = 1");
         // has() on a path: jsonb_extract_path on jsonb, a chain of -> on json.

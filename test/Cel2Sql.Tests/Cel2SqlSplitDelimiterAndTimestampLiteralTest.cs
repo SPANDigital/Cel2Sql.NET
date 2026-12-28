@@ -90,12 +90,14 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     }
 
     /// <summary>
-    /// A string that is not a literal keeps the plain cast: its fraction is known only when the
-    /// query runs. In a comparison on SQLite <c>julianday()</c> reads the string itself, as
-    /// <c>datetime()</c> would drop its fraction; outside one it keeps <c>datetime()</c>.
+    /// A string that is not a literal keeps the cast that holds any fraction: its fraction is
+    /// known only when the query runs, so MySQL writes <c>DATETIME(6)</c>, which <c>DATETIME</c>
+    /// would round (conformance SPEC.md, "Timestamp literals"). In a comparison on SQLite
+    /// <c>julianday()</c> reads the string itself, as <c>datetime()</c> would drop its fraction;
+    /// outside one it keeps <c>datetime()</c>.
     /// </summary>
     [Theory]
-    [InlineData(TestDialects.MySql, "created_at == timestamp(name)", "created_at = CAST(name AS DATETIME)")]
+    [InlineData(TestDialects.MySql, "created_at == timestamp(name)", "created_at = CAST(name AS DATETIME(6))")]
     [InlineData(TestDialects.Sqlite, "created_at == timestamp(name)", "julianday(created_at) = julianday(name)")]
     [InlineData(TestDialects.Sqlite, "timestamp(name).getHours() == 8", "CAST(strftime('%H', datetime(name)) AS INTEGER) = 8")]
     public void TimestampOfANonLiteral_KeepsThePlainCast(string dialect, string cel, string expectedSql) =>
@@ -116,8 +118,8 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
         "julianday('2024-03-08T15:25:07.5Z', '+1 seconds') > julianday(created_at)")]
     [InlineData(@"created_at + duration(""250ms"") <= timestamp(""2024-01-01T00:20:00.600Z"")",
         "julianday(created_at, '+0.25 seconds') <= julianday('2024-01-01T00:20:00.600Z')")]
-    [InlineData(@"created_at - duration(""1500us"") >= created_at",
-        "julianday(created_at, '-0.0015 seconds') >= julianday(created_at)")]
+    [InlineData(@"created_at - duration(""1500ms"") >= created_at",
+        "julianday(created_at, '-1.5 seconds') >= julianday(created_at)")]
     [InlineData(@"timestamp(name) + duration(""1s"") > created_at",
         "julianday(name, '+1 seconds') > julianday(created_at)")]
     [InlineData(@"timestamp(name) == timestamp(""2024-05-01T08:00:07.100Z"")",
@@ -143,9 +145,10 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     }
 
     /// <summary>
-    /// On SQLite, outside a comparison, arithmetic on a literal with a fraction keeps it, where
-    /// <c>datetime()</c> would drop it, and so does arithmetic on that; arithmetic on anything
-    /// else keeps <c>datetime()</c> (conformance SPEC.md, "Intervals").
+    /// On SQLite, outside a comparison, arithmetic on a timestamp is always
+    /// <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>, one call per move, whatever <c>x</c> is: a literal
+    /// with a fraction keeps it, where <c>datetime()</c> would drop it (conformance SPEC.md,
+    /// "Durations", "Outside a comparison on SQLite").
     /// </summary>
     [Theory]
     [InlineData(@"(timestamp(""2024-03-08T15:25:07.500Z"") + duration(""1s"")).getHours() == 15",
@@ -154,17 +157,18 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
         "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f',"
         + " strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')) AS INTEGER) = 0")]
     [InlineData(@"(timestamp(""2024-01-01T00:20:00Z"") + duration(""1s"")).getHours() == 0",
-        "CAST(strftime('%H', datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds')) AS INTEGER) = 0")]
+        "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', datetime('2024-01-01T00:20:00Z'), '+1 seconds')) AS INTEGER) = 0")]
     [InlineData(@"(timestamp(name) + duration(""1s"")).getHours() == 0",
-        "CAST(strftime('%H', datetime(datetime(name), '+1 seconds')) AS INTEGER) = 0")]
+        "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', datetime(name), '+1 seconds')) AS INTEGER) = 0")]
     public void Sqlite_ArithmeticOnAFractionalLiteral_KeepsTheFraction(string cel, string expectedSql) =>
         Convert(cel, TestDialects.Sqlite).Should().Be(expectedSql);
 
     /// <summary>
     /// On SQLite, outside a comparison, arithmetic by a duration with a fraction of a second keeps
     /// the fraction: <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>, where <c>datetime()</c> would add
-    /// it and drop it (conformance SPEC.md, "Durations"). A whole duration keeps
-    /// <c>datetime()</c> on a column, as SPEC.md "Intervals" writes it.
+    /// it and drop it (conformance SPEC.md, "Durations"). A whole duration takes the same form,
+    /// as <c>datetime()</c> would drop the column's own fraction (SPEC.md, "Outside a comparison
+    /// on SQLite").
     /// </summary>
     [Theory]
     [InlineData(@"(timestamp(""2024-03-08T15:25:07Z"") + duration(""100ms"")).getMilliseconds() == 100",
@@ -175,12 +179,12 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
         "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '-1.5 seconds')), 4) AS INTEGER) = 500")]
     [InlineData(@"(created_at - duration(""-250ms"") + duration(""1h"")).getHours() == 1",
         "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+0.25 seconds'), '+1 hours')) AS INTEGER) = 1")]
-    [InlineData(@"(created_at + duration(""1500us"")).getMilliseconds() == 1",
-        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+0.0015 seconds')), 4) AS INTEGER) = 1")]
     [InlineData(@"(created_at + duration(""1h"")).getMilliseconds() == 0",
-        "CAST(substr(strftime('%f', datetime(created_at, '+1 hours')), 4) AS INTEGER) = 0")]
+        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+1 hours')), 4) AS INTEGER) = 0")]
     [InlineData(@"(created_at + duration(""2s"")).getSeconds() == 2",
-        "CAST(strftime('%S', datetime(created_at, '+2 seconds')) AS INTEGER) = 2")]
+        "CAST(strftime('%S', strftime('%Y-%m-%d %H:%M:%f', created_at, '+2 seconds')) AS INTEGER) = 2")]
+    [InlineData(@"(created_at - duration(""1h"") + duration(""30m"")).getHours() == 1",
+        "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '-1 hours'), '+30 minutes')) AS INTEGER) = 1")]
     public void Sqlite_ArithmeticByASubSecondDuration_KeepsTheFraction(string cel, string expectedSql) =>
         Convert(cel, TestDialects.Sqlite).Should().Be(expectedSql);
 

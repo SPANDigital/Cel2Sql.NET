@@ -10,7 +10,8 @@ namespace Cel2Sql.Dialects.Spark;
 /// runs on the JVM and uses <c>java.util.regex.Pattern</c>, so the regex
 /// translator is mostly a passthrough. Spark has no separate JSONB type — JSON
 /// fields are accessed via <c>get_json_object</c>; arrays use the native
-/// <c>ARRAY&lt;T&gt;</c> type with <c>array_contains</c> / <c>size</c> / <c>EXPLODE</c>.</para>
+/// <c>ARRAY&lt;T&gt;</c> type with <c>array_contains</c> / <c>size</c>, and comprehensions are the
+/// higher-order functions <c>exists</c> / <c>forall</c> / <c>filter</c> / <c>transform</c>.</para>
 ///
 /// <para>Spark does not implement <see cref="IIndexAdvisor"/>: indexing on Spark is
 /// storage-layer-specific (Delta Z-order vs Iceberg sort vs plain Parquet) and not
@@ -254,9 +255,17 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {
         // Element type is fixed to STRING.
-        w.Append("EXPLODE(from_json(");
-        writeExpr();
-        w.Append(", 'ARRAY<STRING>'))");
+        w.Append("EXPLODE(");
+        WriteJsonArrayValue(w, writeExpr);
+        w.Append(')');
+    }
+
+    /// <summary><c>from_json(x, 'ARRAY&lt;STRING&gt;')</c>: the elements as text, NULL for a NULL or missing list.</summary>
+    public override void WriteJsonArrayValue(StringBuilder w, SqlWriter writeArray)
+    {
+        w.Append("from_json(");
+        writeArray();
+        w.Append(", 'ARRAY<STRING>')");
     }
 
     /// <summary>
@@ -537,6 +546,24 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     }
 
     // --- Comprehensions ---
+
+    /// <summary>
+    /// True: a comprehension is <c>exists()</c>, <c>forall()</c>, <c>filter()</c> or
+    /// <c>transform()</c> of the list (conformance SPEC.md, "Comprehensions on Spark"). A
+    /// subquery over <c>EXPLODE(L) AS x</c> does not run: <c>x</c> names the table, whose column
+    /// is <c>col</c>, and <c>L</c> may not be a column of the outer row.
+    /// </summary>
+    public override bool WritesComprehensionsAsHigherOrderFunctions => true;
+
+    /// <summary><c>function(L, x -&gt; body)</c>; the lambda sees the outer row and the lambdas around it.</summary>
+    public override void WriteHigherOrderFunction(StringBuilder w, string function, SqlWriter writeList, string iterVar, SqlWriter writeBody)
+    {
+        w.Append(function).Append('(');
+        writeList();
+        w.Append(", ").Append(iterVar).Append(" -> ");
+        writeBody();
+        w.Append(')');
+    }
 
     public override void WriteUnnest(StringBuilder w, SqlWriter writeSource)
     {
