@@ -51,7 +51,15 @@ public class Cel2SqlTimestampNormalizationTest
     [InlineData("timestamp(created_at) == created_at", TestDialects.Spark, "created_at = created_at")]
     [InlineData("timestamp(created_at).getHours() == 1", TestDialects.MySql, "EXTRACT(HOUR FROM created_at) = 1")]
     [InlineData(@"timestamp(created_at + duration(""1h"")).getHours() == 1", TestDialects.PostgreSql,
-        "EXTRACT(HOUR FROM created_at + INTERVAL '1 HOUR') = 1")]
+        "EXTRACT(HOUR FROM (created_at + INTERVAL '1 HOUR')) = 1")]
+    // The call grouped an operator argument, and the parentheses keep that grouping: without them
+    // the right-hand subtraction was created_at - updated_at + INTERVAL '1 HOUR'.
+    [InlineData(@"created_at - timestamp(updated_at + duration(""1h"")) > duration(""0s"")", TestDialects.PostgreSql,
+        "created_at - (updated_at + INTERVAL '1 HOUR') > INTERVAL '0 HOUR'")]
+    [InlineData(@"created_at - timestamp(updated_at + duration(""1h"")) > duration(""0s"")", TestDialects.MySql,
+        "created_at - (updated_at + INTERVAL 1 HOUR) > INTERVAL 0 HOUR")]
+    [InlineData(@"timestamp(age > 1 ? created_at : updated_at) == created_at", TestDialects.PostgreSql,
+        "(CASE age > 1 WHEN TRUE THEN created_at WHEN FALSE THEN updated_at END) = created_at")]
     [InlineData(@"timestamp(created_at + duration(""1s"")) == timestamp(""2024-01-01T00:20:01.100Z"")", TestDialects.Sqlite,
         "julianday(created_at, '+1 seconds') = julianday('2024-01-01T00:20:01.100Z')")]
     [InlineData(@"timestamp(timestamp(created_at - duration(""1h"")) + duration(""2h"")) - duration(""1s"") > created_at",
@@ -59,7 +67,7 @@ public class Cel2SqlTimestampNormalizationTest
     [InlineData(@"timestamp(timestamp(""2024-01-01T00:20:00.1Z"")) < created_at", TestDialects.Sqlite,
         "julianday('2024-01-01T00:20:00.1Z') < julianday(created_at)")]
     [InlineData(@"timestamp(created_at + duration(""1s"")).getMilliseconds() == 100", TestDialects.Sqlite,
-        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+1 seconds')), 4) AS INTEGER) = 100")]
+        "CAST(substr(strftime('%f', (strftime('%Y-%m-%d %H:%M:%f', created_at, '+1 seconds'))), 4) AS INTEGER) = 100")]
     public void TimestampOfATimestamp_IsItsArgument(string cel, string dialect, string expectedSql) =>
         Convert(cel, dialect).Should().Be(expectedSql);
 

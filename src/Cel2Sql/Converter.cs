@@ -4001,8 +4001,23 @@ internal sealed class Converter
         {
             // timestamp(ts) of a timestamp is ts, written alone on every dialect: a cast is not
             // the identity everywhere, as MySQL's CAST(x AS DATETIME) rounds the fraction and
-            // SQLite's datetime(x) drops it (conformance SPEC.md, "Timestamp literals").
+            // SQLite's datetime(x) drops it (conformance SPEC.md, "Timestamp literals"). The
+            // call grouped its argument, so an operator keeps that grouping in parentheses, as
+            // the Go library does: created_at - timestamp(updated_at + d) is
+            // created_at - (updated_at + d).
+            bool grouped = arg.Kind == CelExprKind.Call && arg.Call().Function != INDEX
+                && IsBinaryOrTernaryOperator(arg.Call().Function);
+            if (!grouped)
+            {
+                Visit(arg);
+                return;
+            }
+            _str.Append('(');
+            long savedGroupStart = _groupStartId;
+            _groupStartId = arg.Id;
             Visit(arg);
+            _groupStartId = savedGroupStart;
+            _str.Append(')');
             return;
         }
         _dialect.WriteTimestampCast(_str, () => Visit(arg));

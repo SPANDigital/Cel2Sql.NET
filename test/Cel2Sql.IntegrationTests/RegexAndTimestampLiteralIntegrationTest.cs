@@ -135,11 +135,54 @@ public abstract class RegexAndTimestampLiteralIntegrationTestBase
         },
     };
 
+    /// <summary>
+    /// A right-hand subtraction of <c>timestamp(x + d)</c>: the identity cast is written as its
+    /// argument alone, and keeps the grouping the call gave it, <c>created_at - (updated_at -
+    /// INTERVAL '2400 HOUR')</c>; without the parentheses it was <c>created_at - updated_at -
+    /// INTERVAL ...</c>, which selected row 4 too. created_at is 2024-01-01 10:00, 2024-01-01
+    /// 00:30, 2023-12-31 23:30 and 2024-06-01 12:00 on rows 1 to 4, updated_at 2024-05-01 08:00:07
+    /// on each.
+    /// </summary>
+    public static IEnumerable<object[]> GroupedIdentityCastCases() => new[]
+    {
+        new object[]
+        {
+            "created_at - timestamp(updated_at - duration(\"2400h\")) < duration(\"0s\")",
+            new long[] { 1, 2, 3 },
+        },
+    };
+
+    /// <summary>The <c>default</c> columns with the SQL date types, for <c>interval()</c> on a timestamp column.</summary>
+    private static readonly Cel2Sql.Cel.CelEnvironment IntervalEnv = Cel2Sql.Cel.CelEnvironment.NewBuilder()
+        .AddSqlDateTypes()
+        .AddVariable("updated_at", Cel2Sql.Cel.CelVarType.Timestamp)
+        .AddVariable("created_at", Cel2Sql.Cel.CelVarType.Timestamp)
+        .Build();
+
+    /// <summary>
+    /// An interval on a timestamp column, outside a comparison, keeps the column's fraction: on
+    /// SQLite <c>datetime(updated_at, '+'||1||' hours')</c> dropped it, so the milliseconds were 0
+    /// (conformance SPEC.md, "Intervals", "Outside a comparison on SQLite"). updated_at is
+    /// 08:00:07.1, .12, 07 and .123 on rows 1 to 4 and NULL elsewhere.
+    /// </summary>
+    public static IEnumerable<object[]> TimestampIntervalCases() => new[]
+    {
+        new object[] { "(updated_at + interval(1, HOUR)).getMilliseconds() == 123", new long[] { 4 } },
+        new object[] { "(updated_at - interval(30, MINUTE) + interval(1, DAY)).getMilliseconds() == 120", new long[] { 2 } },
+    };
+
+    protected void AssertSelectsWithIntervals(string cel, long[] expected) =>
+        AssertSelects(cel, expected, IntervalEnv.Compile(cel), o => o.WithDialect(ConformanceRunner.Implemented[_engine.Name]));
+
     protected void AssertSelects(string cel, long[] expected)
     {
         SuiteEnvironment spec = ConformanceSuite.Instance.Environments["default"];
-        var ast = ConformanceEnvironments.Build(spec, false).Compile(cel);
-        var options = ConformanceEnvironments.Options(spec, ConformanceRunner.Implemented[_engine.Name]);
+        AssertSelects(cel, expected, ConformanceEnvironments.Build(spec, false).Compile(cel),
+            ConformanceEnvironments.Options(spec, ConformanceRunner.Implemented[_engine.Name]));
+    }
+
+    private void AssertSelects(string cel, long[] expected, Cel2Sql.Cel.CelAst ast, Action<ConvertOptions> options)
+    {
 
         string sql = Cel2SqlConverter.Convert(ast, options);
         _engine.QueryIds("SELECT id FROM people WHERE " + sql, null).Order()
@@ -171,6 +214,14 @@ public sealed class PostgresRegexAndTimestampLiteralIntegrationTest
     [Theory]
     [MemberData(nameof(NonLiteralTimestampStringCases))]
     public void NonLiteralTimestampString(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(TimestampIntervalCases))]
+    public void TimestampInterval(string cel, long[] expected) => AssertSelectsWithIntervals(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(GroupedIdentityCastCases))]
+    public void GroupedIdentityCast(string cel, long[] expected) => AssertSelects(cel, expected);
 }
 
 public sealed class MySqlRegexAndTimestampLiteralIntegrationTest
@@ -193,6 +244,10 @@ public sealed class MySqlRegexAndTimestampLiteralIntegrationTest
     [Theory]
     [MemberData(nameof(NonLiteralTimestampStringCases))]
     public void NonLiteralTimestampString(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(TimestampIntervalCases))]
+    public void TimestampInterval(string cel, long[] expected) => AssertSelectsWithIntervals(cel, expected);
 }
 
 public sealed class SqliteRegexAndTimestampLiteralIntegrationTest
@@ -211,6 +266,10 @@ public sealed class SqliteRegexAndTimestampLiteralIntegrationTest
     [Theory]
     [MemberData(nameof(NonLiteralTimestampStringCases))]
     public void NonLiteralTimestampString(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(TimestampIntervalCases))]
+    public void TimestampInterval(string cel, long[] expected) => AssertSelectsWithIntervals(cel, expected);
 }
 
 public sealed class DuckDbRegexAndTimestampLiteralIntegrationTest
@@ -233,4 +292,12 @@ public sealed class DuckDbRegexAndTimestampLiteralIntegrationTest
     [Theory]
     [MemberData(nameof(NonLiteralTimestampStringCases))]
     public void NonLiteralTimestampString(string cel, long[] expected) => AssertSelects(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(TimestampIntervalCases))]
+    public void TimestampInterval(string cel, long[] expected) => AssertSelectsWithIntervals(cel, expected);
+
+    [Theory]
+    [MemberData(nameof(GroupedIdentityCastCases))]
+    public void GroupedIdentityCast(string cel, long[] expected) => AssertSelects(cel, expected);
 }

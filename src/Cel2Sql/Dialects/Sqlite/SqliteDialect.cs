@@ -456,10 +456,19 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// <summary>
     /// <c>date(x, modifier)</c>, <c>time(x, modifier)</c> or <c>datetime(x, modifier)</c> by
     /// <paramref name="dateType"/>, the modifier negated for <c>-</c>. A datetime with a fraction
-    /// of a second keeps it (see <see cref="WriteModified"/>).
+    /// of a second keeps it (see <see cref="WriteModified"/>). A CEL timestamp moved by an
+    /// interval is <see cref="WriteTimestampArithmetic"/>,
+    /// <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>, as a timestamp moved by a duration is:
+    /// <c>datetime(x, m)</c> would drop the column's fraction of a second (conformance SPEC.md,
+    /// "Intervals", "Outside a comparison on SQLite").
     /// </summary>
     public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)
     {
+        if (dateType == "TIMESTAMP")
+        {
+            WriteTimestampArithmetic(w, op, writeDate, writeInterval);
+            return;
+        }
         string function = dateType switch
         {
             Cel.SqlTypes.DateName => "date",
