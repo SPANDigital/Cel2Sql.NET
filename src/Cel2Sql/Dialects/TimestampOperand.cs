@@ -21,7 +21,12 @@ namespace Cel2Sql.Dialects;
 /// <c>s</c> alone, so that a dialect may read the text itself rather than its timestamp cast
 /// (SQLite's <c>datetime(s)</c> drops a fraction of a second); otherwise null.
 /// </param>
-public sealed record TimestampOperand(SqlWriter Write, string? Literal, IReadOnlyList<TimestampMove> Moves, SqlWriter? WriteString = null);
+/// <param name="WriteSeconds">
+/// Where the timestamp is <c>timestamp(n)</c> of an int <c>n</c> (seconds since the Unix epoch),
+/// writes <c>n</c> alone, so that a dialect may write its own form of it (SQLite
+/// <c>julianday(n, 'unixepoch')</c>); otherwise null.
+/// </param>
+public sealed record TimestampOperand(SqlWriter Write, string? Literal, IReadOnlyList<TimestampMove> Moves, SqlWriter? WriteString = null, SqlWriter? WriteSeconds = null);
 
 /// <summary>A duration or an interval added to or subtracted from a timestamp in a <see cref="TimestampOperand"/>.</summary>
 /// <param name="Op"><c>+</c> or <c>-</c>.</param>

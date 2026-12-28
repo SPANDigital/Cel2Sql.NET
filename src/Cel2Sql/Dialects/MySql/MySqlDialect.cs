@@ -197,6 +197,16 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// ISO 8601 string, with warning 1292 for the <c>Z</c>, which strict mode makes an error in
     /// <c>UPDATE</c>, <c>DELETE</c> and <c>INSERT ... SELECT</c>.
     /// </summary>
+    /// <summary><c>FROM_UNIXTIME(n)</c> (conformance SPEC.md, "Timestamps from numbers").</summary>
+    /// <summary>
+    /// False: MySQL has no interval value (<c>INTERVAL 10 SECOND &gt; INTERVAL 9 SECOND</c> is a
+    /// syntax error), and <c>updated_at - created_at</c> is a number made of the digits of each value.
+    /// </summary>
+    public override bool HasIntervalValues => false;
+
+    public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
+        WriteFunctionOf(w, "FROM_UNIXTIME", writeSeconds);
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");

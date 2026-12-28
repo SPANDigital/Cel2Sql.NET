@@ -136,6 +136,10 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(")::bigint");
     }
 
+    /// <summary><c>to_timestamp(n)</c> (conformance SPEC.md, "Timestamps from numbers").</summary>
+    public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
+        WriteFunctionOf(w, "to_timestamp", writeSeconds);
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");

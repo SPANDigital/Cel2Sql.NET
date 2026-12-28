@@ -437,7 +437,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > NULL for a NULL string, as CEL fails on `null.split()`, so it takes no `COALESCE(..., 0)`:
 > `CARDINALITY(regexp_split_to_array(name, '***=' || ' '))` on PostgreSQL (`ARRAY_LENGTH(a, 1)` is
 > NULL for an empty array), `array_length(STRING_SPLIT(...))` on DuckDB, `ARRAY_LENGTH(SPLIT(...))` on
-> BigQuery and `size(split(...))` on Spark (conformance SPEC.md, "Splitting a string"). On
+> BigQuery and `array_size(split(...))` on Spark (conformance SPEC.md, "Splitting a string"). On
 > PostgreSQL the split is `regexp_split_to_array(s, '***=' || d)`: the director `***=` makes the
 > delimiter a literal string, `"".split(d)` is `{""}` and an empty delimiter splits into
 > characters, as in CEL (`STRING_TO_ARRAY` gave `{}` and `{s}`).
@@ -519,6 +519,24 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > (`duration("1ns")` was `INTERVAL 0 SECOND`, which adds nothing), and on SQLite, which computes a
 > time to the millisecond, one that is not a whole number of milliseconds (`'+0.0015 seconds'` is
 > added as 2 milliseconds).
+>
+> A duration outside timestamp arithmetic (either side of `duration("10s") > duration("9s")`, a
+> duration plus or minus a duration) and the difference of two timestamps, `updated_at - created_at`,
+> are intervals on PostgreSQL, DuckDB, BigQuery and Spark, and throw ("Unsupported dialect
+> feature") on MySQL, SQLite and OpenSearch, which have no interval value (conformance SPEC.md,
+> "Durations outside timestamp arithmetic"; `IDialect.HasIntervalValues`). This is decided from the
+> checked types of each operator's own operands: `updated_at - (created_at + duration("1h"))` is a
+> difference of two timestamps, written `updated_at - (created_at + INTERVAL '1 HOUR')` with its
+> parentheses. On SQLite, subtracting a move whose modifier has no sign to flip, such as
+> `created_at - (adult ? interval(1, HOUR) : interval(2, HOUR))`, throws too.
+>
+> `timestamp(n)` of an int, a literal or any int expression (`size(l)`, `ts.getFullYear()`), is the
+> instant `n` seconds after the Unix epoch (conformance SPEC.md, "Timestamps from numbers"):
+> `to_timestamp(n)` on PostgreSQL and DuckDB, `FROM_UNIXTIME(n)` on MySQL and OpenSearch,
+> `datetime(n, 'unixepoch')` on SQLite (`julianday(n, 'unixepoch')` in a comparison),
+> `TIMESTAMP_SECONDS(n)` on BigQuery and `CAST(n AS TIMESTAMP)` on Spark
+> (`IDialect.WriteTimestampFromSeconds`). Until the conformance suite v0.20.0 it was the cast of a
+> string, which fails or is NULL everywhere but Spark.
 > A computed list index on SQLite is in parentheses inside the JSON path,
 > `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 
@@ -627,7 +645,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
 | List membership | `= ANY(...)` | `JSON_OVERLAPS(JSON_ARRAY(x), ...)`; a JSON value `v MEMBER OF(...)` | `IN (SELECT value FROM json_each(...))` | `= ANY(...)` | `IN UNNEST(...)` | `array_contains()` | `IN (...)` |
-| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | none: higher-order functions `exists(a, x -> p)`, `forall(a, x -> p)`, `size(filter(a, x -> p)) = 1`, `transform(a, x -> e)`, `filter(a, x -> p)`; a JSON array `from_json(a, 'ARRAY<STRING>')` | none: `exists()` only, as `field = v`, an `OR` over a literal list or `nested(list.f, list) = v`; `all`, `exists_one`, `map`, `filter` unsupported |
+| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | none: higher-order functions `exists(a, x -> p)`, `forall(a, x -> p)`, `array_size(filter(a, x -> p)) = 1`, `transform(a, x -> e)`, `filter(a, x -> p)`; a JSON array `from_json(a, 'ARRAY<STRING>')` | none: `exists()` only, as `field = v`, an `OR` over a literal list or `nested(list.f, list) = v`; `all`, `exists_one`, `map`, `filter` unsupported |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | unsupported (throws; `LENGTH` counts bytes) |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
 | Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` | unsupported (throws) |
@@ -717,10 +735,16 @@ columns"; `IDialect.WriteNullSafeComparison`):
 
 A NULL list column is CEL's `null` too, on which every operation fails ("NULL list columns"):
 `size(list)` takes no `COALESCE` (`CARDINALITY(x)`, `JSON_LENGTH(x)`, `json_array_length(x)`,
-`array_length(x)`, `ARRAY_LENGTH(x)`, `size(x)`); `all()` is guarded,
+`array_length(x)`, `ARRAY_LENGTH(x)`, `array_size(x)`); `all()` is guarded,
 `CASE WHEN list IS NOT NULL THEN ... END`, wherever it is, and `exists()`, `exists_one()` and,
-on SQLite and DuckDB, membership away from the top. BigQuery stores no NULL array and is never
-guarded. A boolean expression that is not a column compared with `true` or `false` is
+on SQLite and DuckDB, membership away from the top. `size()` of `map()` or `filter()` of a list
+column (through any chain of them, `size(l.filter(x, p).map(y, e))`, and of a list column of a
+row-typed variable, `t.arr`) is guarded too on PostgreSQL, MySQL, SQLite and DuckDB, since the
+subquery over a NULL list is an empty list of length 0. BigQuery stores no NULL array and is never
+guarded. On Spark every list length is `array_size(x)`, NULL for a NULL array whatever the
+settings (`size()` is -1 without ANSI mode, so `size(l) < 1` selected a NULL list; needs Spark
+3.3), and Spark's comprehensions take no list guard; until the conformance suite v0.20.0 it was
+`size(x)`, and `COALESCE(size(x), 0)` for a computed list. A boolean expression that is not a column compared with `true` or `false` is
 `(e) != TRUE` wherever it is and `(e) = TRUE` below the top ("Comparisons with true and
 false"); a boolean column keeps `IS TRUE` and the like. Below the top, membership in a list read
 from a JSON key is `COALESCE(..., FALSE)` inside its guard on PostgreSQL, BigQuery and Spark,
@@ -806,7 +830,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.19.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.19.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.20.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.20.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

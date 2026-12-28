@@ -171,7 +171,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
-    /// <summary><c>size(x)</c>, as for a split: NULL for a NULL list (ANSI mode), 0 for an empty one.</summary>
+    /// <summary><c>array_size(x)</c>, as for a split: NULL for a NULL list, 0 for an empty one.</summary>
     public override void WriteListLength(StringBuilder w, SqlWriter writeExpr) => WriteSplitLength(w, writeExpr);
 
     /// <summary>True: <c>array_contains(NULL, v)</c> is NULL.</summary>
@@ -188,20 +188,22 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
             throw ConversionException.Of("Unsupported feature",
                 "Spark dialect does not support multi-dimensional array length (dimension=" + dimension + ")");
         }
-        // Spark size() returns -1 for null; COALESCE collapses to 0 to match cel2sql semantics.
-        w.Append("COALESCE(size(");
+        // Every list length on Spark is array_size(), NULL for a NULL array whatever the
+        // settings, where size() is -1 without ANSI mode (spark.sql.legacy.sizeOfNull);
+        // CEL fails on a NULL list (conformance SPEC.md, "NULL list columns"). Needs Spark 3.3.
+        w.Append("array_size(");
         writeExpr();
-        w.Append("), 0)");
+        w.Append(')');
     }
 
     /// <summary>
-    /// <c>size(x)</c>: the length of the split of a NULL string is NULL with ANSI mode (-1 with
-    /// <c>spark.sql.legacy.sizeOfNull</c>), where the <c>COALESCE</c> of
-    /// <see cref="WriteArrayLength"/> made it 0 (conformance SPEC.md, "Splitting a string").
+    /// <c>array_size(x)</c>: the length of the split of a NULL string is NULL whatever the
+    /// settings, where <c>size()</c> is -1 with <c>spark.sql.legacy.sizeOfNull</c>
+    /// (conformance SPEC.md, "Splitting a string", "NULL list columns").
     /// </summary>
     public override void WriteSplitLength(StringBuilder w, SqlWriter writeSplit)
     {
-        w.Append("size(");
+        w.Append("array_size(");
         writeSplit();
         w.Append(')');
     }
@@ -269,13 +271,13 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
-    /// <c>size(from_json(x, 'ARRAY&lt;STRING&gt;'))</c>, without COALESCE, which would make a
-    /// missing list 0 (conformance SPEC.md, "Missing keys and JSON null"); <c>size(NULL)</c> is
-    /// NULL with ANSI mode, the default from Spark 4.0.
+    /// <c>array_size(from_json(x, 'ARRAY&lt;STRING&gt;'))</c>, without COALESCE, which would make a
+    /// missing list 0 (conformance SPEC.md, "Missing keys and JSON null"); <c>array_size(NULL)</c>
+    /// is NULL whatever the settings.
     /// </summary>
     public override void WriteJsonArrayLength(StringBuilder w, bool isJsonb, SqlWriter writeExpr)
     {
-        w.Append("size(from_json(");
+        w.Append("array_size(from_json(");
         writeExpr();
         w.Append(", 'ARRAY<STRING>'))");
     }

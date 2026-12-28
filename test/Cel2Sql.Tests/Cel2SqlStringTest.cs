@@ -90,7 +90,7 @@ public class Cel2SqlStringTest
     [InlineData("size(name.split(\" \")) < 1", TestDialects.BigQuery,
         "ARRAY_LENGTH(SPLIT(name, ' ')) < 1")]
     [InlineData("size(name.split(\" \")) < 1", TestDialects.Spark,
-        "size(split(name, ' ')) < 1")]
+        "array_size(split(name, ' ')) < 1")]
     public void SplitSizeTakesNoCoalesce(string cel, string dialect, string expected) =>
         Cel2SqlConverter.Convert(CelTestEnv.Compile(SplitEnv, cel), o => o.WithDialect(TestDialects.Get(dialect)))
             .Should().Be(expected);
