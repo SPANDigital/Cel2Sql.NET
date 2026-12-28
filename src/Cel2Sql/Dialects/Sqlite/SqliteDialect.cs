@@ -119,6 +119,17 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
+    /// <c>datetime(n, 'unixepoch')</c>: without the modifier SQLite reads the number as a Julian
+    /// day number (conformance SPEC.md, "Timestamps from numbers").
+    /// </summary>
+    public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds)
+    {
+        w.Append("datetime(");
+        writeSeconds();
+        w.Append(", 'unixepoch')");
+    }
+
+    /// <summary>
     /// <c>datetime(s)</c> for a whole second, or a fraction of zeros only, whose text then
     /// equals a whole second stored without a fraction; <c>strftime('%Y-%m-%d %H:%M:%f', s)</c>
     /// for a fraction of one to three digits, which <c>datetime()</c> drops; and an
@@ -178,7 +189,16 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             CheckLiteralFraction(operand.Literal);
         }
         w.Append("julianday(");
-        (operand.WriteString ?? operand.Write)();
+        if (operand.WriteSeconds != null)
+        {
+            // timestamp(n) of an int: julianday(n, 'unixepoch', m...).
+            operand.WriteSeconds();
+            w.Append(", 'unixepoch'");
+        }
+        else
+        {
+            (operand.WriteString ?? operand.Write)();
+        }
         foreach (TimestampMove move in operand.Moves)
         {
             w.Append(", ");
@@ -357,6 +377,9 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// (conformance SPEC.md, "Durations finer than a dialect keeps").
     /// </summary>
     public override long DurationResolutionNanos => 1_000_000L;
+
+    /// <summary>False: a duration is a modifier, which compares as text, and the difference of two timestamps subtracts their text.</summary>
+    public override bool HasIntervalValues => false;
 
     /// <summary>
     /// A <c>datetime()</c> modifier, <c>'+90 seconds'</c>, <c>'-1 hours'</c>. SQLite has no
@@ -662,29 +685,66 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// Flips the sign of the <c>datetime()</c> modifier that begins at offset
     /// <paramref name="start"/> in <paramref name="w"/>. Modifiers are written by
     /// <see cref="WriteDuration"/> and <see cref="WriteInterval"/>, which open with a quote
-    /// followed by an explicit sign, or, for an interval of a value that is not an unsigned
-    /// integer, with that value in parentheses.
+    /// followed by an explicit sign (<c>'+1 hours'</c>, <c>'+'||n||' months'</c>), or, for an
+    /// interval of a value that is not an unsigned integer, with that value in parentheses
+    /// (<c>(q)||' months'</c>). Any other modifier, such as a conditional choosing between two
+    /// intervals, has no sign to flip, and fails with "Unsupported dialect feature" rather than
+    /// moving the timestamp the wrong way.
     /// </summary>
     private static void NegateModifier(StringBuilder w, int start)
     {
-        if (w.Length > start && w[start] == '(')
+        if (w.Length - start >= 2 && w[start] == '\'' && (w[start + 1] == '+' || w[start + 1] == '-'))
+        {
+            w[start + 1] = w[start + 1] == '+' ? '-' : '+';
+            return;
+        }
+        if (IsParenthesizedIntervalModifier(w, start))
         {
             // (n)||' months' from WriteInterval: -(n)||' months', the unary minus binding first.
             w.Insert(start, '-');
             return;
         }
-        if (w.Length - start < 2 || w[start] != '\'')
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "subtracting this duration or interval is not supported in the sqlite dialect: "
+            + "its modifier has no sign to flip: " + w.ToString(start, w.Length - start));
+    }
+
+    /// <summary>
+    /// Whether the SQL from <paramref name="start"/> to the end of <paramref name="w"/> is
+    /// <c>(q)||' unit'</c> as <see cref="WriteInterval"/> writes it: a parenthesis that closes
+    /// right before <c>||' </c>, and a quoted unit to the end.
+    /// </summary>
+    private static bool IsParenthesizedIntervalModifier(StringBuilder w, int start)
+    {
+        if (w.Length - start < 2 || w[start] != '(')
         {
-            return;
+            return false;
         }
-        if (w[start + 1] == '+')
+        int depth = 0;
+        bool inQuote = false;
+        for (int i = start; i < w.Length; i++)
         {
-            w[start + 1] = '-';
+            char ch = w[i];
+            if (ch == '\'')
+            {
+                inQuote = !inQuote;
+            }
+            else if (inQuote)
+            {
+                continue;
+            }
+            else if (ch == '(')
+            {
+                depth++;
+            }
+            else if (ch == ')' && --depth == 0)
+            {
+                string rest = w.ToString(i + 1, w.Length - i - 1);
+                return rest.StartsWith("||' ", StringComparison.Ordinal) && rest.EndsWith("s'", StringComparison.Ordinal)
+                    && rest.IndexOf('\'', 4) == rest.Length - 1;
+            }
         }
-        else if (w[start + 1] == '-')
-        {
-            w[start + 1] = '+';
-        }
+        return false;
     }
 
     // --- String Functions ---

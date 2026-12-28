@@ -24,7 +24,7 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     [Theory]
     // Each of \^$.|?*+()[]{} gets a backslash; Spark's string literal then doubles each backslash.
     [InlineData(@"name.split(""a|b"", 2)", @"split(name, 'a\\|b', 2)")]
-    [InlineData(@"name.split(""\\"").size()", @"size(split(name, '\\\\'))")]
+    [InlineData(@"name.split(""\\"").size()", @"array_size(split(name, '\\\\'))")]
     [InlineData(@"name.split(""[x]{2}"")[0]", @"split(name, '\\[x\\]\\{2\\}')[0]")]
     [InlineData(@"name.split(""--"")[0]", @"split(name, '--')[0]")]
     public void Spark_LiteralDelimiterIsQuoted(string cel, string expectedSql) =>
@@ -50,7 +50,7 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     [Fact]
     public void Spark_LimitOfZeroOrOne_TakesAnyDelimiter() =>
         Convert("name.split(pattern, 1).size() == 1", TestDialects.Spark)
-            .Should().Be("size(CASE WHEN name IS NOT NULL THEN array(name) END) = 1");
+            .Should().Be("array_size(CASE WHEN name IS NOT NULL THEN array(name) END) = 1");
 
     /// <summary>The other dialects take the delimiter as text.</summary>
     [Fact]
@@ -208,7 +208,8 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     /// <summary>
     /// In a comparison on SQLite <c>timestamp(x)</c> of a dyn value, such as a field of a JSON
     /// map, is <c>julianday(x)</c> like that of a string, as <c>datetime(x)</c> would drop its
-    /// fraction; outside a comparison, and for a number, it keeps <c>datetime(x)</c>.
+    /// fraction; outside a comparison it keeps <c>datetime(x)</c>. <c>timestamp(n)</c> of an int is
+    /// <c>julianday(n, 'unixepoch')</c> (conformance SPEC.md, "Timestamps from numbers").
     /// </summary>
     [Theory]
     [InlineData(@"timestamp(page.when) == created_at",
@@ -218,7 +219,7 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     [InlineData(@"timestamp(page.when).getHours() == 8",
         "CAST(strftime('%H', datetime(json_extract(page, '$.when'))) AS INTEGER) = 8")]
     [InlineData(@"timestamp(age) == created_at",
-        "julianday(datetime(age)) = julianday(created_at)")]
+        "julianday(age, 'unixepoch') = julianday(created_at)")]
     public void Sqlite_TimestampOfADynValue_ComparesItsText(string cel, string expectedSql) =>
         Cel2SqlConverter.Convert(DynEnv.Compile(cel),
                 o => o.WithDialect(TestDialects.Get(TestDialects.Sqlite)).WithJsonVariables("page"))

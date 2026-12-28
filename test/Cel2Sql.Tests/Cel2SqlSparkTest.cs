@@ -37,7 +37,7 @@ public class Cel2SqlSparkTest
 
         // Arrays: array literal / array_contains / COALESCE(size).
         yield return new object[] { "array_membership", "\"x\" in tags", "array_contains(tags, 'x')" };
-        yield return new object[] { "array_size_method", "string_list.size()", "size(string_list)" };
+        yield return new object[] { "array_size_method", "string_list.size()", "array_size(string_list)" };
 
         // Timestamps: EXTRACT(... FROM ts), with the dayofweek -1 adjustment.
         yield return new object[] { "year", "created_at.getFullYear()", "EXTRACT(YEAR FROM created_at)" };
@@ -165,7 +165,7 @@ public class Cel2SqlSparkTest
     {
         yield return new object[] { "exists_one_under_or",
             "name == \"a\" || string_list.exists_one(x, x == \"b\")",
-            "name = 'a' OR size(filter(string_list, x -> x = 'b')) = 1" };
+            "name = 'a' OR array_size(filter(string_list, x -> x = 'b')) = 1" };
         yield return new object[] { "map_filter_exists",
             "string_list.map(x, x + \"!\").filter(y, y != \"a!\").exists(z, z == name)",
             "exists(filter(transform(string_list, x -> concat(x, '!')), y -> NOT (y <=> 'a!')), z -> z = name)" };
@@ -177,7 +177,7 @@ public class Cel2SqlSparkTest
             "exists(tags, t -> t = name) AND NOT forall(scores, s -> s > 10)" };
         yield return new object[] { "size_of_map",
             "size(scores.map(s, s + 1)) == 3",
-            "size(transform(scores, s -> s + 1)) = 3" };
+            "array_size(transform(scores, s -> s + 1)) = 3" };
     }
 
     [Theory]

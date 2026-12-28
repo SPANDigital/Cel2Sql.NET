@@ -26,6 +26,18 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: <see cref="WriteTimestampCast"/>, whatever the fraction of a second. MySQL and SQLite override.</summary>
     public virtual void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral) =>
         WriteTimestampCast(w, writeLiteral);
+
+    /// <summary>Default: <see cref="WriteTimestampCast"/> (Spark reads the number as seconds).</summary>
+    public virtual void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
+        WriteTimestampCast(w, writeSeconds);
+
+    /// <summary>Writes <c>fn(n)</c>, the form of <see cref="WriteTimestampFromSeconds"/> on most dialects.</summary>
+    protected static void WriteFunctionOf(StringBuilder w, string function, SqlWriter writeArg)
+    {
+        w.Append(function).Append('(');
+        writeArg();
+        w.Append(')');
+    }
     public abstract void WriteArrayLiteralOpen(StringBuilder w);
     public abstract void WriteArrayLiteralClose(StringBuilder w);
     public abstract void WriteArrayLength(StringBuilder w, int dimension, SqlWriter writeExpr);
@@ -483,6 +495,9 @@ public abstract class DialectBase : IDialect
 
     /// <summary>A microsecond. SQLite overrides.</summary>
     public virtual long DurationResolutionNanos => 1_000L;
+
+    /// <summary>True. MySQL, SQLite and OpenSearch override.</summary>
+    public virtual bool HasIntervalValues => true;
 
     /// <summary>Default duration literal: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. PostgreSQL and SQLite override.</summary>
     public virtual void WriteDuration(StringBuilder w, long value, string unit)

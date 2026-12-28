@@ -645,6 +645,12 @@ internal sealed class Converter
         return type != null && type.Kind == CelTypeKind.String;
     }
 
+    /// <summary>Checks if a type is <c>dyn</c>.</summary>
+    private static bool IsDynType(CelTypeRef? type)
+    {
+        return type != null && type.Kind == CelTypeKind.Dyn;
+    }
+
     /// <summary>Checks if a type represents a list/array.</summary>
     private static bool IsListType(CelTypeRef? type)
     {
@@ -1152,6 +1158,7 @@ internal sealed class Converter
         CelCallNode call = expr.Call();
         string fun = call.Function;
 
+        CheckIntervalValues(call, fun);
         bool value = _dialect.ExistsAsFieldPredicate && IsValueOperator(fun);
         bool timestamps = MarkTimestampComparisonOperands(call, fun);
         if (value) _searchValueDepth++;
@@ -1167,6 +1174,45 @@ internal sealed class Converter
                 _timestampComparisonOperands.Remove(call.Args[0].Id);
                 _timestampComparisonOperands.Remove(call.Args[1].Id);
             }
+        }
+    }
+
+    /// <summary>
+    /// Refuses, where the dialect has no interval value (<see cref="IDialect.HasIntervalValues"/>),
+    /// a duration outside timestamp arithmetic: a comparison with an operand typed duration
+    /// (<c>duration("10s") &gt; duration("9s")</c>, <c>updated_at - created_at &gt; d</c>), and the
+    /// difference of two timestamps and a duration plus or minus a duration wherever they are
+    /// (conformance SPEC.md, "Durations outside timestamp arithmetic"). Each is decided from the
+    /// checked types of the call's own operands, never by searching the subtree, so a long chain
+    /// of moves is classified in linear time: <c>updated_at - (created_at + d)</c> is a
+    /// difference of two timestamps, its right operand a timestamp moved by <c>d</c>, never the
+    /// duration of a move.
+    /// </summary>
+    private void CheckIntervalValues(CelCallNode call, string fun)
+    {
+        if (_dialect.HasIntervalValues || call.Target != null || call.Args.Count != 2)
+        {
+            return;
+        }
+        CelTypeRef? lhsType = GetType(call.Args[0]);
+        CelTypeRef? rhsType = GetType(call.Args[1]);
+        if (fun is EQUALS or NOT_EQUALS or LESS or LESS_EQUALS or GREATER or GREATER_EQUALS
+            && (IsDurationType(lhsType) || IsDurationType(rhsType)))
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "a comparison of durations is not supported in the " + _dialect.Name.Value() + " dialect");
+        }
+        if (fun == SUBTRACT && IsTimestampType(lhsType) && IsTimestampType(rhsType))
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "the difference of two timestamps is not supported in the " + _dialect.Name.Value() + " dialect");
+        }
+        // A duration plus or minus a duration is a duration value too; a timestamp moved by a
+        // duration is not (created_at + d1 + d2 is (created_at + d1) + d2).
+        if (fun is ADD or SUBTRACT && IsDurationType(lhsType) && IsDurationType(rhsType))
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "arithmetic on durations is not supported in the " + _dialect.Name.Value() + " dialect");
         }
     }
 
@@ -1369,6 +1415,10 @@ internal sealed class Converter
             if (argType == null || argType.Kind is CelTypeKind.String or CelTypeKind.Dyn or CelTypeKind.Unknown)
             {
                 return new TimestampOperand(write, null, moves, () => Visit(arg));
+            }
+            if (argType.Kind == CelTypeKind.Int)
+            {
+                return new TimestampOperand(write, null, moves, WriteSeconds: () => Visit(arg));
             }
         }
         return new TimestampOperand(write, null, moves);
@@ -1793,8 +1843,10 @@ internal sealed class Converter
         CelTypeRef? lhsType = GetType(lhs);
         CelTypeRef? rhsType = GetType(rhs);
 
-        // String concatenation
-        if (IsStringType(lhsType) && IsStringType(rhsType))
+        // String concatenation. CEL adds a string only to a string, so a dyn operand beside a
+        // string (an element of a list read from JSON, y + "!") is a string too.
+        if ((IsStringType(lhsType) && (IsStringType(rhsType) || IsDynType(rhsType)))
+            || (IsDynType(lhsType) && IsStringType(rhsType)))
         {
             _dialect.WriteStringConcat(_str,
                     () => VisitJsonOperand(expr, lhs, rightOfConcat: false),
@@ -2789,7 +2841,21 @@ internal sealed class Converter
     /// a nullable column with a literal, a parameter or another nullable column.
     /// </summary>
     private bool IsNullSafeComparison(CelExprNode lhs, CelExprNode rhs) =>
-        IsNullableColumn(lhs) ? IsNullSafeOperand(rhs) : IsNullableColumn(rhs) && IsNullSafeOperand(lhs);
+        IsNullableColumn(lhs) ? IsNullSafeOperand(rhs) || IsElementBesideExpression(lhs, rhs)
+            : IsNullableColumn(rhs) && (IsNullSafeOperand(lhs) || IsElementBesideExpression(rhs, lhs));
+
+    /// <summary>
+    /// Where comprehensions are higher-order functions (Spark), whether <paramref name="column"/>,
+    /// a nullable column, is the element of a comprehension and <paramref name="other"/> an
+    /// expression that is not a literal: Spark's <c>exists()</c> is NULL where its predicate is
+    /// NULL on an element, so the element is compared null-safely whatever the other operand is
+    /// (<c>l &lt;=&gt; concat(product.name, '!')</c>; conformance SPEC.md, "Comprehensions on
+    /// Spark").
+    /// </summary>
+    private bool IsElementBesideExpression(CelExprNode column, CelExprNode other) =>
+        _dialect.WritesComprehensionsAsHigherOrderFunctions
+        && column.Kind == CelExprKind.Ident && _comprehensionVars.Contains(column.Ident().Name)
+        && other.Kind != CelExprKind.Constant;
 
     /// <summary>
     /// Writes <c>x == v</c> or <c>x != v</c>, <c>x</c> or <c>v</c> a nullable column, so that a
@@ -2882,6 +2948,49 @@ internal sealed class Converter
         }
         string name = expr.Ident().Name;
         return !_comprehensionVars.Contains(name) && !_jsonVariables.Contains(name) && IsListType(GetType(expr));
+    }
+
+    /// <summary>
+    /// The list <paramref name="expr"/> is computed from, where it is <c>map()</c> or
+    /// <c>filter()</c> of a list, followed through a chain of them
+    /// (<c>l.filter(x, p).map(y, e)</c> is computed from <c>l</c>); otherwise null.
+    /// </summary>
+    private CelExprNode? MapOrFilterSource(CelExprNode expr)
+    {
+        CelExprNode? source = null;
+        while (expr.Kind == CelExprKind.Comprehension
+            && IdentifyComprehension(expr.Comprehension()) is ComprehensionKind.MAP or ComprehensionKind.FILTER)
+        {
+            expr = expr.Comprehension().IterRange;
+            source = expr;
+        }
+        return source;
+    }
+
+    /// <summary>
+    /// Whether the size of <c>map()</c>/<c>filter()</c> of <paramref name="source"/> is guarded:
+    /// a list column (<see cref="IsListColumn"/>), or a list-typed column of a row-typed
+    /// variable that is not held in JSON (<c>t.arr</c>), where the dialect's lists may be NULL.
+    /// </summary>
+    private bool GuardsNullableList(CelExprNode source)
+    {
+        if (!_dialect.ListColumnsMayBeNull)
+        {
+            return false;
+        }
+        if (IsListColumn(source))
+        {
+            return true;
+        }
+        if (source.Kind != CelExprKind.Select || source.Select().TestOnly || !IsListType(GetType(source)))
+        {
+            return false;
+        }
+        CelExprNode operand = source.Select().Operand;
+        return operand.Kind == CelExprKind.Ident
+            && !_comprehensionVars.Contains(operand.Ident().Name)
+            && GetType(operand)?.Kind == CelTypeKind.Struct
+            && !ShouldUseJSONPath(source) && !IsSchemaJSONValue(source);
     }
 
     /// <summary>
@@ -3257,7 +3366,13 @@ internal sealed class Converter
                 _dialect.WriteListLength(_str, () => Visit(target));
                 return;
             }
-            _dialect.WriteArrayLength(_str, dimension, () => Visit(target));
+            // size() of map()/filter() of a list column that may be NULL: the subquery over a
+            // NULL list gives an empty list, whose length is 0, where CEL fails. So it is
+            // NULL there, CASE WHEN <list> IS NOT NULL THEN <size> END, the source found
+            // through any chain of map()/filter() (conformance SPEC.md, "NULL list columns").
+            CelExprNode? source = MapOrFilterSource(target);
+            WriteListColumnGuarded(source ?? target, source != null && GuardsNullableList(source),
+                () => _dialect.WriteArrayLength(_str, dimension, () => Visit(target)));
             return;
         }
 
@@ -4018,6 +4133,13 @@ internal sealed class Converter
             Visit(arg);
             _groupStartId = savedGroupStart;
             _str.Append(')');
+            return;
+        }
+        // timestamp(n) of an int: n seconds after the Unix epoch (conformance SPEC.md,
+        // "Timestamps from numbers"), not the cast of a string.
+        if (GetType(arg)?.Kind == CelTypeKind.Int)
+        {
+            _dialect.WriteTimestampFromSeconds(_str, () => Visit(arg));
             return;
         }
         _dialect.WriteTimestampCast(_str, () => Visit(arg));
@@ -5157,11 +5279,11 @@ internal sealed class Converter
     /// from it <c>exists()</c> is NULL where <c>p</c> is NULL on an element and true on none, as
     /// CEL fails there, so <c>x == v</c> is null-safe.</item>
     /// <item><c>forall(L, x -&gt; p)</c>: <c>p</c> is never at the top.</item>
-    /// <item><c>size(filter(L, x -&gt; p)) = 1</c> for <c>exists_one()</c>. <c>size()</c> of a NULL
-    /// array is -1 (NULL in ANSI mode), so away from the top a list that may be NULL is guarded
-    /// as on the other dialects. Over a list of objects whose predicate reads a field of the
+    /// <item><c>array_size(filter(L, x -&gt; p)) = 1</c> for <c>exists_one()</c>, with no list guard:
+    /// <c>array_size()</c> of a NULL array is NULL whatever the settings (<c>size()</c> was -1
+    /// without ANSI mode). Over a list of objects whose predicate reads a field of the
     /// element (<see cref="JsonElementsOf"/>) it is, wherever it is,
-    /// <c>CASE WHEN forall(L, x -&gt; (p) IS NOT NULL) THEN size(filter(L, x -&gt; p)) = 1 END</c>,
+    /// <c>CASE WHEN forall(L, x -&gt; (p) IS NOT NULL) THEN array_size(filter(L, x -&gt; p)) = 1 END</c>,
     /// NULL unless <c>p</c> is not NULL on every element; the <c>forall()</c> is NULL for a NULL
     /// list, so it takes no guard.</item>
     /// <item><c>transform(L, x -&gt; e)</c> and <c>filter(L, x -&gt; p)</c>.</item>
@@ -5204,20 +5326,18 @@ internal sealed class Converter
                         VisitConditionWithElement(iterVar, predicate, atTop: false);
                         _str.Append(") IS NOT NULL");
                     });
-                    _str.Append(" THEN size(");
+                    _str.Append(" THEN array_size(");
                     _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar,
                         () => VisitConditionWithElement(iterVar, predicate, atTop: false));
                     _str.Append(") = 1 END");
                     break;
                 }
-                ComprehensionForm form = ComprehensionFormOf(comp, kind, top);
-                WriteComprehensionGuarded(range, form with { AnyOf = false }, () =>
-                {
-                    _str.Append("size(");
-                    _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar,
-                        () => VisitConditionWithElement(iterVar, predicate));
-                    _str.Append(") = 1");
-                });
+                // array_size() of a NULL array is NULL whatever the settings, so the list takes
+                // no guard (conformance SPEC.md, "NULL list columns").
+                _str.Append("array_size(");
+                _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar,
+                    () => VisitConditionWithElement(iterVar, predicate));
+                _str.Append(") = 1");
                 break;
             }
             case ComprehensionKind.MAP:
@@ -5827,7 +5947,8 @@ internal sealed class Converter
         bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
             || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child))
             || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child))
-            || IsCompoundUnaryMinusIn(parent, child);
+            || IsCompoundUnaryMinusIn(parent, child)
+            || IsBareComparisonComprehensionIn(parent, child);
         if (!needsParens)
         {
             VisitOperand(parent, child);
@@ -5839,6 +5960,25 @@ internal sealed class Converter
         VisitOperand(parent, child);
         _groupStartId = savedGroupStart;
         _str.Append(')');
+    }
+
+    /// <summary>
+    /// Whether <paramref name="child"/> is an <c>exists_one()</c> that a dialect of higher-order
+    /// functions (Spark) writes as a bare comparison, <c>array_size(filter(L, x -&gt; p)) = 1</c>,
+    /// and <paramref name="parent"/> an operator other than <c>AND</c>, <c>OR</c> and <c>NOT</c>,
+    /// which bind more loosely than <c>=</c>: <c>active = (array_size(...) = 1)</c>. Over a list
+    /// of objects it is a <c>CASE</c>, which needs none.
+    /// </summary>
+    private bool IsBareComparisonComprehensionIn(CelExprNode parent, CelExprNode child)
+    {
+        if (!_dialect.WritesComprehensionsAsHigherOrderFunctions || child.Kind != CelExprKind.Comprehension
+            || parent.Kind != CelExprKind.Call
+            || parent.Call().Function is LOGICAL_AND or LOGICAL_OR or LOGICAL_NOT)
+        {
+            return false;
+        }
+        CelComprehensionNode comp = child.Comprehension();
+        return IdentifyComprehension(comp) == ComprehensionKind.EXISTS_ONE && !JsonElementsOf(comp).HasValue;
     }
 
     /// <summary>

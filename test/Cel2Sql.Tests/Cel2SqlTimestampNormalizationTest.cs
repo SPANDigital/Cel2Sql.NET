@@ -56,7 +56,7 @@ public class Cel2SqlTimestampNormalizationTest
     // the right-hand subtraction was created_at - updated_at + INTERVAL '1 HOUR'.
     [InlineData(@"created_at - timestamp(updated_at + duration(""1h"")) > duration(""0s"")", TestDialects.PostgreSql,
         "created_at - (updated_at + INTERVAL '1 HOUR') > INTERVAL '0 HOUR'")]
-    [InlineData(@"created_at - timestamp(updated_at + duration(""1h"")) > duration(""0s"")", TestDialects.MySql,
+    [InlineData(@"created_at - timestamp(updated_at + duration(""1h"")) > duration(""0s"")", TestDialects.DuckDb,
         "created_at - (updated_at + INTERVAL 1 HOUR) > INTERVAL 0 HOUR")]
     [InlineData(@"timestamp(age > 1 ? created_at : updated_at) == created_at", TestDialects.PostgreSql,
         "(CASE age > 1 WHEN TRUE THEN created_at WHEN FALSE THEN updated_at END) = created_at")]

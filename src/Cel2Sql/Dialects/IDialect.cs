@@ -172,6 +172,15 @@ public interface IDialect
     void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral);
 
     /// <summary>
+    /// Writes <c>timestamp(n)</c> of an int: the instant <c>n</c> seconds after the Unix epoch
+    /// (conformance SPEC.md, "Timestamps from numbers"). PostgreSQL and DuckDB
+    /// <c>to_timestamp(n)</c>, MySQL and OpenSearch <c>FROM_UNIXTIME(n)</c>, SQLite
+    /// <c>datetime(n, 'unixepoch')</c>, BigQuery <c>TIMESTAMP_SECONDS(n)</c>; the default is
+    /// <see cref="WriteTimestampCast"/>, which reads seconds on Spark.
+    /// </summary>
+    void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds);
+
+    /// <summary>
     /// True when a comparison of two timestamps (<c>==</c>, <c>!=</c>, <c>&lt;</c>, <c>&lt;=</c>,
     /// <c>&gt;</c>, <c>&gt;=</c>) compares a value computed from each side rather than the sides
     /// as they are written: the converter then writes each operand through
@@ -334,6 +343,15 @@ public interface IDialect
     /// millisecond, answers a millisecond.
     /// </summary>
     long DurationResolutionNanos { get; }
+
+    /// <summary>
+    /// True when a duration outside timestamp arithmetic is an interval value that compares by
+    /// length: either side of <c>duration("1500ms") &gt; duration("1s")</c>, and
+    /// <c>updated_at - created_at</c>. False on MySQL, SQLite and OpenSearch, which have no such
+    /// value; the converter then refuses both with "Unsupported dialect feature" (conformance
+    /// SPEC.md, "Durations outside timestamp arithmetic").
+    /// </summary>
+    bool HasIntervalValues { get; }
 
     /// <summary>
     /// Writes <c>interval(n, UNIT)</c> (<see cref="Cel.SqlTypes.Interval"/>) in the form the

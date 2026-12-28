@@ -328,6 +328,10 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
         w.Append(") AS LONG)");
     }
 
+    /// <summary><c>FROM_UNIXTIME(n)</c> (conformance SPEC.md, "Timestamps from numbers").</summary>
+    public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
+        WriteFunctionOf(w, "FROM_UNIXTIME", writeSeconds);
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");
@@ -465,6 +469,9 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     /// <c>DATE_ADD(x, INTERVAL n UNIT)</c>, as a timestamp and a duration are.
     /// </summary>
     public override bool DateIntervalArithmeticIsInfix => false;
+
+    /// <summary>False: an interval of microseconds compares wrongly, and there is no <c>-</c> of two timestamps (3.5.0).</summary>
+    public override bool HasIntervalValues => false;
 
     /// <summary>
     /// <c>DATE_ADD(x, i)</c> or <c>DATE_SUB(x, i)</c>; for a time

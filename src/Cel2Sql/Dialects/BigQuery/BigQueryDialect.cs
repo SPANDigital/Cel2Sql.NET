@@ -136,6 +136,10 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><c>TIMESTAMP_SECONDS(n)</c> (conformance SPEC.md, "Timestamps from numbers").</summary>
+    public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
+        WriteFunctionOf(w, "TIMESTAMP_SECONDS", writeSeconds);
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");

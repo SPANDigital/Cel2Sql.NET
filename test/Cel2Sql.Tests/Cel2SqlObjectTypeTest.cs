@@ -215,7 +215,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(filter, TestDialects.BigQuery,
             "ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t IS DISTINCT FROM 'x')) > 0");
         yield return Case(filter, TestDialects.Spark,
-            "size(filter(from_json(product.tags, 'ARRAY<STRING>'), t -> NOT (t <=> 'x'))) > 0");
+            "array_size(filter(from_json(product.tags, 'ARRAY<STRING>'), t -> NOT (t <=> 'x'))) > 0");
     }
 
     [Theory]
