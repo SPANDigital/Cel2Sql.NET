@@ -194,8 +194,8 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     /// <summary>
     /// Opens the form of a timestamp with a fraction of a second: a timestamp literal with one
-    /// (<see cref="WriteTimestampLiteral"/>), and arithmetic on such a value
-    /// (<see cref="WriteModified"/>).
+    /// (<see cref="WriteTimestampLiteral"/>), and arithmetic on a timestamp
+    /// (<see cref="WriteTimestampArithmetic"/>).
     /// </summary>
     private const string FractionalTimestampOpen = "strftime('%Y-%m-%d %H:%M:%f', ";
 
@@ -351,6 +351,14 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     // --- Timestamps ---
 
     /// <summary>
+    /// A millisecond: SQLite computes a time to the millisecond, so
+    /// <c>strftime('%Y-%m-%d %H:%M:%f', '2024-05-01 08:00:07.1', '+0.0015 seconds')</c> is
+    /// <c>07.102</c>, and a duration that is not a whole number of milliseconds fails
+    /// (conformance SPEC.md, "Durations finer than a dialect keeps").
+    /// </summary>
+    public override long DurationResolutionNanos => 1_000_000L;
+
+    /// <summary>
     /// A <c>datetime()</c> modifier, <c>'+90 seconds'</c>, <c>'-1 hours'</c>. SQLite has no
     /// millisecond or microsecond modifier (<c>'+100 milliseconds'</c> makes <c>datetime()</c> and
     /// <c>julianday()</c> return NULL), so a duration of a fraction of a second is a number of
@@ -448,10 +456,19 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// <summary>
     /// <c>date(x, modifier)</c>, <c>time(x, modifier)</c> or <c>datetime(x, modifier)</c> by
     /// <paramref name="dateType"/>, the modifier negated for <c>-</c>. A datetime with a fraction
-    /// of a second keeps it (see <see cref="WriteModified"/>).
+    /// of a second keeps it (see <see cref="WriteModified"/>). A CEL timestamp moved by an
+    /// interval is <see cref="WriteTimestampArithmetic"/>,
+    /// <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>, as a timestamp moved by a duration is:
+    /// <c>datetime(x, m)</c> would drop the column's fraction of a second (conformance SPEC.md,
+    /// "Intervals", "Outside a comparison on SQLite").
     /// </summary>
     public override void WriteDateIntervalArithmetic(StringBuilder w, string op, string dateType, SqlWriter writeDate, SqlWriter writeInterval)
     {
+        if (dateType == "TIMESTAMP")
+        {
+            WriteTimestampArithmetic(w, op, writeDate, writeInterval);
+            return;
+        }
         string function = dateType switch
         {
             Cel.SqlTypes.DateName => "date",
@@ -508,30 +525,45 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
-    /// Writes SQLite timestamp arithmetic using <c>datetime()</c>. SQLite has no interval
-    /// type: a duration is a <c>datetime()</c> modifier such as <c>'+1 hours'</c>, and
-    /// subtracting one means writing the modifier with the opposite sign. Prefixing the
-    /// modifier with another sign does not work, because <c>'-+1 hours'</c> is not a valid
-    /// modifier and makes <c>datetime()</c> return NULL. A timestamp with a fraction of a second
-    /// keeps it (see <see cref="WriteModified"/>).
+    /// Writes SQLite timestamp arithmetic. SQLite has no interval type: a duration is a
+    /// <c>datetime()</c> modifier such as <c>'+1 hours'</c>, and subtracting one means writing the
+    /// modifier with the opposite sign. Prefixing the modifier with another sign does not work,
+    /// because <c>'-+1 hours'</c> is not a valid modifier and makes <c>datetime()</c> return NULL.
+    /// <para>
+    /// The timestamp moved is always <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c>, whatever
+    /// <c>x</c> and <c>m</c> are, and each move is one call, so moves nest: <c>datetime(x, m)</c>
+    /// drops any fraction of a second, the one <c>x</c> holds as well as one <c>m</c> adds, and
+    /// <c>(updated_at + duration("1h")).getMilliseconds()</c> would be 0 (conformance SPEC.md,
+    /// "Durations", "Outside a comparison on SQLite"). This is the form outside a comparison,
+    /// such as the operand of an accessor; in a comparison of two timestamps each side is
+    /// <c>julianday(x, m)</c> instead (<see cref="WriteTimestampComparisonOperand"/>; SPEC.md,
+    /// "Timestamp comparisons on SQLite").
+    /// </para>
     /// </summary>
-    public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur) =>
-        WriteModified(w, "datetime", op, writeTs, writeDur);
+    public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)
+    {
+        w.Append(FractionalTimestampOpen);
+        writeTs();
+        w.Append(", ");
+        int start = w.Length;
+        writeDur();
+        if ("-".Equals(op, StringComparison.Ordinal))
+        {
+            NegateModifier(w, start);
+        }
+        w.Append(')');
+    }
 
     /// <summary>
-    /// Writes <c>function(x, m)</c>, the value <c>x</c> moved by the modifier <c>m</c>, with the
-    /// sign of <c>m</c> flipped for <c>-</c>. <c>datetime()</c> drops a fraction of a second, so
-    /// where the result has one, <c>datetime(x, m)</c> is
+    /// Writes <c>function(x, m)</c>, a date, time or datetime of the <c>sql-date-types</c>
+    /// environment moved by the modifier <c>m</c>, with the sign of <c>m</c> flipped for
+    /// <c>-</c> (conformance SPEC.md, "Intervals"). <c>datetime()</c> drops a fraction of a
+    /// second, so where the result has one, <c>datetime(x, m)</c> is
     /// <c>strftime('%Y-%m-%d %H:%M:%f', x, m)</c> instead: where <c>x</c> is itself written in
-    /// <see cref="FractionalTimestampOpen"/> form (a timestamp literal with a fraction, or
-    /// arithmetic on one), and where <c>m</c> is a duration with a fraction of a second, such as
-    /// <c>'+0.1 seconds'</c> (<see cref="WriteDuration"/>), which <c>datetime()</c> would add and
-    /// then drop (conformance SPEC.md, "Durations"). The result's text then compares as a literal
-    /// with that fraction does (SPEC.md, "Timestamp literals"). Any other <c>x</c> and <c>m</c>
-    /// keep <c>datetime()</c>, as the suite asserts (SPEC.md, "Intervals"). This is the form of
-    /// arithmetic outside a comparison, such as the operand of an accessor; in a comparison of two
-    /// timestamps each side is <c>julianday(x, m)</c> instead
-    /// (<see cref="WriteTimestampComparisonOperand"/>; SPEC.md, "Timestamp comparisons on SQLite").
+    /// <see cref="FractionalTimestampOpen"/> form, and where <c>m</c> is a duration with a
+    /// fraction of a second, such as <c>'+0.1 seconds'</c> (<see cref="WriteDuration"/>). Any
+    /// other <c>x</c> and <c>m</c> keep <c>datetime()</c>, as the suite asserts. A CEL timestamp
+    /// is moved by <see cref="WriteTimestampArithmetic"/> instead.
     /// </summary>
     private static void WriteModified(StringBuilder w, string function, string op, SqlWriter writeValue, SqlWriter writeModifier)
     {

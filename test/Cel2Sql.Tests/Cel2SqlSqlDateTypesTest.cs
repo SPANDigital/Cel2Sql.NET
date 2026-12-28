@@ -194,6 +194,13 @@ public class Cel2SqlSqlDateTypesTest
         // fraction, which datetime() would drop.
         yield return new object[] { TestDialects.Sqlite, "(timestamp(\"2024-01-31T10:00:00.250Z\") + interval(1, MONTH)).getMilliseconds() == 250",
             "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-01-31T10:00:00.250Z'), '+'||1||' months')), 4) AS INTEGER) = 250" };
+        // So does an interval on a timestamp column, whose own fraction datetime(x, m) dropped
+        // (conformance SPEC.md, "Intervals", "Outside a comparison on SQLite"); a datetime of the
+        // SQL date types keeps datetime().
+        yield return new object[] { TestDialects.Sqlite, "(created_at + interval(1, HOUR)).getMilliseconds() == 123",
+            "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+'||1||' hours')), 4) AS INTEGER) = 123" };
+        yield return new object[] { TestDialects.Sqlite, "(created_at - interval(1, HOUR) + interval(30, MINUTE)).getHours() == 1",
+            "CAST(strftime('%H', strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '-'||1||' hours'), '+'||30||' minutes')) AS INTEGER) = 1" };
         yield return new object[] { OpenSearch, timestamp, "DATE_ADD(created_at, INTERVAL 1 MONTH) > created_at" };
 
         // An operand of the infix form keeps the parentheses arithmetic gives it.

@@ -189,11 +189,19 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>CAST(x AS DATETIME(6))</c>: the form of a value known only when the query runs, such
+    /// as a string that is not a literal, keeps up to six digits of a fraction of a second, which
+    /// <c>DATETIME</c>, <c>DATETIME(0)</c>, would round, and compares by value with a whole second
+    /// (conformance SPEC.md, "Timestamp literals"). MySQL reads the <c>T</c> and the <c>Z</c> of an
+    /// ISO 8601 string, with warning 1292 for the <c>Z</c>, which strict mode makes an error in
+    /// <c>UPDATE</c>, <c>DELETE</c> and <c>INSERT ... SELECT</c>.
+    /// </summary>
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");
         writeExpr();
-        w.Append(" AS DATETIME)");
+        w.Append(" AS DATETIME(6))");
     }
 
     /// <summary>
@@ -204,14 +212,9 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteTimestampLiteral(StringBuilder w, string literal, SqlWriter writeLiteral)
     {
-        if (TimestampFraction.Digits(literal) == 0)
-        {
-            WriteTimestampCast(w, writeLiteral);
-            return;
-        }
         w.Append("CAST(");
         writeLiteral();
-        w.Append(" AS DATETIME(6))");
+        w.Append(TimestampFraction.Digits(literal) == 0 ? " AS DATETIME)" : " AS DATETIME(6))");
     }
 
     // --- Arrays ---

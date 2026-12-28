@@ -551,54 +551,81 @@ internal sealed class Converter
     // ========================================================================
 
     /// <summary>
-    /// Main visitor dispatch. Routes to the appropriate VisitXxx method based on expression kind.
+    /// Main visitor dispatch. Counts <paramref name="expr"/> toward the depth limit, runs the
+    /// checks of <see cref="CheckLimits"/>, and writes it: a marked operand of a comparison of two
+    /// timestamps by <see cref="WriteTimestampComparisonOperand"/>, anything else by
+    /// <see cref="VisitKind"/>.
     /// </summary>
     private void Visit(CelExprNode expr)
     {
         _depth++;
         try
         {
-            if (_depth > _maxDepth)
-            {
-                throw ConversionException.Of(
-                        ErrorMessages.ConversionFailed,
-                        "maximum recursion depth " + _maxDepth + " exceeded");
-            }
-            if (_str.Length > _maxOutputLength)
-            {
-                throw ConversionException.Of(
-                        ErrorMessages.ConversionFailed,
-                        "output length exceeds maximum of " + _maxOutputLength + " characters");
-            }
-            _exprAtTop = _nextAtTop;
-            _nextAtTop = false;
-            _exprUnderNot = _nextUnderNot;
-            _nextUnderNot = false;
+            CheckLimits();
+            TakeContextFlags();
             if (_timestampComparisonOperands.Contains(expr.Id))
             {
                 WriteTimestampComparisonOperand(expr);
                 return;
             }
-            CelExprKind kind = expr.Kind;
-            switch (kind)
-            {
-                case CelExprKind.Call: VisitCall(expr); break;
-                case CelExprKind.Comprehension: VisitComprehension(expr); break;
-                case CelExprKind.Constant: VisitConst(expr); break;
-                case CelExprKind.Ident: VisitIdent(expr); break;
-                case CelExprKind.List: VisitList(expr); break;
-                case CelExprKind.Select: VisitSelect(expr); break;
-                case CelExprKind.Struct: VisitStruct(expr); break;
-                case CelExprKind.Map: VisitStructMap(expr); break;
-                default:
-                    throw ConversionException.Of(
-                        ErrorMessages.UnsupportedExpression,
-                        "unsupported expression kind: " + kind);
-            }
+            VisitKind(expr);
         }
         finally
         {
             _depth--;
+        }
+    }
+
+    /// <summary>The checks of <see cref="Visit"/> at the current depth: the depth limit and the output length limit.</summary>
+    private void CheckLimits()
+    {
+        if (_depth > _maxDepth)
+        {
+            throw ConversionException.Of(
+                    ErrorMessages.ConversionFailed,
+                    "maximum recursion depth " + _maxDepth + " exceeded");
+        }
+        if (_str.Length > _maxOutputLength)
+        {
+            throw ConversionException.Of(
+                    ErrorMessages.ConversionFailed,
+                    "output length exceeds maximum of " + _maxOutputLength + " characters");
+        }
+    }
+
+    /// <summary>
+    /// Makes the context the parent set for the node about to be written (at the top of a
+    /// condition, under NOT) the node's own, and clears it for the node's children.
+    /// </summary>
+    private void TakeContextFlags()
+    {
+        _exprAtTop = _nextAtTop;
+        _nextAtTop = false;
+        _exprUnderNot = _nextUnderNot;
+        _nextUnderNot = false;
+    }
+
+    /// <summary>
+    /// Writes <paramref name="expr"/>, which <see cref="Visit"/> has entered (counted toward the
+    /// depth limit and checked), by its kind.
+    /// </summary>
+    private void VisitKind(CelExprNode expr)
+    {
+        CelExprKind kind = expr.Kind;
+        switch (kind)
+        {
+            case CelExprKind.Call: VisitCall(expr); break;
+            case CelExprKind.Comprehension: VisitComprehension(expr); break;
+            case CelExprKind.Constant: VisitConst(expr); break;
+            case CelExprKind.Ident: VisitIdent(expr); break;
+            case CelExprKind.List: VisitList(expr); break;
+            case CelExprKind.Select: VisitSelect(expr); break;
+            case CelExprKind.Struct: VisitStruct(expr); break;
+            case CelExprKind.Map: VisitStructMap(expr); break;
+            default:
+                throw ConversionException.Of(
+                    ErrorMessages.UnsupportedExpression,
+                    "unsupported expression kind: " + kind);
         }
     }
 
@@ -1171,38 +1198,110 @@ internal sealed class Converter
     /// <summary>
     /// Writes <paramref name="expr"/>, a marked operand of a comparison of two timestamps
     /// (<see cref="MarkTimestampComparisonOperands"/>), through
-    /// <see cref="IDialect.WriteTimestampComparisonOperand"/>: the dialect is told whether it is a
-    /// literal, <c>timestamp(s)</c> of a string literal, and the durations or intervals it is
-    /// moved by where it is timestamp arithmetic, <c>x + d</c> or <c>x - d</c>, <c>x</c> itself
-    /// possibly arithmetic or a literal; anything else is written as it otherwise is. The mark is
-    /// lifted while the operand is written, so that writing it as it otherwise is does not come
-    /// back here, and put back after, as an operand may be written more than once.
+    /// <see cref="IDialect.WriteTimestampComparisonOperand"/>. <see cref="Visit"/> has entered
+    /// <paramref name="expr"/>.
+    /// <para>
+    /// The operand is normalized from the top down: a timestamp moved by a duration or an
+    /// interval, <c>x + d</c>, <c>x - d</c> or <c>d + x</c>, gives a move and goes on with
+    /// <c>x</c>, and <c>timestamp(ts)</c> of a timestamp, an identity cast, goes on with
+    /// <c>ts</c>, in any order (<c>timestamp(created_at + d) - e</c>). Each step enters a child of
+    /// the node before it, so it counts one level toward the depth limit and runs the checks of
+    /// <see cref="Visit"/> (<see cref="CheckLimits"/>), as visiting that child would; a move is
+    /// written at the depth of its own parent. What is left is described by
+    /// <see cref="TimestampOperandOf"/>.
+    /// </para>
+    /// <para>
+    /// The mark is lifted while the operand is written, so that writing it as it otherwise is
+    /// does not come back here, and put back after, as an operand may be written more than once.
+    /// </para>
     /// </summary>
     private void WriteTimestampComparisonOperand(CelExprNode expr)
     {
         _timestampComparisonOperands.Remove(expr.Id);
+        int start = _depth;
         try
         {
             var moves = new List<TimestampMove>();
             CelExprNode timestamp = expr;
-            while (TimestampMoveOf(timestamp) is { } split)
+            while (true)
             {
-                moves.Add(split.Move);
-                timestamp = split.Base;
+                CelExprNode next;
+                if (TimestampMoveOf(timestamp) is { } split)
+                {
+                    moves.Add(split.Move);
+                    next = split.Base;
+                }
+                else if (IdentityTimestampCastArg(timestamp) is { } arg)
+                {
+                    next = arg;
+                }
+                else
+                {
+                    break;
+                }
+                timestamp = next;
+                _depth++;
+                CheckLimits();
             }
             moves.Reverse();
             _dialect.WriteTimestampComparisonOperand(_str, TimestampOperandOf(timestamp, moves));
         }
         finally
         {
+            _depth = start;
             _timestampComparisonOperands.Add(expr.Id);
+        }
+    }
+
+    /// <summary>
+    /// The argument <c>ts</c> of <paramref name="expr"/> where it is <c>timestamp(ts)</c> of a
+    /// timestamp, an identity cast; null otherwise.
+    /// </summary>
+    private CelExprNode? IdentityTimestampCastArg(CelExprNode expr)
+    {
+        if (!IsTimestampCall(expr))
+        {
+            return null;
+        }
+        CelExprNode arg = expr.Call().Args[0];
+        return IsTimestampType(GetType(arg)) ? arg : null;
+    }
+
+    /// <summary>Whether <paramref name="expr"/> is <c>timestamp(x)</c>: one argument and no target.</summary>
+    private static bool IsTimestampCall(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call)
+        {
+            return false;
+        }
+        CelCallNode call = expr.Call();
+        return call.Function == TYPE_CONVERT_TIMESTAMP && call.Target == null && call.Args.Count == 1;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="write"/> at depth <paramref name="at"/>, the depth of the node it
+    /// writes or of that node's parent, whatever depth the normalization of
+    /// <see cref="WriteTimestampComparisonOperand"/> has reached when it runs.
+    /// </summary>
+    private void AtDepth(int at, Action write)
+    {
+        int saved = _depth;
+        _depth = at;
+        try
+        {
+            write();
+        }
+        finally
+        {
+            _depth = saved;
         }
     }
 
     /// <summary>
     /// Splits <paramref name="expr"/>, where it is a timestamp plus or minus a duration or an
     /// interval (<c>x + d</c>, <c>x - d</c> or <c>d + x</c>), into <c>x</c> and the move by
-    /// <c>d</c>; null for anything else.
+    /// <c>d</c>; null for anything else. The duration is a child of <paramref name="expr"/>, and
+    /// is visited at the depth of <paramref name="expr"/>, the depth when this is called.
     /// </summary>
     private (CelExprNode Base, TimestampMove Move)? TimestampMoveOf(CelExprNode expr)
     {
@@ -1234,7 +1333,8 @@ internal sealed class Converter
         {
             return null;
         }
-        return (timestamp, new TimestampMove(fun == ADD ? "+" : "-", () => VisitMaybeNested(expr, move)));
+        int at = _depth;
+        return (timestamp, new TimestampMove(fun == ADD ? "+" : "-", () => AtDepth(at, () => VisitMaybeNested(expr, move))));
     }
 
     /// <summary>
@@ -1242,31 +1342,36 @@ internal sealed class Converter
     /// <see cref="IDialect.WriteTimestampComparisonOperand"/>: a literal, <c>timestamp(s)</c> of a
     /// string literal, is written as <c>s</c> alone; anything else as it otherwise is. For
     /// <c>timestamp(s)</c> of any string <c>s</c>, or of a dyn value (a JSON field),
-    /// <see cref="TimestampOperand.WriteString"/> writes <c>s</c> alone too.
+    /// <see cref="TimestampOperand.WriteString"/> writes <c>s</c> alone too. <paramref name="expr"/>
+    /// has been entered already, by <see cref="Visit"/> or by
+    /// <see cref="WriteTimestampComparisonOperand"/>, so it is written by <see cref="VisitKind"/>
+    /// at its own depth, without being counted again.
     /// </summary>
     private TimestampOperand TimestampOperandOf(CelExprNode expr, IReadOnlyList<TimestampMove> moves)
     {
-        if (expr.Kind == CelExprKind.Call)
+        int at = _depth;
+        SqlWriter write = () => AtDepth(at, () =>
         {
-            CelCallNode call = expr.Call();
-            if (call.Function == TYPE_CONVERT_TIMESTAMP && call.Target == null && call.Args.Count == 1)
+            TakeContextFlags();
+            VisitKind(expr);
+        });
+        if (IsTimestampCall(expr))
+        {
+            CelExprNode arg = expr.Call().Args[0];
+            if (arg.Kind == CelExprKind.Constant && arg.Constant().Kind == CelConstantKind.StringValue)
             {
-                CelExprNode arg = call.Args[0];
-                if (arg.Kind == CelExprKind.Constant && arg.Constant().Kind == CelConstantKind.StringValue)
-                {
-                    return new TimestampOperand(() => Visit(arg), arg.Constant().StringValue, moves, () => Visit(arg));
-                }
-                // A string, or a value that may hold one: dyn, such as a field of a JSON map
-                // declared map<string,dyn>, or of no known type. A timestamp, a number (CEL's
-                // seconds since the epoch) and anything else keep the dialect's cast.
-                CelTypeRef? argType = GetType(arg);
-                if (argType == null || argType.Kind is CelTypeKind.String or CelTypeKind.Dyn or CelTypeKind.Unknown)
-                {
-                    return new TimestampOperand(() => Visit(expr), null, moves, () => Visit(arg));
-                }
+                return new TimestampOperand(() => Visit(arg), arg.Constant().StringValue, moves, () => Visit(arg));
+            }
+            // A string, or a value that may hold one: dyn, such as a field of a JSON map
+            // declared map<string,dyn>, or of no known type. A timestamp, a number (CEL's
+            // seconds since the epoch) and anything else keep the dialect's cast.
+            CelTypeRef? argType = GetType(arg);
+            if (argType == null || argType.Kind is CelTypeKind.String or CelTypeKind.Dyn or CelTypeKind.Unknown)
+            {
+                return new TimestampOperand(write, null, moves, () => Visit(arg));
             }
         }
-        return new TimestampOperand(() => Visit(expr), null, moves);
+        return new TimestampOperand(write, null, moves);
     }
 
     /// <summary>
@@ -2605,6 +2710,12 @@ internal sealed class Converter
         CelComprehensionNode comp = arg.Comprehension();
         ComprehensionKind kind = IdentifyComprehension(comp);
         ComprehensionForm form = ComprehensionFormOf(comp, kind, top: false);
+        if (_dialect.WritesComprehensionsAsHigherOrderFunctions)
+        {
+            // Only exists_one() takes a guard or a CASE as a higher-order function
+            // (WriteHigherOrderComprehension).
+            return kind == ComprehensionKind.EXISTS_ONE && (form.Guarded || form.AnyOf);
+        }
         // exists_one()'s any-of is a scalar subquery, in parentheses already.
         return form.Guarded || (form.AnyOf && kind != ComprehensionKind.EXISTS_ONE);
     }
@@ -3129,6 +3240,13 @@ internal sealed class Converter
         }
 
         // Array size
+        if (target.Kind == CelExprKind.Comprehension && _dialect.WritesComprehensionsAsHigherOrderFunctions)
+        {
+            // transform() or filter() of a NULL list is NULL, and so is its size, as CEL fails
+            // (conformance SPEC.md, "Comprehensions on Spark"): no COALESCE.
+            _dialect.WriteSplitLength(_str, () => Visit(target));
+            return;
+        }
         if (IsListType(targetType))
         {
             int dimension = GetArrayDimension(target);
@@ -3755,12 +3873,24 @@ internal sealed class Converter
 
         string durStr = arg.Constant().StringValue;
         DurationComponents dc = ParseDurationString(durStr);
+        long resolution = _dialect.DurationResolutionNanos;
+        if (dc.Nanos % resolution != 0)
+        {
+            // INTERVAL '0 MICROSECOND' would add nothing, and SQLite adds '+0.0015 seconds' as
+            // 2 milliseconds (conformance SPEC.md, "Durations finer than a dialect keeps").
+            throw UnsupportedFeature("duration(\"" + durStr + "\") is finer than the "
+                + _dialect.Name.Value() + " dialect keeps: it must be a whole number of "
+                + (resolution == 1_000L ? "microseconds" : "milliseconds"));
+        }
 
         _dialect.WriteDuration(_str, dc.Value, dc.Unit);
     }
 
-    /// <summary>Represents parsed duration components.</summary>
-    private readonly record struct DurationComponents(long Value, string Unit);
+    /// <summary>
+    /// Parsed duration components: <c>Value</c> in the largest <c>Unit</c> that divides the
+    /// duration, of <c>Nanos</c> nanoseconds, evenly.
+    /// </summary>
+    private readonly record struct DurationComponents(long Value, string Unit, long Nanos);
 
     /// <summary>
     /// Parses a Go-style duration string like "10s", "1h30m", "500ms".
@@ -3816,28 +3946,22 @@ internal sealed class Converter
         // Find the best unit
         if (totalNanos % 3_600_000_000_000L == 0)
         {
-            return new DurationComponents(totalNanos / 3_600_000_000_000L, "HOUR");
+            return new DurationComponents(totalNanos / 3_600_000_000_000L, "HOUR", totalNanos);
         }
         if (totalNanos % 60_000_000_000L == 0)
         {
-            return new DurationComponents(totalNanos / 60_000_000_000L, "MINUTE");
+            return new DurationComponents(totalNanos / 60_000_000_000L, "MINUTE", totalNanos);
         }
         if (totalNanos % 1_000_000_000L == 0)
         {
-            return new DurationComponents(totalNanos / 1_000_000_000L, "SECOND");
+            return new DurationComponents(totalNanos / 1_000_000_000L, "SECOND", totalNanos);
         }
         if (totalNanos % 1_000_000L == 0)
         {
-            return new DurationComponents(totalNanos / 1_000_000L, "MILLISECOND");
+            return new DurationComponents(totalNanos / 1_000_000L, "MILLISECOND", totalNanos);
         }
-        if (totalNanos % 1_000L == 0)
-        {
-            return new DurationComponents(totalNanos / 1_000L, "MICROSECOND");
-        }
-
-        // Fallback to seconds with fractional
-        double seconds = totalNanos / 1_000_000_000.0;
-        return new DurationComponents((long)seconds, "SECOND");
+        // Not a whole number of microseconds: CallDuration refuses it on every dialect.
+        return new DurationComponents(totalNanos / 1_000L, "MICROSECOND", totalNanos);
     }
 
     // ========================================================================
@@ -3871,6 +3995,29 @@ internal sealed class Converter
         if (arg.Kind == CelExprKind.Constant && arg.Constant().Kind == CelConstantKind.StringValue)
         {
             _dialect.WriteTimestampLiteral(_str, arg.Constant().StringValue, () => Visit(arg));
+            return;
+        }
+        if (IsTimestampType(GetType(arg)))
+        {
+            // timestamp(ts) of a timestamp is ts, written alone on every dialect: a cast is not
+            // the identity everywhere, as MySQL's CAST(x AS DATETIME) rounds the fraction and
+            // SQLite's datetime(x) drops it (conformance SPEC.md, "Timestamp literals"). The
+            // call grouped its argument, so an operator keeps that grouping in parentheses, as
+            // the Go library does: created_at - timestamp(updated_at + d) is
+            // created_at - (updated_at + d).
+            bool grouped = arg.Kind == CelExprKind.Call && arg.Call().Function != INDEX
+                && IsBinaryOrTernaryOperator(arg.Call().Function);
+            if (!grouped)
+            {
+                Visit(arg);
+                return;
+            }
+            _str.Append('(');
+            long savedGroupStart = _groupStartId;
+            _groupStartId = arg.Id;
+            Visit(arg);
+            _groupStartId = savedGroupStart;
+            _str.Append(')');
             return;
         }
         _dialect.WriteTimestampCast(_str, () => Visit(arg));
@@ -4207,6 +4354,11 @@ internal sealed class Converter
             if (negated)
             {
                 throw UnsupportedComprehension("a negated comprehension");
+            }
+            if (_dialect.WritesComprehensionsAsHigherOrderFunctions)
+            {
+                WithElementMode(comp, () => WriteHigherOrderComprehension(comp, kind, top, underNot));
+                return;
             }
 
             // all() and exists() over a list read from a JSON key are guarded, and over a list
@@ -4993,6 +5145,114 @@ internal sealed class Converter
         _str.Append(" WHERE ");
         VisitConditionWithElement(iterVar, predicate);
         _str.Append(')');
+    }
+
+    /// <summary>
+    /// Writes a comprehension as a higher-order function of its list, for a dialect that
+    /// <see cref="IDialect.WritesComprehensionsAsHigherOrderFunctions"/> (conformance SPEC.md,
+    /// "Comprehensions on Spark"); <paramref name="top"/> is whether it is at the top of the
+    /// condition, <paramref name="underNot"/> whether it is the operand of <c>NOT</c>.
+    /// <list type="bullet">
+    /// <item><c>exists(L, x -&gt; p)</c>: <c>p</c> is at the top when the <c>exists()</c> is. Away
+    /// from it <c>exists()</c> is NULL where <c>p</c> is NULL on an element and true on none, as
+    /// CEL fails there, so <c>x == v</c> is null-safe.</item>
+    /// <item><c>forall(L, x -&gt; p)</c>: <c>p</c> is never at the top.</item>
+    /// <item><c>size(filter(L, x -&gt; p)) = 1</c> for <c>exists_one()</c>. <c>size()</c> of a NULL
+    /// array is -1 (NULL in ANSI mode), so away from the top a list that may be NULL is guarded
+    /// as on the other dialects. Over a list of objects whose predicate reads a field of the
+    /// element (<see cref="JsonElementsOf"/>) it is, wherever it is,
+    /// <c>CASE WHEN forall(L, x -&gt; (p) IS NOT NULL) THEN size(filter(L, x -&gt; p)) = 1 END</c>,
+    /// NULL unless <c>p</c> is not NULL on every element; the <c>forall()</c> is NULL for a NULL
+    /// list, so it takes no guard.</item>
+    /// <item><c>transform(L, x -&gt; e)</c> and <c>filter(L, x -&gt; p)</c>.</item>
+    /// </list>
+    /// <c>exists()</c>, <c>forall()</c>, <c>filter()</c> and <c>transform()</c> of a NULL array
+    /// are NULL, so neither a list read from a JSON key nor a list column is guarded for them.
+    /// Only a guarded or <c>CASE</c> form is parenthesized as the operand of <c>NOT</c>
+    /// (<see cref="NotOperandIsCase"/>).
+    /// </summary>
+    private void WriteHigherOrderComprehension(CelComprehensionNode comp, ComprehensionKind kind, bool top, bool underNot)
+    {
+        CelExprNode range = comp.IterRange;
+        string iterVar = comp.IterVar;
+        SqlWriter writeList = () => WriteHigherOrderFunctionList(range);
+        switch (kind)
+        {
+            case ComprehensionKind.EXISTS:
+            {
+                CelExprNode predicate = ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
+                _dialect.WriteHigherOrderFunction(_str, "exists", writeList, iterVar,
+                    () => VisitConditionWithElement(iterVar, predicate, atTop: top));
+                break;
+            }
+            case ComprehensionKind.ALL:
+            {
+                CelExprNode predicate = ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
+                _dialect.WriteHigherOrderFunction(_str, "forall", writeList, iterVar,
+                    () => VisitConditionWithElement(iterVar, predicate, atTop: false));
+                break;
+            }
+            case ComprehensionKind.EXISTS_ONE:
+            {
+                CelExprNode predicate = ExtractExistsOnePredicate(comp.LoopStep);
+                if (JsonElementsOf(comp).HasValue)
+                {
+                    _str.Append("CASE WHEN ");
+                    _dialect.WriteHigherOrderFunction(_str, "forall", writeList, iterVar, () =>
+                    {
+                        _str.Append('(');
+                        VisitConditionWithElement(iterVar, predicate, atTop: false);
+                        _str.Append(") IS NOT NULL");
+                    });
+                    _str.Append(" THEN size(");
+                    _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar,
+                        () => VisitConditionWithElement(iterVar, predicate, atTop: false));
+                    _str.Append(") = 1 END");
+                    break;
+                }
+                ComprehensionForm form = ComprehensionFormOf(comp, kind, top);
+                WriteComprehensionGuarded(range, form with { AnyOf = false }, () =>
+                {
+                    _str.Append("size(");
+                    _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar,
+                        () => VisitConditionWithElement(iterVar, predicate));
+                    _str.Append(") = 1");
+                });
+                break;
+            }
+            case ComprehensionKind.MAP:
+            {
+                CelExprNode transform = ExtractMapTransform(comp.LoopStep, comp.AccuVar);
+                _dialect.WriteHigherOrderFunction(_str, "transform", writeList, iterVar,
+                    () => WithIterVar(iterVar, () => Visit(transform)));
+                break;
+            }
+            case ComprehensionKind.FILTER:
+            {
+                CelExprNode predicate = ExtractFilterPredicate(comp.LoopStep);
+                _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar,
+                    () => VisitConditionWithElement(iterVar, predicate));
+                break;
+            }
+            default:
+                throw ConversionException.Of(ErrorMessages.UnsupportedComprehension, "unsupported comprehension pattern");
+        }
+    }
+
+    /// <summary>
+    /// Writes the list of a higher-order function (<see cref="WriteHigherOrderComprehension"/>):
+    /// an array held in JSON (<see cref="IsJSONArrayRange"/>) by
+    /// <see cref="IDialect.WriteJsonArrayValue"/>, anything else (a column, a literal, another
+    /// comprehension) as itself.
+    /// </summary>
+    private void WriteHigherOrderFunctionList(CelExprNode range)
+    {
+        if (IsJSONArrayRange(range))
+        {
+            _dialect.WriteJsonArrayValue(_str, () => VisitJSONArray(range));
+            return;
+        }
+        Visit(range);
     }
 
     /// <summary>How an <c>all()</c>, <c>exists()</c> or <c>exists_one()</c> is written, by <see cref="ComprehensionFormOf"/>.</summary>

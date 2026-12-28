@@ -327,6 +327,15 @@ public interface IDialect
     void WriteDuration(StringBuilder w, long value, string unit);
 
     /// <summary>
+    /// The finest duration the dialect adds exactly, in nanoseconds: <c>duration()</c> of a value
+    /// that is not a whole number of it fails with "Unsupported dialect feature" (conformance
+    /// SPEC.md, "Durations finer than a dialect keeps"). <see cref="DialectBase"/> answers a
+    /// microsecond, which no dialect goes below; SQLite, which computes a time to the
+    /// millisecond, answers a millisecond.
+    /// </summary>
+    long DurationResolutionNanos { get; }
+
+    /// <summary>
     /// Writes <c>interval(n, UNIT)</c> (<see cref="Cel.SqlTypes.Interval"/>) in the form the
     /// dialect needs for a literal of either sign, an expression or a parameter (conformance
     /// SPEC.md, "Intervals"): <c>INTERVAL -2 DAY</c>, <c>INTERVAL age - 19 DAY</c> by default.
@@ -478,6 +487,29 @@ public interface IDialect
 
     /// <summary>Writes the UNNEST source for comprehensions.</summary>
     void WriteUnnest(StringBuilder w, SqlWriter writeSource);
+
+    /// <summary>
+    /// Whether a comprehension is written as a higher-order function of the list rather than as
+    /// a subquery over its elements (conformance SPEC.md, "Comprehensions on Spark"):
+    /// <c>exists(L, x -&gt; p)</c>, <c>forall(L, x -&gt; p)</c>, <c>size(filter(L, x -&gt; p)) = 1</c>,
+    /// <c>transform(L, x -&gt; e)</c> and <c>filter(L, x -&gt; p)</c>, each by
+    /// <see cref="WriteHigherOrderFunction"/>. <see cref="DialectBase"/> answers false; Spark
+    /// answers true, as a subquery over <c>EXPLODE</c> does not run there.
+    /// </summary>
+    bool WritesComprehensionsAsHigherOrderFunctions { get; }
+
+    /// <summary>
+    /// Writes the higher-order function <c>function(L, iterVar -&gt; body)</c> for a dialect that
+    /// <see cref="WritesComprehensionsAsHigherOrderFunctions"/>. <see cref="DialectBase"/> fails.
+    /// </summary>
+    void WriteHigherOrderFunction(StringBuilder w, string function, SqlWriter writeList, string iterVar, SqlWriter writeBody);
+
+    /// <summary>
+    /// Writes an array held in JSON as an array value, the list of a higher-order function
+    /// (<see cref="WritesComprehensionsAsHigherOrderFunctions"/>): Spark
+    /// <c>from_json(x, 'ARRAY&lt;STRING&gt;')</c>. <see cref="DialectBase"/> fails.
+    /// </summary>
+    void WriteJsonArrayValue(StringBuilder w, SqlWriter writeArray);
 
     /// <summary>
     /// Writes the comprehension source (UNNEST/json_each + alias) for subqueries.

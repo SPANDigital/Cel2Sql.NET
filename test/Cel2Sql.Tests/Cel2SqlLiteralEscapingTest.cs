@@ -282,9 +282,9 @@ public class Cel2SqlLiteralEscapingTest
     /// sign its own, and negated as a whole: '+'||-3||' days' would be the modifier '+-3 days'.
     /// </summary>
     [Theory]
-    [InlineData("2", "datetime(ts, '-'||2||' days')")]
-    [InlineData("n", "datetime(ts, -(n)||' days')")]
-    [InlineData("-3", "datetime(ts, -(-3)||' days')")]
+    [InlineData("2", "strftime('%Y-%m-%d %H:%M:%f', ts, '-'||2||' days')")]
+    [InlineData("n", "strftime('%Y-%m-%d %H:%M:%f', ts, -(n)||' days')")]
+    [InlineData("-3", "strftime('%Y-%m-%d %H:%M:%f', ts, -(-3)||' days')")]
     public void SqliteSubtractingInterval_FlipsTheModifierSign(string quantity, string expected)
     {
         var dialect = new SqliteDialect();

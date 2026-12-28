@@ -10,7 +10,8 @@ namespace Cel2Sql.Tests;
 /// <summary>
 /// Apache Spark SQL dialect tests. Test cases covered: RLIKE for regex,
 /// <c>array_contains</c> for membership, <c>size</c> + <c>COALESCE</c> for length,
-/// and the <c>dayofweek - 1</c> adjustment for <c>getDayOfWeek</c>.
+/// the <c>dayofweek - 1</c> adjustment for <c>getDayOfWeek</c>, and comprehensions as the
+/// higher-order functions <c>exists</c>, <c>forall</c>, <c>filter</c> and <c>transform</c>.
 /// Mirrors Cel2SqlSparkTest.java.
 /// </summary>
 public class Cel2SqlSparkTest
@@ -155,5 +156,53 @@ public class Cel2SqlSparkTest
         var ast = CelTestEnv.Compile(celExpr);
         var sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(Spark));
         sql.Should().Be(expectedSql, "{0}: CEL '{1}'", name, celExpr);
+    }
+
+    // Comprehensions are higher-order functions of the list (conformance SPEC.md, "Comprehensions
+    // on Spark"): a subquery over EXPLODE does not run there. The suite covers each form; these
+    // are chains, bound parameters, and the nesting limit.
+    public static IEnumerable<object[]> SparkComprehensionTests()
+    {
+        yield return new object[] { "exists_one_under_or",
+            "name == \"a\" || string_list.exists_one(x, x == \"b\")",
+            "name = 'a' OR size(filter(string_list, x -> x = 'b')) = 1" };
+        yield return new object[] { "map_filter_exists",
+            "string_list.map(x, x + \"!\").filter(y, y != \"a!\").exists(z, z == name)",
+            "exists(filter(transform(string_list, x -> concat(x, '!')), y -> NOT (y <=> 'a!')), z -> z = name)" };
+        yield return new object[] { "filter_map_all",
+            "scores.filter(s, s > 50).map(s, s * 2).all(t, t < age)",
+            "forall(transform(filter(scores, s -> s > 50), s -> s * 2), t -> t < age)" };
+        yield return new object[] { "negated_all",
+            "tags.exists(t, t == name) && !scores.all(s, s > 10)",
+            "exists(tags, t -> t = name) AND NOT forall(scores, s -> s > 10)" };
+        yield return new object[] { "size_of_map",
+            "size(scores.map(s, s + 1)) == 3",
+            "size(transform(scores, s -> s + 1)) = 3" };
+    }
+
+    [Theory]
+    [MemberData(nameof(SparkComprehensionTests))]
+    public void TestSparkComprehension(string name, string celExpr, string expectedSql)
+    {
+        var ast = CelTestEnv.Compile(celExpr);
+        var sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(Spark));
+        sql.Should().Be(expectedSql, "{0}: CEL '{1}'", name, celExpr);
+    }
+
+    [Fact]
+    public void ComprehensionBindsParametersInOrder()
+    {
+        var ast = CelTestEnv.Compile("scores.filter(s, s > 50).map(s, s * 2).all(t, t < age)");
+        var res = Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(Spark));
+        res.Sql.Should().Be("forall(transform(filter(scores, s -> s > ?), s -> s * ?), t -> t < age)");
+        res.Parameters.Should().Equal(50L, 2L);
+    }
+
+    [Fact]
+    public void ComprehensionNestingLimit()
+    {
+        var ast = CelTestEnv.Compile(
+            "string_list.exists(a, string_list.exists(b, string_list.exists(c, string_list.exists(d, a == d))))");
+        Assert.Throws<ConversionException>(() => Cel2SqlConverter.Convert(ast, o => o.WithDialect(Spark)));
     }
 }

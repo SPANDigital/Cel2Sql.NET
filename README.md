@@ -469,12 +469,18 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > fraction of one to six digits (`DATETIME` rounds it away) and SQLite
 > `strftime('%Y-%m-%d %H:%M:%f', s)` for one to three digits, throwing ("Unsupported dialect
 > feature") for four or more, which it cannot hold; a whole second, or a fraction of zeros only,
-> keeps `CAST(s AS DATETIME)` and `datetime(s)`, as does `timestamp(x)` of anything but a literal.
-> Outside a comparison, on SQLite, arithmetic on a literal with a fraction keeps it:
+> keeps `CAST(s AS DATETIME)` and `datetime(s)`. `timestamp(x)` of a string that is not a literal
+> is `CAST(x AS DATETIME(6))` on MySQL (until the conformance suite v0.19.0 `DATETIME`, which
+> rounded its fraction) and `datetime(x)` on SQLite. `timestamp(ts)` of a timestamp is `ts` alone
+> on every dialect (it was a cast, and MySQL's `CAST(ts AS DATETIME)` rounded the fraction).
+> Outside a comparison, on SQLite, arithmetic on a timestamp is always
+> `strftime('%Y-%m-%d %H:%M:%f', x, m)`, one call per move:
 > `timestamp("2024-03-08T15:25:07.500Z") + duration("1s")` is
-> `strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`,
-> where `datetime(x, '+1 seconds')` dropped the fraction; so does arithmetic by a duration under a
-> second (see "Durations under a second"); arithmetic on anything else keeps `datetime(x, m)`.
+> `strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`
+> and `(updated_at + duration("1h")).getMilliseconds()` reads
+> `strftime('%Y-%m-%d %H:%M:%f', updated_at, '+1 hours')`, where `datetime(x, m)`, the form until
+> the conformance suite v0.19.0 for a whole-unit move, dropped the column's fraction. Dates, times
+> and datetimes of the SQL date types keep `date()`, `time()` and `datetime()`.
 
 > **Timestamp comparisons on SQLite** &mdash; SQLite holds a timestamp as text, which compares as
 > time only when both sides have as many digits in their fraction of a second (`...07.1` is less
@@ -490,7 +496,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > or of a `dyn` value such as a field of a JSON map declared `map<string,dyn>`, is `julianday(s)`
 > too (`julianday(name) = julianday('2024-05-01T08:00:07.100Z')`,
 > `julianday(json_extract(page, '$.when')) = julianday(created_at)`): it was
-> `julianday(datetime(s))`, and `datetime()` dropped the fraction of `s`.
+> `julianday(datetime(s))`, and `datetime()` dropped the fraction of `s`. `timestamp(ts)` of a
+> timestamp is stepped through while the moves are collected, so
+> `timestamp(created_at + duration("1s")) == timestamp("2024-05-01T08:00:07.100Z")` is
+> `julianday(created_at, '+1 seconds') = julianday('2024-05-01T08:00:07.100Z')` (it was
+> `julianday(datetime(created_at, '+1 seconds'))`), and each step counts one level toward
+> `WithMaxDepth`, as visiting it would.
 > `IDialect.ComparesTimestampOperands` and `IDialect.WriteTimestampComparisonOperand` (with
 > `TimestampOperand`, whose optional `WriteString` writes the string of `timestamp(s)` alone, and
 > `TimestampMove`) carry it.
@@ -502,7 +513,12 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > error on MySQL, and `'+100 milliseconds'`, which SQLite reads as NULL. Outside a comparison, on
 > SQLite, arithmetic by such a duration is `strftime('%Y-%m-%d %H:%M:%f', x, '+0.1 seconds')`, as
 > `datetime(x, '+0.1 seconds')` adds the fraction and drops it: until this was fixed
-> `(updated_at + duration("100ms")).getMilliseconds()` was 0 on every row.
+> `(updated_at + duration("100ms")).getMilliseconds()` was 0 on every row. A duration finer than a
+> dialect keeps throws ("Unsupported dialect feature"; conformance SPEC.md, "Durations finer than
+> a dialect keeps"): one that is not a whole number of microseconds on every dialect
+> (`duration("1ns")` was `INTERVAL 0 SECOND`, which adds nothing), and on SQLite, which computes a
+> time to the millisecond, one that is not a whole number of milliseconds (`'+0.0015 seconds'` is
+> added as 2 milliseconds).
 > A computed list index on SQLite is in parentheses inside the JSON path,
 > `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 
@@ -611,7 +627,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
 | List membership | `= ANY(...)` | `JSON_OVERLAPS(JSON_ARRAY(x), ...)`; a JSON value `v MEMBER OF(...)` | `IN (SELECT value FROM json_each(...))` | `= ANY(...)` | `IN UNNEST(...)` | `array_contains()` | `IN (...)` |
-| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | `EXPLODE(a) AS x` | none: `exists()` only, as `field = v`, an `OR` over a literal list or `nested(list.f, list) = v`; `all`, `exists_one`, `map`, `filter` unsupported |
+| Comprehension source | `UNNEST(a) AS x` | `JSON_TABLE(a, ...) AS x`, element `x.value` | `json_each(a) AS x`, element `x.value` | `UNNEST(a) AS _t(x)` | `UNNEST(a) AS x` | none: higher-order functions `exists(a, x -> p)`, `forall(a, x -> p)`, `size(filter(a, x -> p)) = 1`, `transform(a, x -> e)`, `filter(a, x -> p)`; a JSON array `from_json(a, 'ARRAY<STRING>')` | none: `exists()` only, as `field = v`, an `OR` over a literal list or `nested(list.f, list) = v`; `all`, `exists_one`, `map`, `filter` unsupported |
 | String length | `LENGTH()` | `CHAR_LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | `LENGTH()` | unsupported (throws; `LENGTH` counts bytes) |
 | Bytes length (`size(bytes)`) | `LENGTH()` | `LENGTH()` | `LENGTH()` | `octet_length()` | `LENGTH()` | `LENGTH()` | `LENGTH()` |
 | Bytes literal inside `size()` | `'\x...'::bytea` | `X'...'` | `X'...'` | `'\xHH\xHH...'::BLOB` | `b"\ooo..."` | `X'...'` | unsupported (throws) |
@@ -790,7 +806,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.18.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.18.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.19.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.19.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

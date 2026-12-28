@@ -85,6 +85,19 @@ public abstract class DialectBase : IDialect
     public abstract void WriteJoin(StringBuilder w, SqlWriter writeArray, SqlWriter writeDelim);
     public abstract void WriteFormat(StringBuilder w, string formatSpec, IReadOnlyList<SqlWriter> writeArgs);
     public abstract void WriteUnnest(StringBuilder w, SqlWriter writeSource);
+
+    /// <summary>Default: false. Spark overrides.</summary>
+    public virtual bool WritesComprehensionsAsHigherOrderFunctions => false;
+
+    /// <summary>Default: fails with "Unsupported dialect feature". Spark overrides.</summary>
+    public virtual void WriteHigherOrderFunction(StringBuilder w, string function, SqlWriter writeList, string iterVar, SqlWriter writeBody) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "the " + Name.Value() + " dialect has no higher-order function " + function + "()");
+
+    /// <summary>Default: fails with "Unsupported dialect feature". Spark overrides.</summary>
+    public virtual void WriteJsonArrayValue(StringBuilder w, SqlWriter writeArray) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "the " + Name.Value() + " dialect has no array value of a JSON array");
     public abstract void WriteArraySubqueryOpen(StringBuilder w);
     public abstract void WriteArraySubqueryExprClose(StringBuilder w);
     public abstract void WriteStructOpen(StringBuilder w);
@@ -467,6 +480,9 @@ public abstract class DialectBase : IDialect
         w.Append(" || ");
         writeRhs();
     }
+
+    /// <summary>A microsecond. SQLite overrides.</summary>
+    public virtual long DurationResolutionNanos => 1_000L;
 
     /// <summary>Default duration literal: <c>INTERVAL &lt;value&gt; &lt;unit&gt;</c>. PostgreSQL and SQLite override.</summary>
     public virtual void WriteDuration(StringBuilder w, long value, string unit)
