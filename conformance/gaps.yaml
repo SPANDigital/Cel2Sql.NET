@@ -20,5 +20,626 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.18.0 that this library is asked to run passes. (The entries
-# the v0.18.0 sync added were fixed and removed with it.)
+# Text-only differences found by v0.19.0, before the fixes.
+
+- id: timestamps/compare_timestamp_of_timestamp
+  dialects: [bigquery, duckdb, opensearch, postgresql, spark]
+  reason: >-
+    timestamp(ts) of a timestamp is written as a cast, not as ts alone (on duckdb): CAST(updated_at
+    AS TIMESTAMPTZ) = updated_at
+
+# Defects found by v0.19.0, before the fixes: SQL where an error was expected, or SQL that
+# does not run (Spark, per the suite) or selects the wrong rows (checked on MySQL and SQLite).
+
+- id: json/json_array_objects_all_disjunction
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: product.name = 'Widget' OR FALSE NOT IN
+    (SELECT (get_json_object(i, '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i)
+
+- id: json/json_array_objects_number_comparison
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i WHERE (get_json_object(i, '$.qty')) + 0
+    > 5)
+
+- id: json/json_dyn_list_objects_number_comparison_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.attributes, '$.variants'), 'ARRAY<STRING>')) AS v
+    WHERE (get_json_object(v, '$.qty')) + 0 > 5)
+
+- id: durations/timestamp_plus_hours_getMilliseconds
+  dialects: [sqlite]
+  reason: >-
+    datetime(x, m) drops the column's fraction of a second, so getMilliseconds() reads 0:
+    CAST(substr(strftime('%f', datetime(updated_at, '+1 hours')), 4) AS INTEGER) = 100
+
+- id: comprehensions/all_int_list
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: CASE WHEN scores IS NOT NULL THEN NOT
+    EXISTS (SELECT 1 FROM EXPLODE(scores) AS s WHERE NOT (s >= 60)) END
+
+- id: json/json_array_objects_has_nested
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i WHERE
+    array_contains(json_object_keys(get_json_object(i, '$.sku')), 'code'))
+
+- id: json/json_dyn_list_exists_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.attributes, '$.labels'), 'ARRAY<STRING>')) AS l WHERE
+    l = 'new')
+
+- id: timestamps/compare_timestamp_of_concatenation
+  dialects: [mysql]
+  reason: >-
+    CAST(x AS DATETIME) rounds the fraction of a second of a non-literal string:
+    CAST(CONCAT('2024-05-01T08:00:07', '.100Z') AS DATETIME) = updated_at
+
+- id: json/json_array_objects_field_in_empty_list_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (TRUE IN (SELECT CASE WHEN
+    is_variant_null(variant_get(parse_json(i), '$.qty')) THEN FALSE ELSE CASE WHEN
+    get_json_object(i, '$.qty') IS NOT NULL THEN FALSE END END FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i))
+
+- id: json/json_dyn_list_objects_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.variants'), 'ARRAY<STRING>')) AS v WHERE
+    get_json_object(v, '$.color') = 'red')
+
+- id: json/json_array_objects_exists_conditional
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (CASE TRUE IN (SELECT
+    (get_json_object(i, '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS
+    i) WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 0
+
+- id: json/json_dyn_list_objects_number_comparison
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.variants'), 'ARRAY<STRING>')) AS v WHERE
+    (get_json_object(v, '$.qty')) + 0 > 5)
+
+- id: durations/timestamp_plus_nanosecond
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Converts a duration finer than the dialect keeps instead of refusing it (unsupported dialect
+    feature) (on postgresql): updated_at + INTERVAL '0 SECOND' > CAST('2024-05-01T08:00:07.123Z' AS
+    TIMESTAMP WITH TIME ZONE)
+
+- id: json/json_dyn_list_exists_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (CASE WHEN
+    get_json_object(product.metadata, '$.labels') IS NOT NULL THEN EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) AS l WHERE l
+    = 'new') END)
+
+- id: json/json_array_objects_nested_path
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i WHERE get_json_object(get_json_object(i,
+    '$.sku'), '$.code') = 'A1')
+
+- id: comprehensions/map_transform_membership
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: array_contains((SELECT
+    collect_list(concat(x, '_suffix')) FROM EXPLODE(string_list) AS x), 'good_suffix')
+
+- id: json/json_array_objects_exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (SELECT CASE WHEN COUNT(*) =
+    COUNT((get_json_object(i, '$.qty')) + 0 > 5) THEN COUNT(CASE WHEN (get_json_object(i, '$.qty'))
+    + 0 > 5 THEN 1 END) = 1 END FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i)
+
+- id: json/json_array_objects_all_equals_false
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: FALSE NOT IN (SELECT (get_json_object(i,
+    '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i) IS FALSE
+
+- id: json/json_dyn_list_objects_exists_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.attributes, '$.variants'), 'ARRAY<STRING>')) AS v
+    WHERE get_json_object(v, '$.color') = 'red')
+
+- id: comprehensions/exists_constant_left_less_than
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM EXPLODE(scores) AS
+    s WHERE 86 < s)
+
+- id: comprehensions/exists_outer_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM EXPLODE(scores) AS
+    s WHERE s < age * 3)
+
+- id: comprehensions/exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (CASE WHEN string_list IS NOT NULL
+    THEN (SELECT COUNT(*) FROM EXPLODE(string_list) AS x WHERE x = 'unique') = 1 END)
+
+- id: json/json_dyn_list_exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (CASE WHEN
+    get_json_object(product.metadata, '$.labels') IS NOT NULL THEN (SELECT COUNT(*) FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) AS l WHERE l
+    = 'new') = 1 END)
+
+- id: json/json_array_objects_all_missing_field
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: FALSE NOT IN (SELECT (get_json_object(i,
+    '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i)
+
+- id: json/json_dyn_list_objects_number_arithmetic_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.attributes, '$.variants'), 'ARRAY<STRING>')) AS v
+    WHERE ((get_json_object(v, '$.qty')) + 0) * 1.5 > 14.5)
+
+- id: comprehensions/filter
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (SELECT collect_list(x) FROM
+    EXPLODE(string_list) AS x WHERE NOT (x <=> 'bad'))
+
+- id: json/json_dyn_list_exists_not_equals_null_element
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) AS l WHERE
+    NOT (l <=> 'new'))
+
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.attributes, '$.variants'), 'ARRAY<STRING>')) AS v
+    WHERE array_contains(json_object_keys(get_json_object(v, '$.sku')), 'code'))
+
+- id: json/json_dyn_list_all_equals_null_element
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: CASE WHEN
+    get_json_object(product.metadata, '$.labels') IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) AS l WHERE
+    NOT (l <=> 'new')) END
+
+- id: json/json_dyn_list_all
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: CASE WHEN
+    get_json_object(product.metadata, '$.labels') IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) AS l WHERE
+    NOT (NOT (l <=> 'new'))) END
+
+- id: comprehensions/filter_then_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM EXPLODE((SELECT
+    collect_list(x) FROM EXPLODE(string_list) AS x WHERE NOT (x <=> 'bad'))) AS y WHERE y = 'good')
+
+- id: json/json_array_objects_exists_negated_disjunction
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (product.name <=> 'Thing' OR TRUE IN
+    (SELECT (get_json_object(i, '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i))
+
+- id: json/json_array_objects_exists_one
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (SELECT CASE WHEN COUNT(*) =
+    COUNT((get_json_object(i, '$.qty')) + 0 > 5) THEN COUNT(CASE WHEN (get_json_object(i, '$.qty'))
+    + 0 > 5 THEN 1 END) = 1 END FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i)
+
+- id: comprehensions/exists_one_literal_list
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (SELECT COUNT(*) FROM EXPLODE(array(10,
+    20, 30)) AS x WHERE x > age) = 1
+
+- id: durations/timestamp_plus_microseconds
+  dialects: [sqlite]
+  reason: >-
+    Converts a duration finer than the dialect keeps instead of refusing it (unsupported dialect
+    feature): julianday(updated_at, '+0.0015 seconds') > julianday('2024-05-01T08:00:07.124Z')
+
+- id: json/json_array_objects_all_negated_conjunction
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (product.price > 1.0 AND FALSE NOT
+    IN (SELECT (get_json_object(i, '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i))
+
+- id: comprehensions/exists_literal_list
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM EXPLODE(array(17,
+    45)) AS a WHERE a = age)
+
+- id: json/json_array_objects_exists_equals_false_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT ((TRUE IN (SELECT
+    (get_json_object(i, '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS
+    i)) = FALSE)
+
+- id: json/json_dyn_list_objects_exists_negated_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (CASE WHEN
+    get_json_object(product.attributes, '$.variants') IS NOT NULL THEN TRUE IN (SELECT CASE WHEN
+    is_variant_null(variant_get(parse_json(v), '$.color')) THEN FALSE ELSE get_json_object(v,
+    '$.color') = 'red' END FROM EXPLODE(from_json(get_json_object(product.attributes, '$.variants'),
+    'ARRAY<STRING>')) AS v) END)
+
+- id: json/json_array_objects_exists_not_equals_true
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (TRUE IN (SELECT (get_json_object(i,
+    '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i)) != TRUE
+
+- id: comprehensions/exists_conditional
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (CASE CASE WHEN string_list IS NOT NULL
+    THEN EXISTS (SELECT 1 FROM EXPLODE(string_list) AS x WHERE x = 'b') END WHEN TRUE THEN 1 WHEN
+    FALSE THEN 0 END) = 1
+
+- id: json/json_array_objects_all_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (FALSE NOT IN (SELECT
+    (get_json_object(i, '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>'))
+    AS i))
+
+- id: json/json_array_objects_exists_negated_in_disjunction
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: product.name = 'Thing' OR NOT (TRUE IN
+    (SELECT (get_json_object(i, '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i))
+
+- id: json/json_array_untyped_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.keywords, 'ARRAY<STRING>')) AS k WHERE k = 'new')
+
+- id: json/json_array_objects_number_comparison_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.parts, 'ARRAY<STRING>')) AS p WHERE (get_json_object(p, '$.qty')) + 0
+    > 5)
+
+- id: json/json_array_objects_exists_negated_conjunction
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (product.price > 1.0 AND TRUE IN
+    (SELECT (get_json_object(i, '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i))
+
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.parts, 'ARRAY<STRING>')) AS p WHERE
+    array_contains(json_object_keys(get_json_object(p, '$.sku')), 'code'))
+
+- id: comprehensions/all
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: CASE WHEN string_list IS NOT NULL THEN
+    NOT EXISTS (SELECT 1 FROM EXPLODE(string_list) AS x WHERE NOT (NOT (x <=> 'bad'))) END
+
+- id: json/json_array_objects_exists_negated_missing_field
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (TRUE IN (SELECT (get_json_object(i,
+    '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i))
+
+- id: json/json_array_all
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.tags, 'ARRAY<STRING>')) AS t WHERE NOT (NOT (t <=> 'toys')))
+
+- id: json/json_array_objects_exists_equals_true
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: TRUE IN (SELECT (get_json_object(i,
+    '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i) IS TRUE
+
+- id: comprehensions/filter_size
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: COALESCE(size((SELECT collect_list(x)
+    FROM EXPLODE(string_list) AS x WHERE NOT (x <=> 'bad'))), 0) = 1
+
+- id: comprehensions/map_then_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM EXPLODE((SELECT
+    collect_list(concat(x, '!')) FROM EXPLODE(string_list) AS x)) AS y WHERE y = 'good!')
+
+- id: durations/timestamp_plus_microseconds_getMilliseconds
+  dialects: [sqlite]
+  reason: >-
+    Converts a duration finer than the dialect keeps instead of refusing it (unsupported dialect
+    feature): CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.0015
+    seconds')), 4) AS INTEGER) = 101
+
+- id: timestamps/compare_timestamp_of_timestamp
+  dialects: [mysql, sqlite]
+  reason: >-
+    timestamp(ts) of a timestamp is a cast that drops or rounds the fraction of a second (on mysql):
+    CAST(updated_at AS DATETIME) = updated_at
+
+- id: json/json_array_objects_exists_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (product.name <=> 'Blank') AND NOT
+    (TRUE IN (SELECT (get_json_object(i, '$.qty')) + 0 > 5 FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i))
+
+- id: comprehensions/exists_one
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (SELECT COUNT(*) FROM
+    EXPLODE(string_list) AS x WHERE x = 'unique') = 1
+
+- id: json/json_array_objects_number_arithmetic_json_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.parts, 'ARRAY<STRING>')) AS p WHERE ((get_json_object(p, '$.qty')) +
+    0) * 1.5 > 14.5)
+
+- id: json/json_dyn_list_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) AS l WHERE l
+    = 'new')
+
+- id: json/json_dyn_list_objects_number_arithmetic
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.variants'), 'ARRAY<STRING>')) AS v WHERE
+    ((get_json_object(v, '$.qty')) + 0) * 1.5 > 14.5)
+
+- id: json/json_array_objects_all_negated_disjunction
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (product.name <=> 'Thing' OR FALSE
+    NOT IN (SELECT (get_json_object(i, '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items,
+    'ARRAY<STRING>')) AS i))
+
+- id: comprehensions/exists_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (CASE WHEN string_list IS NOT NULL
+    THEN EXISTS (SELECT 1 FROM EXPLODE(string_list) AS x WHERE x = 'a') END)
+
+- id: comprehensions/nested_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(string_list) AS x WHERE EXISTS (SELECT 1 FROM EXPLODE(string_list) AS y WHERE NOT (x <=>
+    y)))
+
+- id: json/json_array_objects_number_arithmetic
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i WHERE ((get_json_object(i, '$.qty')) +
+    0) * 1.5 > 14.5)
+
+- id: json/json_dyn_list_objects_nested_path
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.variants'), 'ARRAY<STRING>')) AS v WHERE
+    get_json_object(get_json_object(v, '$.sku'), '$.code') = 'A1')
+
+- id: comprehensions/map_transform
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (SELECT collect_list(concat(x,
+    '_suffix')) FROM EXPLODE(string_list) AS x)
+
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(product.metadata, '$.variants'), 'ARRAY<STRING>')) AS v WHERE
+    array_contains(json_object_keys(get_json_object(v, '$.sku')), 'code'))
+
+- id: json/json_array_objects_all_not_equals_false
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (FALSE NOT IN (SELECT
+    (get_json_object(i, '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>'))
+    AS i)) != FALSE
+
+- id: comprehensions/all_literal_list_string_column
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT EXISTS (SELECT 1 FROM
+    EXPLODE(array('a', 'b')) AS x WHERE NOT (NOT (x <=> name)))
+
+- id: durations/timestamp_plus_hours_then_milliseconds_getMilliseconds
+  dialects: [sqlite]
+  reason: >-
+    datetime(x, m) drops the column's fraction of a second, so getMilliseconds() reads 0:
+    CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', datetime(updated_at, '+1 hours'), '+0.1
+    seconds')), 4) AS INTEGER) = 200
+
+- id: comprehensions/exists_constant_left
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(string_list) AS x WHERE 'good' = x)
+
+- id: json/json_dyn_list_objects_all_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (CASE WHEN
+    get_json_object(product.metadata, '$.variants') IS NOT NULL THEN FALSE NOT IN (SELECT
+    (get_json_object(v, '$.qty')) + 0 < 10 FROM EXPLODE(from_json(get_json_object(product.metadata,
+    '$.variants'), 'ARRAY<STRING>')) AS v) END)
+
+- id: json/json_array_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.tags, 'ARRAY<STRING>')) AS t WHERE t LIKE 'elec%' ESCAPE '\\')
+
+- id: json/json_list_exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(get_json_object(doc, '$.labels'), 'ARRAY<STRING>')) AS l WHERE l = 'x')
+
+- id: comprehensions/nesting_at_limit
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(string_list) AS a WHERE EXISTS (SELECT 1 FROM EXPLODE(string_list) AS b WHERE EXISTS
+    (SELECT 1 FROM EXPLODE(string_list) AS c WHERE NOT (a <=> c))))
+
+- id: json/json_array_objects_all_conditional
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: (CASE FALSE NOT IN (SELECT
+    (get_json_object(i, '$.qty')) + 0 < 10 FROM EXPLODE(from_json(product.items, 'ARRAY<STRING>'))
+    AS i) WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1
+
+- id: json/json_array_objects_number_divided_by_whole_double
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(from_json(product.items, 'ARRAY<STRING>')) AS i WHERE ((get_json_object(i, '$.qty')) +
+    0) / 4.0 > 2.0)
+
+- id: comprehensions/exists
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(string_list) AS x WHERE x = 'good')
+
+- id: json/json_dyn_list_objects_exists_negated
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: NOT (CASE WHEN
+    get_json_object(product.metadata, '$.variants') IS NOT NULL THEN TRUE IN (SELECT CASE WHEN
+    is_variant_null(variant_get(parse_json(v), '$.color')) THEN FALSE ELSE get_json_object(v,
+    '$.color') = 'red' END FROM EXPLODE(from_json(get_json_object(product.metadata, '$.variants'),
+    'ARRAY<STRING>')) AS v) END)
+
+- id: comprehensions/exists_starts_with_element
+  dialects: [spark]
+  reason: >-
+    Spark comprehensions are a subquery over EXPLODE, which the suite records does not run on Spark
+    (verified on Spark 3.5.3), not a higher-order function: EXISTS (SELECT 1 FROM
+    EXPLODE(array('5_', 'Al')) AS p WHERE name LIKE REPLACE(REPLACE(REPLACE(p, '\\', '\\\\'), '%',
+    '\\%'), '_', '\\_') || '%' ESCAPE '\\')
+
