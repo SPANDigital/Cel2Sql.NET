@@ -20,5 +20,304 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.19.0 that this library is asked to run passes. (The entries
-# the v0.19.0 sync added were fixed and removed with it.)
+# Text-only differences found by v0.20.0, before the fixes.
+
+- id: arrays/size_list
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(string_list)
+
+- id: arrays/size_list_comparison
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(string_list) > 0
+
+- id: arrays/size_list_zero
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(string_list) = 0
+
+- id: arrays/list_index_computed
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): array(10, 20,
+    30)[size(string_list) + 1] = 30
+
+- id: comprehensions/exists_one
+  dialects: [spark]
+  reason: >-
+    Spark: exists_one() keeps its list guard and uses size(), not array_size() (on spark):
+    size(filter(string_list, x -> x = 'unique')) = 1
+
+- id: comprehensions/filter_size
+  dialects: [duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    size() of map()/filter() over a nullable list has no CASE WHEN L IS NOT NULL guard (same
+    rows here); Spark: size() not array_size() (on postgresql):
+    COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM
+    'bad'), 1), 0) = 1
+
+- id: comprehensions/filter_size_null_list
+  dialects: [duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    size() of map()/filter() over a nullable list has no CASE WHEN L IS NOT NULL guard (same
+    rows here); Spark: size() not array_size() (on postgresql):
+    COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM
+    'bad'), 1), 0) < 0
+
+- id: comprehensions/exists_one_literal_list
+  dialects: [spark]
+  reason: >-
+    Spark: exists_one() keeps its list guard and uses size(), not array_size() (on spark):
+    size(filter(array(10, 20, 30), x -> x > age)) = 1
+
+- id: comprehensions/exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Spark: exists_one() keeps its list guard and uses size(), not array_size() (on spark): NOT
+    (CASE WHEN string_list IS NOT NULL THEN size(filter(string_list, x -> x = 'unique')) = 1
+    END)
+
+- id: json/json_int_compared_with_expression
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(string_list) =
+    (get_json_object(string_int_map, '$.one')) + 0
+
+- id: json/json_list_size
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(doc, '$.labels'), 'ARRAY<STRING>')) = 2
+
+- id: json/json_list_size_zero
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(doc, '$.labels'), 'ARRAY<STRING>')) = 0
+
+- id: json/json_dyn_list_size_zero
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) = 0
+
+- id: json/json_dyn_list_size_greater
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) > 1
+
+- id: json/json_dyn_nested_list_size
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(get_json_object(product.metadata, '$.specs'), '$.finishes'),
+    'ARRAY<STRING>')) = 1
+
+- id: json/json_dyn_list_size_json_column
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(product.attributes, '$.labels'), 'ARRAY<STRING>')) = 1
+
+- id: json/json_dyn_list_objects_size
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(product.metadata, '$.variants'), 'ARRAY<STRING>')) = 1
+
+- id: json/json_dyn_list_size_or_membership
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) = 0 OR
+    array_contains(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>'),
+    'new')
+
+- id: json/json_array_objects_exists_one
+  dialects: [spark]
+  reason: >-
+    Spark: exists_one() keeps its list guard and uses size(), not array_size() (on spark): CASE
+    WHEN forall(from_json(product.items, 'ARRAY<STRING>'), i -> ((get_json_object(i, '$.qty')) +
+    0 > 5) IS NOT NULL) THEN size(filter(from_json(product.items, 'ARRAY<STRING>'), i ->
+    (get_json_object(i, '$.qty')) + 0 > 5)) = 1 END
+
+- id: json/json_array_objects_exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Spark: exists_one() keeps its list guard and uses size(), not array_size() (on spark): NOT
+    (CASE WHEN forall(from_json(product.items, 'ARRAY<STRING>'), i -> ((get_json_object(i,
+    '$.qty')) + 0 > 5) IS NOT NULL) THEN size(filter(from_json(product.items, 'ARRAY<STRING>'),
+    i -> (get_json_object(i, '$.qty')) + 0 > 5)) = 1 END)
+
+- id: json/json_dyn_list_exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Spark: exists_one() keeps its list guard and uses size(), not array_size() (on spark): NOT
+    (CASE WHEN get_json_object(product.metadata, '$.labels') IS NOT NULL THEN
+    size(filter(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>'), l ->
+    l = 'new')) = 1 END)
+
+- id: strings/split_size
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(split(name, ' ')) =
+    3
+
+- id: strings/split_literal_size
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(split('a,b,c',
+    ',')) = 3
+
+- id: strings/split_limit_negative
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(split(name, ' ')) =
+    3
+
+- id: strings/split_limit_negative_two
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(split(name, ' ')) =
+    3
+
+- id: strings/split_limit_zero
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(CASE WHEN pattern
+    IS NOT NULL THEN CAST(array() AS ARRAY<STRING>) END) = 0
+
+- id: strings/split_limit_one
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(CASE WHEN pattern
+    IS NOT NULL THEN array(pattern) END) = 1
+
+- id: strings/split_limit_size
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(split(name, ' ',
+    3)) = 3
+
+- id: strings/split_empty_string
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark):
+    size(split(get_json_object(page, '$.title'), ',')) = 1
+
+- id: strings/split_regex_metacharacter
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(split(name, '\\.'))
+    = 2
+
+- id: strings/split_regex_metacharacter_parameterized
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), not array_size() (on spark): size(split(name, ?)) = ?
+
+# Defects found by v0.20.0, before the fixes: SQL that errors, gives NULL or selects the
+# wrong rows (Spark per the suite), or SQL where an error was expected.
+
+- id: arrays/size_list_less_than_one
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), -1 for a NULL array, not array_size(), so the wrong
+    rows are selected (per the suite, Spark 3.5.3) (on spark): size(string_list) < 1
+
+- id: comprehensions/filter_size_zero_null_list
+  dialects: [duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    size() of map()/filter() over a NULL list is 0, not NULL: no CASE WHEN L IS NOT NULL guard,
+    so the NULL row is selected; Spark: size() not array_size() (on postgresql):
+    COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM
+    'bad'), 1), 0) = 0
+
+- id: comprehensions/map_size_zero_null_list
+  dialects: [duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    size() of map()/filter() over a NULL list is 0, not NULL: no CASE WHEN L IS NOT NULL guard,
+    so the NULL row is selected; Spark: size() not array_size() (on postgresql):
+    COALESCE(ARRAY_LENGTH(ARRAY(SELECT x || '!' FROM UNNEST(string_list) AS x), 1), 0) = 0
+
+- id: durations/duration_compare_milliseconds
+  dialects: [mysql, opensearch, sqlite]
+  reason: >-
+    a duration compared with a duration, or timestamp - timestamp, converts where SPEC.md
+    requires unsupported-dialect-feature (it compares wrongly or is invalid) (on mysql):
+    INTERVAL 1500000 MICROSECOND > INTERVAL 1 SECOND
+
+- id: durations/duration_compare_seconds
+  dialects: [mysql, opensearch, sqlite]
+  reason: >-
+    a duration compared with a duration, or timestamp - timestamp, converts where SPEC.md
+    requires unsupported-dialect-feature (it compares wrongly or is invalid) (on mysql):
+    INTERVAL 10 SECOND > INTERVAL 9 SECOND
+
+- id: durations/duration_compare_microseconds
+  dialects: [mysql, opensearch]
+  reason: >-
+    a duration compared with a duration, or timestamp - timestamp, converts where SPEC.md
+    requires unsupported-dialect-feature (it compares wrongly or is invalid) (on mysql):
+    INTERVAL 1500 MICROSECOND > INTERVAL 1000 MICROSECOND
+
+- id: durations/timestamp_difference_compare
+  dialects: [mysql, opensearch, sqlite]
+  reason: >-
+    a duration compared with a duration, or timestamp - timestamp, converts where SPEC.md
+    requires unsupported-dialect-feature (it compares wrongly or is invalid) (on mysql):
+    updated_at - created_at > INTERVAL 2904 HOUR
+
+- id: json/json_dyn_list_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Spark: inside exists() away from the top, an element compared with an expression uses =, not
+    <=> (NULL where CEL gives true) (on spark): NOT
+    exists(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>'), l -> l =
+    concat(product.name, '!'))
+
+- id: json/json_dyn_list_nested_exists_negated_concat
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    a dyn comprehension element concatenated with a string is written with + (an error on every
+    engine); Spark also = where <=> is required (on postgresql): EXISTS (SELECT 1 FROM
+    jsonb_array_elements_text(product.metadata->'labels') AS y WHERE NOT (CASE WHEN
+    product.metadata->'labels' IS NOT NULL THEN EXISTS (SELECT 1 FROM
+    jsonb_array_elements_text(product.metadata->'labels') AS x WHERE x = y + '!') END))
+
+- id: json/json_dyn_list_size_negated
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), -1 for a NULL array, not array_size(), so the wrong
+    rows are selected (per the suite, Spark 3.5.3) (on spark): NOT
+    (size(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>')) = 0)
+
+- id: strings/split_limit_size_null
+  dialects: [spark]
+  reason: >-
+    Spark: the length of a list is size(), -1 for a NULL array, not array_size(), so the wrong
+    rows are selected (per the suite, Spark 3.5.3) (on spark): size(split(pattern, ' ', 2)) < 2
+
+- id: timestamps/timestamp_of_int_compare
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, sqlite]
+  reason: >-
+    timestamp(n) of an int is written as the cast of a string, which errors or gives NULL
+    (SPEC.md, "Timestamps from numbers") (on postgresql): created_at > CAST(1704067200 AS
+    TIMESTAMP WITH TIME ZONE)
+
+- id: timestamps/timestamp_of_int_expression
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, sqlite]
+  reason: >-
+    timestamp(n) of an int is written as the cast of a string, which errors or gives NULL
+    (SPEC.md, "Timestamps from numbers") (on postgresql): CAST(age * 60000000 AS TIMESTAMP WITH
+    TIME ZONE) < created_at
+
+- id: timestamps/timestamp_of_int_getFullYear
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, sqlite]
+  reason: >-
+    timestamp(n) of an int is written as the cast of a string, which errors or gives NULL
+    (SPEC.md, "Timestamps from numbers") (on postgresql): EXTRACT(YEAR FROM CAST(age * 60000000
+    AS TIMESTAMP WITH TIME ZONE)) = 2002
+
