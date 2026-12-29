@@ -679,7 +679,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         {
             "text" or "string" or "varchar" or "char" => "STRING",
             "int" or "integer" or "bigint" or "int64" or "long" => "BIGINT",
-            "double" or "float" or "real" or "float64" => "DOUBLE",
+            "double" or "double precision" or "float" or "real" or "float64" => "DOUBLE",
             "boolean" or "bool" => "BOOLEAN",
             "bytes" or "bytea" or "blob" or "binary" => "BINARY",
             _ => typeName.ToUpperInvariant(),
@@ -735,4 +735,12 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     /// <summary>True: <c>div</c> is a <c>BIGINT</c>.</summary>
     public override bool DurationTotalIsInteger => true;
+
+    /// <summary><c>from_json(x, 'ARRAY&lt;BIGINT&gt;')</c>, or <c>'ARRAY&lt;DOUBLE&gt;'</c>.</summary>
+    public override void WriteJsonNumberListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson, bool isDouble)
+    {
+        w.Append("from_json(");
+        writeJson();
+        w.Append(isDouble ? ", 'ARRAY<DOUBLE>')" : ", 'ARRAY<BIGINT>')");
+    }
 }

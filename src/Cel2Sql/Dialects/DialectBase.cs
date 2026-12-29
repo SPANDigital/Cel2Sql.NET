@@ -113,6 +113,11 @@ public abstract class DialectBase : IDialect
     /// <summary>Default <see cref="WriteJsonArrayValue"/>. PostgreSQL, DuckDB and BigQuery override.</summary>
     public virtual void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson) =>
         WriteJsonArrayValue(w, writeJson);
+
+    /// <summary>Default: fails. PostgreSQL, DuckDB, BigQuery and Spark override.</summary>
+    public virtual void WriteJsonNumberListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson, bool isDouble) =>
+        throw Errors.ConversionException.Of(Errors.ErrorMessages.UnsupportedDialectFeature,
+            "a JSON list of numbers as a native array is not supported by the " + Name.Value() + " dialect");
     public abstract void WriteArraySubqueryOpen(StringBuilder w);
     public abstract void WriteArraySubqueryExprClose(StringBuilder w);
     public abstract void WriteStructOpen(StringBuilder w);
@@ -489,6 +494,24 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: false. MySQL overrides.</summary>
     public virtual bool ComprehensionOverListComprehensionNeedsDerivedTable => false;
 
+    /// <summary>Default <see cref="IDialect.WriteListIndexConst"/>. MySQL overrides.</summary>
+    public virtual void WriteStringListIndexConst(StringBuilder w, SqlWriter writeArray, long index, bool column) =>
+        WriteListIndexConst(w, writeArray, index);
+
+    /// <summary>Default <see cref="IDialect.WriteListIndex"/>. MySQL overrides.</summary>
+    public virtual void WriteStringListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex) =>
+        WriteListIndex(w, writeArray, writeIndex);
+
+    /// <summary>Default <see cref="IDialect.WriteArrayLiteralOpen"/> and <see cref="IDialect.WriteArrayLiteralClose"/>. PostgreSQL overrides.</summary>
+    public virtual void WriteUntypedEmptyArray(StringBuilder w)
+    {
+        WriteArrayLiteralOpen(w);
+        WriteArrayLiteralClose(w);
+    }
+
+    /// <summary>Default false. PostgreSQL overrides.</summary>
+    public virtual bool JsonArrayElementsAliasNamesRowOnly => false;
+
     /// <summary>
     /// Default comprehension source over a JSON array: <see cref="IDialect.WriteJsonArrayElements"/>
     /// with text or JSON elements, then <c>AS iterVar</c>. MySQL and DuckDB override.
@@ -765,7 +788,7 @@ public abstract class DialectBase : IDialect
     /// <summary>Default <see cref="WriteListLength"/>. PostgreSQL overrides.</summary>
     public virtual void WriteNestedListLength(StringBuilder w, SqlWriter writeExpr) => WriteListLength(w, writeExpr);
 
-    /// <summary>Default <c>TRUNC(EXTRACT(EPOCH FROM d) / n)</c> (PostgreSQL, DuckDB). BigQuery and Spark override.</summary>
+    /// <summary>Default <c>TRUNC(EXTRACT(EPOCH FROM d) / n)</c> (PostgreSQL). DuckDB, BigQuery and Spark override.</summary>
     public virtual void WriteDurationTotal(StringBuilder w, string part, SqlWriter writeDuration, bool compound)
     {
         w.Append("TRUNC(EXTRACT(EPOCH FROM ");
@@ -798,7 +821,14 @@ public abstract class DialectBase : IDialect
     /// <summary>Default <c>doc-&gt;'labels'-&gt;&gt;0</c>. MySQL, SQLite, BigQuery, Spark and OpenSearch override; the converter parenthesizes it as any JSON access of two or more steps (DuckDB).</summary>
     public virtual void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
-        WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        if (path.Count == 0)
+        {
+            writeBase();
+        }
+        else
+        {
+            WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        }
         w.Append("->>").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 }

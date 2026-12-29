@@ -245,6 +245,11 @@ internal sealed class Converter
     // those of a field of the iteration variable of a comprehension around them, which may be
     // missing, as is known only once the variable is bound (WriteEmptyListMembership).
     private readonly HashSet<long> _unfoldedEmptyIns = new();
+    // The names of the variables of the environment the expression reads (identifiers no
+    // comprehension binds), found with _unfoldedEmptyIns. With the JSON variables and the
+    // schemas they say which iteration variables have the name of a variable
+    // (ShadowsVariable).
+    private readonly HashSet<string> _freeIdents = new();
 
     // Maximum length of a byte literal that may be inlined into SQL. Each
     // byte expands to roughly 4 characters (e.g. \xDE), so 10 000 bytes ≈ 40 KB
@@ -284,6 +289,9 @@ internal sealed class Converter
         _groupStartId = _root.Id;
         _nextAtTop = true;
         VisitPredicate(_root);
+        // The limit is on the SQL written (conformance SPEC.md, "Limits"): Visit checks the
+        // length before it writes each node, which would let a long last term through.
+        CheckOutputLength();
         return _str.ToString();
     }
 
@@ -393,6 +401,7 @@ internal sealed class Converter
     /// </summary>
     private void FindIterVarFieldEmptyIns(CelExprNode expr, List<string> iterVars)
     {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         switch (expr.Kind)
         {
             case CelExprKind.Call:
@@ -420,6 +429,12 @@ internal sealed class Converter
                 iterVars.RemoveAt(iterVars.Count - 1);
                 break;
             }
+            case CelExprKind.Ident:
+                if (!iterVars.Contains(expr.Ident().Name))
+                {
+                    _freeIdents.Add(expr.Ident().Name);
+                }
+                break;
             case CelExprKind.Select:
                 FindIterVarFieldEmptyIns(expr.Select().Operand, iterVars);
                 break;
@@ -453,6 +468,7 @@ internal sealed class Converter
     private void AnalyzeExpr(CelExprNode? expr, IIndexAdvisor advisor, Dictionary<string, IndexRecommendation> recommendations)
     {
         if (expr == null) return;
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         CelExprKind kind = expr.Kind;
         switch (kind)
         {
@@ -644,22 +660,43 @@ internal sealed class Converter
         }
     }
 
-    /// <summary>The checks of <see cref="Visit"/> at the current depth: the depth limit and the output length limit.</summary>
+    /// <summary>
+    /// The checks of <see cref="Visit"/> at the current depth: the depth limit and the output
+    /// length limit, and that the stack has room for the node (conformance SPEC.md, "Limits":
+    /// deep input must never exhaust the stack, in any build; an
+    /// <see cref="InsufficientExecutionStackException"/> becomes a limit error in
+    /// <see cref="Cel2SqlConverter"/>).
+    /// </summary>
     private void CheckLimits()
     {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         if (_depth > _maxDepth)
         {
             throw ConversionException.Of(
                     ErrorMessages.ConversionFailed,
                     "maximum recursion depth " + _maxDepth + " exceeded");
         }
-        if (_str.Length > _maxOutputLength)
+        CheckOutputLength();
+    }
+
+    /// <summary>
+    /// The output length limit: the SQL written, and in the parameterized conversion the
+    /// strings and bytes bound to its placeholders as well, so that the limit does not depend on
+    /// which conversion is asked for (conformance SPEC.md, "Limits": a 70,000-character literal
+    /// fails both, <c>limits/output_length_exceeded</c>).
+    /// </summary>
+    private void CheckOutputLength()
+    {
+        if (_str.Length + _boundChars > _maxOutputLength)
         {
             throw ConversionException.Of(
                     ErrorMessages.ConversionFailed,
                     "output length exceeds maximum of " + _maxOutputLength + " characters");
         }
     }
+
+    // The characters of the strings, and the bytes, bound to placeholders so far (CheckOutputLength).
+    private long _boundChars;
 
     /// <summary>
     /// Makes the context the parent set for the node about to be written (at the top of a
@@ -1026,6 +1063,7 @@ internal sealed class Converter
     {
         _paramCount++;
         _parameters.Add(value);
+        _boundChars += value switch { string t => t.Length, byte[] b => b.Length, _ => 0 };
         _dialect.WriteParamPlaceholder(_str, _paramCount);
     }
 
@@ -1696,7 +1734,7 @@ internal sealed class Converter
             throw ConversionException.Of(ErrorMessages.InvalidArguments,
                 "division by zero: the divisor of " + (modulo ? "%" : "/") + " is the literal 0");
         }
-        bool jsonUint = IsJsonUint(lhs) || IsJsonUint(rhs);
+        bool jsonUint = HasJsonUint(lhs) || HasJsonUint(rhs);
         if (jsonUint && !modulo && !_dialect.SupportsJsonUintDivision)
         {
             throw UnsupportedFeature("the division of a JSON uint is not supported by the " + _dialect.Name.Value()
@@ -1874,6 +1912,45 @@ internal sealed class Converter
     /// conformance SPEC.md, "JSON uints").
     /// </summary>
     private bool IsJsonUint(CelExprNode expr) => IsJsonValueAccess(expr) && GetType(expr)?.Kind == CelTypeKind.Uint;
+
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a JSON uint (<see cref="IsJsonUint"/>) or uint arithmetic
+    /// with one in an operand, at any depth of the arithmetic or of a conditional's branches: its
+    /// SQL is of the exact type <see cref="IDialect.WriteJsonUint"/> gives, so integer <c>/</c> of
+    /// it takes <see cref="IDialect.JsonUintDivisionOperator"/> (PostgreSQL <c>DIV(a, b)</c> of a
+    /// <c>NUMERIC</c>) or is refused (conformance SPEC.md, "JSON uints",
+    /// <c>json/json_uint_difference_divided</c>). Memoized by node, so a chain of divisions is
+    /// read once.
+    /// </summary>
+    private bool HasJsonUint(CelExprNode expr)
+    {
+        if (_hasJsonUint.TryGetValue(expr.Id, out bool known))
+        {
+            return known;
+        }
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        bool result = false;
+        if (IsJsonUint(expr))
+        {
+            result = true;
+        }
+        else if (expr.Kind == CelExprKind.Call && GetType(expr)?.Kind == CelTypeKind.Uint)
+        {
+            CelCallNode call = expr.Call();
+            if (call.Function is ADD or SUBTRACT or MULTIPLY or DIVIDE or MODULO && call.Args.Count == 2)
+            {
+                result = HasJsonUint(call.Args[0]) || HasJsonUint(call.Args[1]);
+            }
+            else if (call.Function == CONDITIONAL)
+            {
+                result = HasJsonUint(call.Args[1]) || HasJsonUint(call.Args[2]);
+            }
+        }
+        _hasJsonUint[expr.Id] = result;
+        return result;
+    }
+
+    private readonly Dictionary<long, bool> _hasJsonUint = new();
 
     /// <summary>Whether <paramref name="expr"/> is a timestamp (or SQL date type) accessor, <c>x.getFullYear()</c>.</summary>
     private static bool IsTimeAccessor(CelExprNode expr)
@@ -2108,9 +2185,19 @@ internal sealed class Converter
         }
         CelExprNode operand = expr.Call().Args[0];
         CelExprNode index = expr.Call().Args[1];
-        return index.Kind == CelExprKind.Constant && index.Constant().Kind == CelConstantKind.Int64Value
-            && IsListType(GetType(operand))
-            && operand.Kind == CelExprKind.Select && !operand.Select().TestOnly && ShouldUseJSONPath(operand);
+        if (index.Kind != CelExprKind.Constant || index.Constant().Kind != CelConstantKind.Int64Value)
+        {
+            return false;
+        }
+        // A list under a key (doc.labels), a dyn value under one (a list, since it is indexed by
+        // an int), a JSON variable that holds a list (labels), or a repeated JSON column
+        // (product.keywords): suite v0.23.0, SPEC.md "JSON lists", An element compared with a value.
+        CelTypeRef? type = GetType(operand);
+        if (operand.Kind == CelExprKind.Select && !operand.Select().TestOnly && ShouldUseJSONPath(operand))
+        {
+            return IsListType(type) || type?.Kind == CelTypeKind.Dyn;
+        }
+        return IsJsonVariableList(operand) || IsRepeatedJsonField(operand);
     }
 
     /// <summary>True for a JSON field access, JSON map-key access (not has()) or JSON list index.</summary>
@@ -2270,8 +2357,10 @@ internal sealed class Converter
             return;
         }
 
-        // List concatenation: || on arrays, JSON_MERGE_PRESERVE on MySQL
-        if (IsListType(lhsType) && IsListType(rhsType))
+        // List concatenation: || on arrays, JSON_MERGE_PRESERVE on MySQL. A dyn JSON list (a
+        // JSON variable that holds one) beside a list is a list too.
+        if ((IsListType(lhsType) && IsListType(rhsType))
+            || (IsListType(lhsType) && IsJsonVariableList(rhs)) || (IsJsonVariableList(lhs) && IsListType(rhsType)))
         {
             WriteListConcat(expr, lhs, rhs);
             return;
@@ -2387,15 +2476,16 @@ internal sealed class Converter
         if (_dialect.SupportsNativeArrays && IsJsonHeldList(operand))
         {
             // A list held in JSON beside a native list is converted to the native list first:
-            // PostgreSQL has no jsonb || text[]. Its elements are read as text, as a comprehension
-            // over it reads them, so only a list of strings (or of dyn, a repeated JSON column)
-            // has a form.
-            if (GetType(operand)?.ElemType?.Kind is not (CelTypeKind.String or CelTypeKind.Dyn))
-            {
-                throw UnsupportedFeature("the concatenation of a list held in JSON whose elements are not strings is not "
-                    + "supported by the " + _dialect.Name.Value() + " dialect");
-            }
-            _dialect.WriteJsonListAsArray(_str, IsJsonbSource(operand), () => VisitJSONArray(operand));
+            // PostgreSQL has no jsonb || text[]. A list of strings (or of dyn, a repeated JSON
+            // column) is read as text, as a comprehension over it reads it, and a list of
+            // numbers whose element type is declared as a native array of that type (suite
+            // v0.23.0). A JSON list whose type says nothing of its elements (a dyn variable) has
+            // no type for a native array (conformance SPEC.md, "JSON lists"). On DuckDB the
+            // converted list is in parentheses as an operand of ||.
+            bool parens = _dialect.JsonAccessNeedsParentheses;
+            if (parens) _str.Append('(');
+            WriteJsonListAsNativeArray(operand);
+            if (parens) _str.Append(')');
             return;
         }
         if (_dialect.ListConcatIsFunction)
@@ -2407,12 +2497,49 @@ internal sealed class Converter
     }
 
     /// <summary>
+    /// Writes <paramref name="list"/>, a list held in JSON (<see cref="IsJsonHeldList"/>), as a
+    /// native array where <see cref="IDialect.SupportsNativeArrays"/>: a list of strings or of
+    /// <c>dyn</c> by <see cref="IDialect.WriteJsonListAsArray"/>, a list of ints or doubles by
+    /// <see cref="IDialect.WriteJsonNumberListAsArray"/> (conformance SPEC.md, "JSON lists",
+    /// JSON lists of numbers). Any other list, and a <c>dyn</c> value that is not typed a list,
+    /// fails with "Unsupported dialect feature".
+    /// </summary>
+    private void WriteJsonListAsNativeArray(CelExprNode list)
+    {
+        CelTypeRef? type = GetType(list);
+        CelTypeKind? elem = IsListType(type) && type!.HasElemType ? type.ElemType?.Kind : null;
+        switch (elem)
+        {
+            case CelTypeKind.String or CelTypeKind.Dyn:
+                _dialect.WriteJsonListAsArray(_str, IsJsonbSource(list), () => VisitJSONArray(list));
+                return;
+            case CelTypeKind.Int or CelTypeKind.Double:
+                _dialect.WriteJsonNumberListAsArray(_str, IsJsonbSource(list), () => VisitJSONArray(list),
+                    isDouble: elem == CelTypeKind.Double);
+                return;
+            default:
+                throw UnsupportedFeature("the concatenation of a list held in JSON whose element type is not a string "
+                    + "or a declared number is not supported by the " + _dialect.Name.Value() + " dialect");
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="list"/> is a list of ints or doubles held in JSON whose element
+    /// type is declared, read as a native array of that type where
+    /// <see cref="IDialect.SupportsNativeArrays"/> (<see cref="WriteJsonListAsNativeArray"/>).
+    /// </summary>
+    private bool IsJsonNumberList(CelExprNode list) =>
+        GetType(list) is { Kind: CelTypeKind.List } type && type.HasElemType
+        && type.ElemType?.Kind is CelTypeKind.Int or CelTypeKind.Double;
+
+    /// <summary>
     /// Whether <paramref name="list"/> is a list held in JSON: a repeated JSON column of a
     /// row-typed variable (<c>product.notes</c>) or a list read from a JSON key (<c>doc.labels</c>).
     /// </summary>
     private bool IsJsonHeldList(CelExprNode list) =>
-        IsListType(GetType(list))
-        && (IsRepeatedJsonField(list) || (list.Kind == CelExprKind.Select && !list.Select().TestOnly && ShouldUseJSONPath(list)));
+        IsJsonVariableList(list)
+        || (IsListType(GetType(list))
+            && (IsRepeatedJsonField(list) || (list.Kind == CelExprKind.Select && !list.Select().TestOnly && ShouldUseJSONPath(list))));
 
     /// <summary>
     /// Whether <paramref name="operand"/> is a <c>map()</c>/<c>filter()</c>, or a conditional with
@@ -2684,6 +2811,14 @@ internal sealed class Converter
     /// </summary>
     private void WriteConditionalBranch(CelExprNode branch, CelExprNode other)
     {
+        if (IsEmptyList(branch) && !IsEmptyList(other))
+        {
+            // An empty list beside a branch that is not one takes that branch's type: PostgreSQL
+            // '{}', which ARRAY[] cannot (conformance SPEC.md, "NULL lists in a concatenation",
+            // arrays/size_concatenation_nested_conditional_empty_branch).
+            _dialect.WriteUntypedEmptyArray(_str);
+            return;
+        }
         if (!_dialect.UniformCaseTypes || !IsIntLiteral(branch) || IsIntLiteral(other))
         {
             Visit(branch);
@@ -2971,6 +3106,11 @@ internal sealed class Converter
         else
         {
             // Check for JSON array access
+            if (IsJsonListIndex(expr))
+            {
+                VisitCallListIndex(expr, operand, index);
+                return;
+            }
             if (ShouldUseJSONPath(operand))
             {
                 // JSON array: operand->index
@@ -2996,7 +3136,12 @@ internal sealed class Converter
     {
         bool op = operand.Kind == CelExprKind.Call && operand.Call().Function != INDEX
             && IsBinaryOrTernaryOperator(operand.Call().Function);
-        bool parens = op || (_dialect.ParenthesizesListIndexOperand
+        // An index into an element of a list of lists follows the first: on PostgreSQL
+        // (ARRAY[ARRAY['a']])[1][1], since (ARRAY[ARRAY['a']])[1] of a two-dimensional array is
+        // NULL (conformance SPEC.md, "Lists of lists").
+        bool chained = operand.Kind == CelExprKind.Call && operand.Call().Function == INDEX
+            && operand.Call().Args.Count == 2 && IsListType(GetType(operand.Call().Args[0]));
+        bool parens = op || (_dialect.ParenthesizesListIndexOperand && !chained
             && operand.Kind != CelExprKind.Ident && operand.Kind != CelExprKind.Select);
         if (!parens)
         {
@@ -3021,6 +3166,33 @@ internal sealed class Converter
     {
         CheckConstantListIndex(index);
 
+        if (IsJsonListIndex(expr))
+        {
+            // An index into a list held in JSON is a step of the path, read as text:
+            // doc->'labels'->>0, labels->>0 for a JSON variable, product.keywords->>0 for a
+            // repeated JSON column (conformance SPEC.md, "JSON lists"). It is a JSON value like
+            // any other (WriteJsonValue): a number in the dialect's numeric form, the integer
+            // type in integer division, and parenthesized where a JSON access is (DuckDB, the
+            // right of || on PostgreSQL). An element of a list whose type says nothing of its
+            // elements takes the type of the value it is compared with.
+            long idx = index.Constant().Int64Value;
+            var path = new List<string>();
+            CelExprNode b = operand;
+            while (b.Kind == CelExprKind.Select && !b.Select().TestOnly && ShouldUseJSONPath(b))
+            {
+                _dialect.ValidateFieldName(b.Select().Field);
+                path.Insert(0, b.Select().Field);
+                b = b.Select().Operand;
+            }
+            CelExprNode root = b;
+            WriteJsonValue(expr, () =>
+            {
+                _jsonAccessSteps += path.Count + 1;
+                _dialect.WriteJsonListIndex(_str, () => Visit(root), path, idx);
+            });
+            return;
+        }
+
         // Check for JSON array field
         TableAndField? tf = GetTableAndFieldFromSelectChain(operand);
         if (tf != null)
@@ -3038,36 +3210,32 @@ internal sealed class Converter
         if (index.Kind == CelExprKind.Constant && index.Constant().Kind == CelConstantKind.Int64Value)
         {
             long idx = index.Constant().Int64Value;
-            if (IsJsonListIndex(expr))
+            if (IsStringElementList(operand))
             {
-                // An index into a list held in JSON is a step of the path, read as text:
-                // doc->'labels'->>0 (conformance SPEC.md, "JSON lists"). It is a JSON value like
-                // any other (WriteJsonValue): a number in the dialect's numeric form, the
-                // integer type in integer division, and parenthesized where a JSON access is
-                // (DuckDB, the right of || on PostgreSQL).
-                var path = new List<string>();
-                CelExprNode b = operand;
-                while (b.Kind == CelExprKind.Select && !b.Select().TestOnly && ShouldUseJSONPath(b))
-                {
-                    _dialect.ValidateFieldName(b.Select().Field);
-                    path.Insert(0, b.Select().Field);
-                    b = b.Select().Operand;
-                }
-                CelExprNode root = b;
-                WriteJsonValue(expr, () =>
-                {
-                    _jsonAccessSteps += path.Count + 1;
-                    _dialect.WriteJsonListIndex(_str, () => Visit(root), path, idx);
-                });
+                _dialect.WriteStringListIndexConst(_str, () => VisitListIndexOperand(operand), idx, IsListColumn(operand));
                 return;
             }
             _dialect.WriteListIndexConst(_str, () => VisitListIndexOperand(operand), idx);
+        }
+        else if (IsStringElementList(operand))
+        {
+            _dialect.WriteStringListIndex(_str, () => VisitListIndexOperand(operand), () => Visit(index));
         }
         else
         {
             _dialect.WriteListIndex(_str, () => VisitListIndexOperand(operand), () => Visit(index));
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="list"/> is a list whose elements are strings, or <c>dyn</c> (the
+    /// elements of a list read from JSON), so that an element of it is read as text where the
+    /// dialect's list is JSON (<see cref="IDialect.WriteStringListIndexConst"/>; conformance
+    /// SPEC.md, "Indexes into lists of strings on MySQL").
+    /// </summary>
+    private bool IsStringElementList(CelExprNode list) =>
+        GetType(list) is { Kind: CelTypeKind.List } type && type.HasElemType
+        && type.ElemType?.Kind is CelTypeKind.String or CelTypeKind.Dyn;
 
     /// <summary>
     /// Rejects a constant list index that no list can satisfy. CEL fails on a negative index,
@@ -3145,6 +3313,33 @@ internal sealed class Converter
     }
 
     /// <summary>
+    /// Writes the list of a membership test. A conditional is in parentheses, as an operand of a
+    /// function or of <c>= ANY</c> (conformance SPEC.md, "Limits",
+    /// <c>limits/nested_list_conditionals_converts</c>); where the dialect writes
+    /// <c>exists()</c> as a field predicate (OpenSearch) it fails, since the plugin runs a
+    /// <c>CASE</c> as a script, which reads one value of a list field.
+    /// </summary>
+    private void VisitMembershipList(CelExprNode collection)
+    {
+        if (collection.Kind != CelExprKind.Call || collection.Call().Function != CONDITIONAL)
+        {
+            Visit(collection);
+            return;
+        }
+        if (_dialect.ExistsAsFieldPredicate)
+        {
+            // Written first, so that a conditional nested beyond the depth limit fails with the
+            // limit, as on every other dialect.
+            Visit(collection);
+            throw UnsupportedFeature("membership in a conditional of lists is not supported by the "
+                + _dialect.Name.Value() + " dialect, whose script reads one value of a list field");
+        }
+        _str.Append('(');
+        Visit(collection);
+        _str.Append(')');
+    }
+
+    /// <summary>
     /// Writes <c>elem in collection</c>; <paramref name="top"/> says whether it is at the top of
     /// the condition (<see cref="_nextAtTop"/>).
     /// </summary>
@@ -3177,7 +3372,7 @@ internal sealed class Converter
         // CEL fails on a null list (conformance SPEC.md, "NULL lists in a concatenation").
         if (!top && !_dialect.PushesNegationDown && !_dialect.ListMembershipPropagatesNull
             && collection.Kind == CelExprKind.Call && collection.Call().Function == ADD && IsListType(collectionType)
-            && NullTest(collection) is { } concatTest)
+            && ConcatenationMembershipTest(collection) is { } concatTest)
         {
             _str.Append("CASE WHEN ");
             concatTest();
@@ -3235,7 +3430,7 @@ internal sealed class Converter
             }
             _dialect.WriteArrayMembership(_str,
                     () => VisitInElement(elem),
-                    () => Visit(collection));
+                    () => VisitMembershipList(collection));
             return;
         }
 
@@ -3286,6 +3481,14 @@ internal sealed class Converter
     /// </summary>
     private void VisitInJSONArray(CelExprNode elem, CelExprNode collection)
     {
+        // A list of numbers whose element type is declared is a native array of that type,
+        // where the dialect has one: an int compared with the text of each element fails on
+        // PostgreSQL (conformance SPEC.md, "JSON lists", JSON lists of numbers).
+        if (_dialect.SupportsNativeArrays && IsJsonNumberList(collection))
+        {
+            _dialect.WriteArrayMembership(_str, () => VisitInElement(elem), () => WriteJsonListAsNativeArray(collection));
+            return;
+        }
         // A JSON value sought in a list held in JSON is NULL where it is missing. MySQL's
         // JSON_OVERLAPS(JSON_ARRAY(v), list) is false there, and v MEMBER OF(list) NULL
         // (conformance SPEC.md, "Missing keys and JSON null").
@@ -3350,6 +3553,29 @@ internal sealed class Converter
     /// where a list is meant (<c>size()</c>), as a comprehension reads its range
     /// (<see cref="IsJSONArrayRange"/>).
     /// </summary>
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a JSON variable that holds a list: a variable named to
+    /// <c>WithJsonVariables</c> whose CEL type is <c>dyn</c> or a list, not hidden by an iteration
+    /// variable. It is read as a list under a key is, with the column in place of the path
+    /// (conformance SPEC.md, "JSON lists", A JSON list that is a variable, suite v0.23.0):
+    /// <c>'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))</c>, guarded below a
+    /// <c>NOT</c>, a comprehension over it ranging as over any JSON list.
+    /// </summary>
+    private bool IsJsonVariableList(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Ident)
+        {
+            return false;
+        }
+        string name = expr.Ident().Name;
+        if (!_jsonVariables.Contains(name) || _comprehensionVars.Contains(name))
+        {
+            return false;
+        }
+        CelTypeRef? type = GetType(expr);
+        return type?.Kind == CelTypeKind.Dyn || IsListType(type);
+    }
+
     private bool IsDynJsonList(CelExprNode expr) =>
         expr.Kind == CelExprKind.Select && !expr.Select().TestOnly && ShouldUseJSONPath(expr)
         && GetType(expr)?.Kind == CelTypeKind.Dyn;
@@ -3361,6 +3587,10 @@ internal sealed class Converter
     /// </summary>
     private bool IsJsonKeyList(CelExprNode expr)
     {
+        if (IsJsonVariableList(expr))
+        {
+            return true;
+        }
         if (expr.Kind != CelExprKind.Select || expr.Select().TestOnly || !ShouldUseJSONPath(expr))
         {
             return false;
@@ -3916,7 +4146,33 @@ internal sealed class Converter
     /// </summary>
     private bool IsNullableListColumn(CelExprNode list) =>
         IsRepeatedJsonField(list)
-        || (_dialect.ListColumnsMayBeNull && (IsListColumn(list) || IsNativeListField(list)));
+        || ((_dialect.ListColumnsMayBeNull || _testsListColumns) && (IsListColumn(list) || IsNativeListField(list)));
+
+    // Set while the NULL test of a concatenation whose membership is guarded is built
+    // (ConcatenationMembershipTest): there a list column is tested on every dialect.
+    private bool _testsListColumns;
+
+    /// <summary>
+    /// The NULL test (<see cref="NullTest"/>) that guards membership in the concatenation
+    /// <paramref name="collection"/> away from the top, where <c>IN UNNEST</c> or <c>= ANY</c> of
+    /// a NULL list is false. A list column is tested in it on every dialect, BigQuery included:
+    /// <c>CASE adult WHEN TRUE THEN CASE age &gt; 30 WHEN TRUE THEN string_list IS NOT NULL ...</c>
+    /// (conformance SPEC.md, "NULL lists in a concatenation",
+    /// <c>arrays/concatenation_nested_conditional_membership_negated</c>).
+    /// </summary>
+    private Action? ConcatenationMembershipTest(CelExprNode collection)
+    {
+        bool saved = _testsListColumns;
+        _testsListColumns = true;
+        try
+        {
+            return NullTest(collection);
+        }
+        finally
+        {
+            _testsListColumns = saved;
+        }
+    }
 
     /// <summary>
     /// Whether <paramref name="list"/> is a repeated JSON field of a row-typed variable
@@ -6085,6 +6341,14 @@ internal sealed class Converter
     /// (<see cref="IDialect.ComprehensionOverListComprehensionNeedsDerivedTable"/>); anything
     /// else goes to <see cref="IDialect.WriteComprehensionSource"/>.
     /// </summary>
+    /// <summary>
+    /// Whether <paramref name="name"/>, the name of an iteration variable, is also the name of a
+    /// variable of the environment as far as the converter can tell: a JSON variable, a
+    /// row-typed variable with a schema, or a variable the expression reads elsewhere.
+    /// </summary>
+    private bool ShadowsVariable(string name) =>
+        _jsonVariables.Contains(name) || _freeIdents.Contains(name) || (_schemas?.ContainsKey(name) ?? false);
+
     private void WriteComprehensionSource(CelExprNode iterRange, string iterVar)
     {
         if (IsJSONArrayRange(iterRange))
@@ -6092,12 +6356,18 @@ internal sealed class Converter
             // The array is read as JSON (or as JSON text, where the dialect asks for that), and
             // its elements as text unless they are JSON values (JsonElementsOf).
             bool elementsAreJson = _jsonElementVars.TryGetValue(iterVar, out bool elementsJsonb);
+            // Where the alias names only the row (PostgreSQL's jsonb_array_elements_text(...) AS
+            // page, whose column is value), an iteration variable with the name of a variable
+            // would find that variable's column; the alias names the column too, AS page(page)
+            // (conformance SPEC.md, "JSON lists", json/loop_variable_shadows_json_variable_in_range).
+            string alias = _dialect.JsonArrayElementsAliasNamesRowOnly && ShadowsVariable(iterVar)
+                ? iterVar + "(" + iterVar + ")" : iterVar;
             _dialect.WriteJsonArrayComprehensionSource(_str,
                     elementsAreJson ? elementsJsonb : IsJsonbSource(iterRange),
                     asText: !elementsAreJson,
                     () => VisitJSONArray(iterRange),
                     () => VisitJSONArray(iterRange, asText: true),
-                    iterVar);
+                    alias);
             return;
         }
         if (_dialect.ComprehensionOverListComprehensionNeedsDerivedTable
@@ -6493,48 +6763,55 @@ internal sealed class Converter
             case ComprehensionKind.FILTER:
             {
                 CelExprNode predicate = ExtractFilterPredicate(comp.LoopStep);
-                // Only the failure tests of the predicate count, not those of the list, which
-                // a receiver filter() guards itself (l.filter(x, p).filter(y, true)).
-                int predicateTests = 0;
-                void WriteFilter() => _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar, () =>
-                {
-                    int before = _failureTestsWritten;
-                    VisitConditionWithElement(iterVar, predicate);
-                    predicateTests += _failureTestsWritten - before;
-                });
                 // filter() drops an element on which the predicate is NULL, where CEL fails: where
                 // the predicate has a failure test, or reads a field of an element of a list of
-                // objects, the filter is taken only where the predicate is decided on every
-                // element (conformance SPEC.md, "Comprehensions on Spark"). Whether it has a test
-                // is known once it is written, so it is written, and if so written again in the
-                // guard, its parameters bound again.
+                // objects, the filter is the single-pass aggregate
+                //   aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p WHEN TRUE
+                //     THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)
+                // which is NULL where p is NULL on any element, and for a NULL list (conformance
+                // SPEC.md, "Comprehensions on Spark", suite v0.23.0). Whether the predicate has a
+                // test is known once it is written, so filter(L, x -> p) is written, L and p once
+                // each, and turned into the aggregate in place: the SQL of filter(filter(...))
+                // grows linearly with the depth, and each parameter is bound once. Only the
+                // failure tests of the predicate count, not those of the list, which a receiver
+                // filter() guards itself (l.filter(x, p).filter(y, true)).
                 int start = _str.Length;
-                int parameters = _parameters.Count;
-                int paramCount = _paramCount;
-                WriteFilter();
+                _str.Append("filter(");
+                WriteHigherOrderFunctionList(range);
+                int afterList = _str.Length;
+                _str.Append(", ").Append(iterVar).Append(" -> ");
+                int bodyStart = _str.Length;
+                int before = _failureTestsWritten;
+                VisitConditionWithElement(iterVar, predicate);
+                int predicateTests = _failureTestsWritten - before;
                 if (!JsonElementsOf(comp).HasValue && predicateTests == 0)
                 {
+                    _str.Append(')');
                     break;
                 }
-                _str.Length = start;
-                _parameters.RemoveRange(parameters, _parameters.Count - parameters);
-                _paramCount = paramCount;
-                _str.Append("CASE WHEN ");
-                _dialect.WriteHigherOrderFunction(_str, "forall", writeList, iterVar, () =>
-                {
-                    _str.Append('(');
-                    VisitConditionWithElement(iterVar, predicate);
-                    _str.Append(") IS NOT NULL");
-                });
-                _str.Append(" THEN ");
-                WriteFilter();
-                _str.Append(" END");
+                var accumulator = new StringBuilder();
+                accumulator.Append(", ");
+                _dialect.WriteEmptyTypedArray(accumulator, HigherOrderElementTypeName(range));
+                accumulator.Append(", (__result__, ").Append(iterVar).Append(") -> CASE ");
+                _str.Remove(afterList, bodyStart - afterList).Insert(afterList, accumulator.ToString());
+                _str.Remove(start, "filter(".Length).Insert(start, "aggregate(");
+                _str.Append(" WHEN TRUE THEN concat(__result__, array(").Append(iterVar)
+                    .Append(")) WHEN FALSE THEN __result__ END)");
                 break;
             }
             default:
                 throw ConversionException.Of(ErrorMessages.UnsupportedComprehension, "unsupported comprehension pattern");
         }
     }
+
+    /// <summary>
+    /// The SQL type name of an element of <paramref name="range"/> as a higher-order function
+    /// reads it, for the accumulator of Spark's filter aggregate: an array held in JSON is read
+    /// as strings (<see cref="IDialect.WriteJsonArrayValue"/>), any other list by its CEL element
+    /// type.
+    /// </summary>
+    private string HigherOrderElementTypeName(CelExprNode range) =>
+        IsJSONArrayRange(range) ? "TEXT" : CelTypeToSqlTypeName(GetType(range)?.ElemType);
 
     /// <summary>
     /// Writes the list of a higher-order function (<see cref="WriteHigherOrderComprehension"/>):
@@ -6806,7 +7083,7 @@ internal sealed class Converter
     /// </summary>
     private bool IsJSONArrayRange(CelExprNode range)
     {
-        if (IsJSONArrayValue(range)) return true;
+        if (IsJSONArrayValue(range) || IsJsonVariableList(range)) return true;
         CelTypeRef? type = GetType(range);
         return type != null && type.Kind == CelTypeKind.Dyn
             && range.Kind == CelExprKind.Select && ShouldUseJSONPath(range);
@@ -6891,6 +7168,7 @@ internal sealed class Converter
     /// <summary>Checks if an expression is a nested JSON access (operand is also a JSON select).</summary>
     private bool IsNestedJSONAccess(CelExprNode expr)
     {
+        if (IsJsonVariableList(expr)) return true;
         if (expr.Kind != CelExprKind.Select) return false;
         return ShouldUseJSONPath(expr);
     }

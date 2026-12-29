@@ -650,4 +650,12 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         writeJson();
         w.Append(')');
     }
+
+    /// <summary><c>ARRAY(SELECT CAST(e AS INT64) FROM UNNEST(JSON_VALUE_ARRAY(x)) AS e)</c>, or <c>FLOAT64</c>.</summary>
+    public override void WriteJsonNumberListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson, bool isDouble)
+    {
+        w.Append("ARRAY(SELECT CAST(e AS ").Append(isDouble ? "FLOAT64" : "INT64").Append(") FROM UNNEST(");
+        WriteJsonListAsArray(w, isJsonb, writeJson);
+        w.Append(") AS e)");
+    }
 }

@@ -100,11 +100,21 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     // --- Type Casting ---
 
+    /// <summary>
+    /// <c>(v)::DOUBLE</c>; a value written in parentheses already, a chain of JSON steps
+    /// (<c>(nums_doc-&gt;'nums'-&gt;&gt;0)::DOUBLE</c>), takes no second pair (conformance SPEC.md,
+    /// "JSON lists", An element compared with a value).
+    /// </summary>
     public override void WriteJsonNumber(StringBuilder w, SqlWriter writeValue)
     {
-        w.Append('(');
+        int start = w.Length;
         writeValue();
-        w.Append(")::DOUBLE");
+        if (!OpenSearch.OpenSearchDialect.IsSingleParenGroup(w.ToString(start, w.Length - start)))
+        {
+            w.Insert(start, '(');
+            w.Append(')');
+        }
+        w.Append("::DOUBLE");
     }
 
     public override void WriteTypeName(StringBuilder w, string celTypeName)
@@ -589,5 +599,32 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append("CAST(");
         writeJson();
         w.Append(" AS VARCHAR[])");
+    }
+
+    /// <summary>
+    /// <c>epoch_us(d) // n</c>, <c>n</c> the microseconds in the unit: <c>epoch_us</c> is the
+    /// length of <c>d</c> in whole microseconds, a <c>BIGINT</c>, and <c>//</c> truncates it
+    /// toward zero, where <c>EXTRACT(EPOCH ...)</c> is a <c>DOUBLE</c> that loses the last digit
+    /// (1001 ms gave 1000; conformance SPEC.md, "Duration accessors", suite v0.23.0).
+    /// </summary>
+    public override void WriteDurationTotal(StringBuilder w, string part, SqlWriter writeDuration, bool compound)
+    {
+        w.Append("epoch_us(");
+        writeDuration();
+        w.Append(") // ").Append(DurationPartMicros(part));
+    }
+
+    /// <summary>True: <c>... // n</c>.</summary>
+    public override bool DurationTotalHasTopLevelOperator => true;
+
+    /// <summary>True: <c>epoch_us(d) // n</c> is a <c>BIGINT</c>.</summary>
+    public override bool DurationTotalIsInteger => true;
+
+    /// <summary><c>CAST(x AS BIGINT[])</c>, or <c>DOUBLE[]</c>.</summary>
+    public override void WriteJsonNumberListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson, bool isDouble)
+    {
+        w.Append("CAST(");
+        writeJson();
+        w.Append(isDouble ? " AS DOUBLE[])" : " AS BIGINT[])");
     }
 }

@@ -25,16 +25,14 @@ public static class Cel2SqlConverter
     public static string Convert(CelAst ast, params Action<ConvertOptions>[] options)
     {
         var opts = BuildOptions(options);
-        var converter = new Converter(ast, opts, parameterize: false);
-        return converter.Convert();
+        return Guarded(() => new Converter(ast, opts, parameterize: false).Convert());
     }
 
     /// <summary>Converts a CEL AST to a SQL WHERE clause with a pre-built <see cref="ConvertOptions"/>.</summary>
     public static string Convert(CelAst ast, ConvertOptions opts)
     {
         if (opts.Dialect == null) opts.WithDialect(new PostgresDialect());
-        var converter = new Converter(ast, opts, parameterize: false);
-        return converter.Convert();
+        return Guarded(() => new Converter(ast, opts, parameterize: false).Convert());
     }
 
     /// <summary>
@@ -44,18 +42,24 @@ public static class Cel2SqlConverter
     public static ConvertResult ConvertParameterized(CelAst ast, params Action<ConvertOptions>[] options)
     {
         var opts = BuildOptions(options);
-        var converter = new Converter(ast, opts, parameterize: true);
-        string sql = converter.Convert();
-        return new ConvertResult(sql, converter.GetParameters());
+        return Guarded(() =>
+        {
+            var converter = new Converter(ast, opts, parameterize: true);
+            string sql = converter.Convert();
+            return new ConvertResult(sql, converter.GetParameters());
+        });
     }
 
     /// <summary>Parameterized conversion with a pre-built <see cref="ConvertOptions"/>.</summary>
     public static ConvertResult ConvertParameterized(CelAst ast, ConvertOptions opts)
     {
         if (opts.Dialect == null) opts.WithDialect(new PostgresDialect());
-        var converter = new Converter(ast, opts, parameterize: true);
-        string sql = converter.Convert();
-        return new ConvertResult(sql, converter.GetParameters());
+        return Guarded(() =>
+        {
+            var converter = new Converter(ast, opts, parameterize: true);
+            string sql = converter.Convert();
+            return new ConvertResult(sql, converter.GetParameters());
+        });
     }
 
     /// <summary>Converts a CEL AST to SQL and provides dialect-specific index recommendations.</summary>
@@ -76,9 +80,28 @@ public static class Cel2SqlConverter
     {
         string sql = Convert(ast, opts);
         IIndexAdvisor advisor = opts.Dialect is IIndexAdvisor a ? a : new PostgresDialect();
-        var converter = new Converter(ast, opts, parameterize: false);
-        var recommendations = converter.CollectIndexRecommendations(advisor);
+        var recommendations = Guarded(() =>
+            new Converter(ast, opts, parameterize: false).CollectIndexRecommendations(advisor));
         return new AnalyzeResult(sql, recommendations);
+    }
+
+    /// <summary>
+    /// Runs a conversion, turning a stack about to be exhausted into a limit error
+    /// (conformance SPEC.md, "Limits": deep input fails, and never crashes the caller). The
+    /// converter checks the stack where it recurses
+    /// (<see cref="System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack"/>).
+    /// </summary>
+    private static T Guarded<T>(Func<T> run)
+    {
+        try
+        {
+            return run();
+        }
+        catch (InsufficientExecutionStackException e)
+        {
+            throw ConversionException.Of(ErrorMessages.ConversionFailed,
+                "expression nested too deeply for the stack: " + e.Message);
+        }
     }
 
     private static ConvertOptions BuildOptions(Action<ConvertOptions>[] options)

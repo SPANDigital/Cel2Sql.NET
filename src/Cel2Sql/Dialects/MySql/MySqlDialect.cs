@@ -320,6 +320,32 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append("JSON_ARRAY()");
     }
 
+    /// <summary>
+    /// <c>l-&gt;&gt;'$[0]'</c> for a list column, <c>JSON_UNQUOTE(JSON_EXTRACT(l, '$[0]'))</c> for
+    /// any other list (<c>-&gt;&gt;</c> is allowed only after a column): <c>JSON_EXTRACT</c> of a
+    /// string element keeps its quotes, and <c>CONCAT</c> of it gave <c>"a"Alice</c> (8.0, 8.4).
+    /// </summary>
+    public override void WriteStringListIndexConst(StringBuilder w, SqlWriter writeArray, long index, bool column)
+    {
+        if (column)
+        {
+            writeArray();
+            w.Append("->>'$[").Append(index).Append("]'");
+            return;
+        }
+        w.Append("JSON_UNQUOTE(");
+        WriteListIndexConst(w, writeArray, index);
+        w.Append(')');
+    }
+
+    /// <summary><c>JSON_UNQUOTE(JSON_EXTRACT(l, CONCAT('$[', i, ']')))</c>.</summary>
+    public override void WriteStringListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
+    {
+        w.Append("JSON_UNQUOTE(");
+        WriteListIndex(w, writeArray, writeIndex);
+        w.Append(')');
+    }
+
     // --- JSON ---
 
     public override void WriteJsonFieldAccess(StringBuilder w, SqlWriter writeBase, string fieldName, bool isFinal)

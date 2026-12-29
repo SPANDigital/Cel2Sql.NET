@@ -577,7 +577,9 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 >
 > `getHours()`, `getMinutes()`, `getSeconds()` and `getMilliseconds()` of a duration are its whole
 > number of the unit, truncated toward zero (conformance SPEC.md, "Duration accessors"):
-> `TRUNC(EXTRACT(EPOCH FROM d) / 60)` on PostgreSQL and DuckDB,
+> `TRUNC(EXTRACT(EPOCH FROM d) / 60)` on PostgreSQL, `epoch_us(d) // 60000000` on DuckDB (exact;
+> until the conformance suite v0.23.0 DuckDB had PostgreSQL's form, a `DOUBLE`, and 1001 ms gave
+> 1000),
 > `DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + d), 60000000)` on BigQuery and
 > `unix_micros(timestamp_micros(0) + d) div 60000000` on Spark; they throw on MySQL, SQLite and
 > OpenSearch, which have no duration value. Until the conformance suite v0.22.0 they were the
@@ -588,6 +590,21 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > whole query under ANSI mode (until the conformance suite v0.22.0 it was `l[i]`). An index into a
 > list held in JSON is a step of the path, `doc->'labels'->>0` on PostgreSQL,
 > `doc->>'$.labels[0]'` on MySQL (conformance SPEC.md, "JSON lists").
+>
+> Suite v0.23.0 (SPEC.md, "JSON lists", "Indexes into lists of strings on MySQL", "Addition and
+> concatenation"): a `dyn` variable named to `WithJsonVariables` that holds a list is read as a
+> list under a key is, `'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))`, guarded below
+> a `NOT`; an index into a JSON list whose type says nothing of its elements is text or a number
+> by the value it is compared with, `labels->>0 = 'x'`, `(ranks->>0)::numeric > 2`; a JSON list of
+> ints or doubles whose element type is declared is a typed native array for membership and
+> concatenation (`CAST(ARRAY(SELECT jsonb_array_elements_text(x)) AS BIGINT[])`, DuckDB
+> `CAST(x AS BIGINT[])`, BigQuery `ARRAY(SELECT CAST(e AS INT64) ...)`, Spark
+> `from_json(x, 'ARRAY<BIGINT>')`), and an untyped one is refused in a concatenation except on
+> MySQL. On MySQL an element of a list of strings is text, `string_list->>'$[0]'` for a column and
+> `JSON_UNQUOTE(JSON_EXTRACT(l, p))` otherwise. On PostgreSQL an iteration variable over a JSON
+> list that has the name of a variable is aliased `AS page(page)`. Spark's `filter()` whose
+> predicate can fail is the single-pass
+> `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)`.
 >
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
@@ -864,12 +881,16 @@ the concatenation was unguarded, and `size(string_list + ["x"]) == 1` selected a
 
 ## Resource Limits
 
-Cel2Sql.NET enforces several caps to keep generated SQL safe and bounded:
+Cel2Sql.NET enforces several caps to keep generated SQL safe and bounded. The depth and length
+defaults are the conformance suite's (SPEC.md, "Limits", v0.23.0); exceeding either throws
+`ConversionException`. Deep input never exhausts the stack: the converter checks the stack where it
+recurses (`RuntimeHelpers.EnsureSufficientExecutionStack`), so with the depth limit raised a stack
+too small for the input fails with `ConversionException` too, in any build and on any thread.
 
 | Limit | Default | Configurable | Purpose |
 |---|---|---|---|
 | Recursion depth | 100 | `WithMaxDepth(int)` | Prevent stack overflow on deeply nested CEL |
-| SQL output length | 50 000 chars | `WithMaxOutputLength(int)` | Cap total generated SQL size |
+| SQL output length | 50 000 chars | `WithMaxOutputLength(int)` | Cap total generated SQL size, checked on the whole SQL written; in the parameterized conversion the bound strings and bytes count too |
 | Byte literal length (inline mode) | 10 000 bytes | constant | Prevent CWE-400 hex expansion (parameterized mode bypasses this &mdash; bytes go straight to the parameter list) |
 | `format()` string length | 1 000 chars | constant | Bound expansion in formatted SQL |
 | Comprehension nesting | 3 | constant | Each level is a correlated subquery (conformance SPEC.md, "Limits") |
@@ -927,7 +948,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.22.1](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.22.1) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.23.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.23.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

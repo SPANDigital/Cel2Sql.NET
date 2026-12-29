@@ -310,8 +310,33 @@ public interface IDialect
     /// <summary>Writes a constant list index (converts 0-indexed to dialect-appropriate).</summary>
     void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index);
 
+    /// <summary>
+    /// Writes a constant index into a list whose elements are strings (or JSON values, <c>dyn</c>),
+    /// read as text; <paramref name="column"/> says the list is a list column. The default is
+    /// <see cref="WriteListIndexConst"/>. MySQL, whose lists are JSON and whose
+    /// <c>JSON_EXTRACT</c> keeps a string's quotes, writes <c>l-&gt;&gt;'$[0]'</c> for a column
+    /// and <c>JSON_UNQUOTE(JSON_EXTRACT(l, '$[0]'))</c> for any other list (conformance SPEC.md,
+    /// "Indexes into lists of strings on MySQL").
+    /// </summary>
+    void WriteStringListIndexConst(StringBuilder w, SqlWriter writeArray, long index, bool column);
+
+    /// <summary>
+    /// Writes a computed index into a list whose elements are strings, read as text. The default
+    /// is <see cref="WriteListIndex"/>; MySQL <c>JSON_UNQUOTE(JSON_EXTRACT(l, CONCAT('$[', i, ']')))</c>.
+    /// </summary>
+    void WriteStringListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex);
+
     /// <summary>Writes an empty typed array literal.</summary>
     void WriteEmptyTypedArray(StringBuilder w, string typeName);
+
+    /// <summary>
+    /// Writes an empty list that takes its type from the other branches of the <c>CASE</c> it is
+    /// a branch of (conformance SPEC.md, "NULL lists in a concatenation"). The default is
+    /// <see cref="WriteArrayLiteralOpen"/> and <see cref="WriteArrayLiteralClose"/> (MySQL
+    /// <c>JSON_ARRAY()</c>, DuckDB and BigQuery <c>[]</c>, Spark <c>array()</c>); PostgreSQL
+    /// <c>'{}'</c>, since <c>ARRAY[]</c> has no type.
+    /// </summary>
+    void WriteUntypedEmptyArray(StringBuilder w);
 
     // --- JSON ---
 
@@ -400,6 +425,15 @@ public interface IDialect
     /// </summary>
     void WriteJsonArrayComprehensionSource(
         StringBuilder w, bool isJsonb, bool asText, SqlWriter writeJson, SqlWriter writeText, string iterVar);
+
+    /// <summary>
+    /// True where the alias of <see cref="WriteJsonArrayComprehensionSource"/> names only the row
+    /// and not its column (PostgreSQL: <c>jsonb_array_elements_text(x) AS page</c> has the column
+    /// <c>value</c>), so that an iteration variable with the name of a variable of the
+    /// environment is given as <c>page(page)</c>, naming the column too (conformance SPEC.md,
+    /// "JSON lists", suite v0.23.0). Default false.
+    /// </summary>
+    bool JsonArrayElementsAliasNamesRowOnly { get; }
 
     // --- Timestamps ---
 
@@ -620,6 +654,19 @@ public interface IDialect
     /// json value), DuckDB <c>CAST(x AS VARCHAR[])</c>, BigQuery <c>JSON_VALUE_ARRAY(x)</c>.
     /// </summary>
     void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson);
+
+    /// <summary>
+    /// Writes a list of numbers held in JSON, whose element type is declared
+    /// (<c>map&lt;string,list&lt;int&gt;&gt;</c>), as a native array of that type, for membership and for
+    /// an operand of list concatenation, where <see cref="SupportsNativeArrays"/> (conformance
+    /// SPEC.md, "JSON lists", JSON lists of numbers, suite v0.23.0): PostgreSQL
+    /// <c>CAST(ARRAY(SELECT jsonb_array_elements_text(x)) AS BIGINT[])</c>, DuckDB
+    /// <c>CAST(x AS BIGINT[])</c>, BigQuery
+    /// <c>ARRAY(SELECT CAST(e AS INT64) FROM UNNEST(JSON_VALUE_ARRAY(x)) AS e)</c>, Spark
+    /// <c>from_json(x, 'ARRAY&lt;BIGINT&gt;')</c>, and the double types for <paramref name="isDouble"/>.
+    /// The default fails with "Unsupported dialect feature".
+    /// </summary>
+    void WriteJsonNumberListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson, bool isDouble);
 
     /// <summary>
     /// Writes the comprehension source (UNNEST/json_each + alias) for subqueries.
