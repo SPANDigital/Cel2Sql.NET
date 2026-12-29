@@ -273,6 +273,24 @@ public class Cel2SqlConformanceV022FormsTest
         "array_contains(from_json(get_json_object(doc, '$.labels'), 'ARRAY<STRING>') || array('z'), 'y')")]
     [InlineData("default", TestDialects.MySql, "\"y\" in doc.labels + [\"z\"]",
         "JSON_OVERLAPS(JSON_ARRAY('y'), JSON_MERGE_PRESERVE(doc->'$.labels', JSON_ARRAY('z')))")]
+    // Membership in a concatenation away from the top is guarded where the dialect's membership
+    // is false for a NULL list (DuckDB takes a NULL list as empty in ||; BigQuery's UNNEST of NULL
+    // has no rows); at the top, and where membership is NULL already, it is not.
+    [InlineData("default", TestDialects.DuckDb, "!(\"y\" in string_list + [\"z\"])",
+        "NOT (CASE WHEN string_list IS NOT NULL THEN 'y' = ANY(string_list || ['z']) END)")]
+    [InlineData("default", TestDialects.DuckDb, "\"y\" in string_list + [\"z\"]", "'y' = ANY(string_list || ['z'])")]
+    [InlineData("default", TestDialects.DuckDb, "!(\"y\" in doc.labels + [\"z\"])",
+        "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN 'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z']) END)")]
+    [InlineData("product", TestDialects.DuckDb, "!(\"y\" in product.sizes + [\"z\"])",
+        "NOT (CASE WHEN product.sizes IS NOT NULL THEN 'y' = ANY(product.sizes || ['z']) END)")]
+    [InlineData("product", TestDialects.DuckDb, "!(\"y\" in product.notes + product.sizes)",
+        "NOT (CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN 'y' = ANY(CAST(product.notes AS VARCHAR[]) || product.sizes) END)")]
+    [InlineData("default", TestDialects.BigQuery, "!(\"y\" in doc.labels + [\"z\"])",
+        "NOT (CASE WHEN JSON_QUERY(doc, '$.labels') IS NOT NULL THEN 'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z']) END)")]
+    [InlineData("default", TestDialects.BigQuery, "!(\"y\" in string_list + [\"z\"])", "NOT ('y' IN UNNEST(string_list || ['z']))")]
+    [InlineData("default", TestDialects.Spark, "!(\"y\" in string_list + [\"z\"])", "NOT (array_contains(string_list || array('z'), 'y'))")]
+    [InlineData("default", TestDialects.PostgreSql, "!(\"y\" in string_list + [\"z\"])",
+        "NOT ('y' = ANY(CASE WHEN string_list IS NOT NULL THEN string_list || ARRAY['z'] END))")]
     public void JsonListConcatenatedWithANativeListIsConvertedFirst(string env, string dialect, string cel, string want)
     {
         var spec = Cel2Sql.Conformance.ConformanceSuite.Instance.Environments[env];

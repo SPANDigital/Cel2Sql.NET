@@ -3171,6 +3171,22 @@ internal sealed class Converter
             return;
         }
 
+        // Away from the top, membership in a concatenation is guarded by the concatenation's NULL
+        // test where the dialect's membership is false, not NULL, for a NULL list (DuckDB's
+        // x = ANY(l || ['z']) takes a NULL l as empty; BigQuery's IN UNNEST of NULL has no rows):
+        // CEL fails on a null list (conformance SPEC.md, "NULL lists in a concatenation").
+        if (!top && !_dialect.PushesNegationDown && !_dialect.ListMembershipPropagatesNull
+            && collection.Kind == CelExprKind.Call && collection.Call().Function == ADD && IsListType(collectionType)
+            && NullTest(collection) is { } concatTest)
+        {
+            _str.Append("CASE WHEN ");
+            concatTest();
+            _str.Append(" THEN ");
+            WriteIn(expr, top: true);
+            _str.Append(" END");
+            return;
+        }
+
         // Check if the collection is a JSON array field
         if (ShouldUseJSONPath(collection))
         {
