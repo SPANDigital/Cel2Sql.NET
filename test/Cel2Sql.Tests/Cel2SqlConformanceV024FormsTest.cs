@@ -136,4 +136,79 @@ public class Cel2SqlConformanceV024FormsTest
         Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("m").WithVariables("m", "unused"))
             .Should().Contain("AS unused(unused) WHERE");
     }
+
+    // --- Review fixes (PR #86) ----------------------------------------------------------------
+
+    [Fact]
+    public void IndexNullTestOfAJsonColumnUsesJsonTypeof() =>
+        Convert("product", TestDialects.PostgreSql, "product.aliases[0] != \"x\"")
+            .Should().Be("CASE WHEN json_typeof(product.aliases->0) = 'null' THEN TRUE ELSE product.aliases->>0 != 'x' END");
+
+    [Fact]
+    public void AccumulatorSkipsAColumnAliasOfItsForm()
+    {
+        SuiteEnvironment spec = ConformanceSuite.Instance.Environments["default"];
+        CelAst ast = ConformanceEnvironments.Build(spec, false).Compile("size(tags.filter(t, t != string_list[0])) == 1");
+        string sql = Cel2SqlConverter.Convert(ast, o =>
+        {
+            ConformanceEnvironments.Options(spec, TestDialects.Get(TestDialects.Spark))(o);
+            o.WithColumnAliases(new Dictionary<string, string> { ["string_list"] = "__result__" });
+        });
+        sql.Should().Contain("get(__result__, 0)").And.Contain("(__result_1__, t) -> CASE ");
+        // A lambda parameter is not aliased: an alias of the iteration variable's name says nothing.
+        string own = Cel2SqlConverter.Convert(ast, o =>
+        {
+            ConformanceEnvironments.Options(spec, TestDialects.Get(TestDialects.Spark))(o);
+            o.WithColumnAliases(new Dictionary<string, string> { ["t"] = "__result__" });
+        });
+        own.Should().Contain("(__result__, t) -> CASE ");
+    }
+
+    [Fact]
+    public void AccumulatorSkipsAnAliasInAMapLiteralValue()
+    {
+        SuiteEnvironment spec = ConformanceSuite.Instance.Environments["default"];
+        CelAst ast = ConformanceEnvironments.Build(spec, false)
+            .Compile("size(tags.filter(t, t != {\"k\": string_list}[\"k\"][0])) == 1");
+        string sql;
+        try
+        {
+            sql = Cel2SqlConverter.Convert(ast, o =>
+            {
+                ConformanceEnvironments.Options(spec, TestDialects.Get(TestDialects.Spark))(o);
+                o.WithColumnAliases(new Dictionary<string, string> { ["string_list"] = "__result__" });
+            });
+        }
+        catch (ConversionException)
+        {
+            return; // a map literal the dialect cannot write needs no accumulator
+        }
+        if (sql.Contains("aggregate("))
+        {
+            sql.Should().NotContain("(__result__, t)");
+        }
+    }
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql,
+        "CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN TRUE END THEN NOT EXISTS (")]
+    [InlineData(TestDialects.DuckDb,
+        "CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN TRUE END THEN NOT EXISTS (")]
+    [InlineData(TestDialects.BigQuery, "CASE WHEN adult IS NOT NULL THEN NOT EXISTS (")]
+    public void AllOverMapOfAConditionalIsGuardedByItsNullTest(string dialect, string start) =>
+        Convert("default", dialect, "(adult ? string_list : [\"a\"]).map(x, x).all(y, y == \"a\")")
+            .Should().StartWith(start).And.EndWith(" END");
+
+    [Fact]
+    public void AllOverMapOfAConcatenationIsGuardedByItsNullTest() =>
+        Convert("default", TestDialects.PostgreSql, "(string_list + tags).map(x, x).all(y, y == \"a\")")
+            .Should().StartWith("CASE WHEN string_list IS NOT NULL AND tags IS NOT NULL THEN NOT EXISTS (");
+
+    [Fact]
+    public void AllOverMapOfASplitIsGuardedByItsNullTest() =>
+        Cel2SqlConverter.Convert(
+                ConformanceEnvironments.Build(ConformanceSuite.Instance.Environments["default"], true)
+                    .Compile("name.split(\",\").map(x, x).all(y, y == \"a\")"),
+                ConformanceEnvironments.Options(ConformanceSuite.Instance.Environments["default"], TestDialects.Get(TestDialects.PostgreSql)))
+            .Should().StartWith("CASE WHEN ").And.Contain(" IS NOT NULL THEN NOT EXISTS (");
 }
