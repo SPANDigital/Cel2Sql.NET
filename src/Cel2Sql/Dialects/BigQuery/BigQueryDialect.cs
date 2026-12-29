@@ -255,6 +255,14 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     /// <c>JSON_TYPE</c> takes <c>JSON</c>, so this assumes a JSON column (conformance SPEC.md,
     /// "Missing keys and JSON null"; not executed there).
     /// </summary>
+    /// <summary><c>JSON_TYPE(JSON_QUERY(x, '$.k[0]')) = 'null'</c>.</summary>
+    public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("JSON_TYPE(JSON_QUERY(");
+        writeBase();
+        w.Append(", '").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append("')) = 'null'");
+    }
+
     public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
     {
         w.Append("JSON_TYPE(");

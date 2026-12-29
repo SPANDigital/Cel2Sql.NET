@@ -108,6 +108,7 @@ public static class ConformanceEnvironments
     public static Action<ConvertOptions> Options(SuiteEnvironment spec, IDialect? dialect)
     {
         string[] json = JsonVariables(spec);
+        string[] variables = spec.Variables.Keys.OrderBy(n => n, StringComparer.Ordinal).ToArray();
         IReadOnlyDictionary<string, SchemaType> schemas = Schemas(spec);
         return o =>
         {
@@ -116,6 +117,9 @@ public static class ConformanceEnvironments
                 o.WithDialect(dialect);
             }
             o.WithJsonVariables(json);
+            // SPEC.md, "JSON lists" (suite v0.24.0): every declared variable counts for the
+            // PostgreSQL column name of a JSON source, whether the condition reads it or not.
+            o.WithVariables(variables);
             if (schemas.Count > 0)
             {
                 o.WithSchemas(schemas);

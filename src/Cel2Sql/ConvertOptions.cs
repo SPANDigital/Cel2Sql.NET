@@ -20,6 +20,7 @@ public sealed class ConvertOptions
     public int MaxOutputLength { get; private set; } = DefaultMaxOutputLength;
     public IDialect? Dialect { get; private set; }
     public IReadOnlySet<string> JsonVariables { get; private set; } = new HashSet<string>();
+    public IReadOnlySet<string> Variables { get; private set; } = new HashSet<string>();
     public IReadOnlyDictionary<string, string> ColumnAliases { get; private set; } = new Dictionary<string, string>();
     public int ParamStartIndex { get; private set; } = 1;
 
@@ -68,6 +69,21 @@ public sealed class ConvertOptions
     public ConvertOptions WithDialect(IDialect dialect)
     {
         Dialect = dialect;
+        return this;
+    }
+
+    /// <summary>
+    /// Names every variable the environment declares, whether the expression reads it or not
+    /// (the counterpart of the Java port's <c>withVariables</c>). On PostgreSQL an iteration
+    /// variable with one of these names names the column of a JSON source too,
+    /// <c>jsonb_array_elements_text(x) AS v(v)</c> (conformance SPEC.md, "JSON lists", suite
+    /// v0.24.0). A tree compiled by <see cref="Cel.CelEnvironment"/> carries its declared names
+    /// already, and these are added to them; without either, the names the expression reads,
+    /// the JSON variables and the outer iteration variables count.
+    /// </summary>
+    public ConvertOptions WithVariables(params string[] names)
+    {
+        Variables = names == null ? new HashSet<string>() : new HashSet<string>(names);
         return this;
     }
 

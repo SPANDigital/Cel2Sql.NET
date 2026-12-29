@@ -320,6 +320,14 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// <c>json_type(json_extract(x, '$.a'), '$.b') = 'null'</c>. The type is NULL for a missing
     /// key (conformance SPEC.md, "Missing keys and JSON null").
     /// </summary>
+    /// <summary><c>json_type(x, '$.k[0]') = 'null'</c>.</summary>
+    public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("json_type(");
+        writeBase();
+        w.Append(", '").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append("') = 'null'");
+    }
+
     public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
     {
         if (path.Count == 0)

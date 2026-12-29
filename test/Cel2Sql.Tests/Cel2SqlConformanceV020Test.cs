@@ -228,18 +228,21 @@ public class Cel2SqlConformanceV020Test
         Convert(@"size(t.arr.filter(x, x != ""bad"").map(y, y)) == 0", dialect, RowEnv)
             .Should().NotContain("IS NOT NULL");
 
-    /// <summary>all() and exists() over a chained map()/filter() keep their forms: no size guard.</summary>
+    /// <summary>
+    /// exists() at the top over a chained map()/filter() keeps its form; all() is guarded by the
+    /// NULL test of the list the chain reads, as all() over that list is (suite v0.24.0).
+    /// </summary>
     [Theory]
     [InlineData(TestDialects.PostgreSql)]
     [InlineData(TestDialects.MySql)]
     [InlineData(TestDialects.Sqlite)]
     [InlineData(TestDialects.DuckDb)]
-    public void ExistsAndAllOverChainedMapFilter_AreNotSizeGuarded(string dialect)
+    public void ExistsAndAllOverChainedMapFilter_AreGuardedAsOverTheirList(string dialect)
     {
         Convert(@"t.arr.filter(x, x != ""bad"").map(y, y).exists(z, z == ""a"")", dialect, RowEnv)
             .Should().NotStartWith("CASE WHEN t.arr IS NOT NULL");
         Convert(@"t.arr.filter(x, x != ""bad"").map(y, y).all(z, z == ""a"")", dialect, RowEnv)
-            .Should().NotStartWith("CASE WHEN t.arr IS NOT NULL");
+            .Should().StartWith("CASE WHEN t.arr IS NOT NULL THEN ").And.EndWith(" END");
     }
 
     // --- Spark: an element compared with an expression inside exists() -------------------

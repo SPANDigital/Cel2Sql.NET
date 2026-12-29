@@ -404,6 +404,26 @@ public abstract class DialectBase : IDialect
             "== or in of a JSON value away from the top of a condition, or != of one, is not supported by the "
             + Name.Value() + " dialect (a JSON null cannot be told from a missing key)");
 
+    /// <summary>Default: throws, as <see cref="WriteJsonNullTest"/> does.</summary>
+    public virtual void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "== or in of a JSON value away from the top of a condition, or != of one, is not supported by the "
+            + Name.Value() + " dialect (a JSON null cannot be told from a missing key)");
+
+    /// <summary>
+    /// The JSON path <c>$.k1.k2[i]</c> of element <paramref name="index"/> of the list at
+    /// <paramref name="path"/>, each key escaped by <paramref name="escape"/>.
+    /// </summary>
+    protected static string JsonIndexPath(IReadOnlyList<string> path, long index, Func<string, string> escape)
+    {
+        var sb = new StringBuilder("$");
+        foreach (string key in path)
+        {
+            sb.Append('.').Append(escape(key));
+        }
+        return sb.Append('[').Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(']').ToString();
+    }
+
     /// <summary>Default: false. MySQL and Spark override.</summary>
     public virtual bool JsonListMembershipPropagatesNull => false;
 

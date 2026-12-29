@@ -14,10 +14,20 @@ public sealed class CelAst
     /// <summary>The root expression node.</summary>
     public CelExprNode Expr { get; }
 
-    private CelAst(CelExprNode expr, Dictionary<long, CelTypeRef> typeMap)
+    /// <summary>
+    /// The names of the variables the environment that compiled this tree declares, whether
+    /// the expression reads them or not; empty for a tree built with
+    /// <see cref="FromCelNet(CelNet.Ast)"/>. On PostgreSQL an iteration variable with the name
+    /// of one of them names the column of a JSON source too (conformance SPEC.md, "JSON lists",
+    /// suite v0.24.0).
+    /// </summary>
+    internal IReadOnlySet<string> VariableNames { get; }
+
+    private CelAst(CelExprNode expr, Dictionary<long, CelTypeRef> typeMap, IReadOnlySet<string> variableNames)
     {
         Expr = expr;
         _typeMap = typeMap;
+        VariableNames = variableNames;
     }
 
     /// <summary>
@@ -32,7 +42,13 @@ public sealed class CelAst
     /// type-checked (via <c>env.Compile</c> or <c>env.Check</c>); the per-node type map is read
     /// from the proto <c>CheckedExpr</c>.
     /// </summary>
-    public static CelAst FromCelNet(CelNet.Ast ast)
+    public static CelAst FromCelNet(CelNet.Ast ast) => FromCelNet(ast, new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>
+    /// As <see cref="FromCelNet(CelNet.Ast)"/>, with the names of the variables the compiling
+    /// environment declares (<see cref="VariableNames"/>).
+    /// </summary>
+    internal static CelAst FromCelNet(CelNet.Ast ast, IReadOnlySet<string> variableNames)
     {
         var checkedExpr = CelNet.Cel.AstToCheckedExpr(ast);
         var typeMap = new Dictionary<long, CelTypeRef>(checkedExpr.TypeMap.Count);
@@ -40,6 +56,6 @@ public sealed class CelAst
         {
             typeMap[kv.Key] = CelTypeRef.From(kv.Value);
         }
-        return new CelAst(new CelExprNode(checkedExpr.Expr), typeMap);
+        return new CelAst(new CelExprNode(checkedExpr.Expr), typeMap, variableNames);
     }
 }

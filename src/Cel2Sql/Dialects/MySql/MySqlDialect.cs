@@ -413,6 +413,14 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// JSON null; the JSON type tells it from every string, and is NULL for a missing key
     /// (conformance SPEC.md, "Missing keys and JSON null").
     /// </summary>
+    /// <summary><c>JSON_TYPE(x-&gt;'$.k[0]') = 'NULL'</c>.</summary>
+    public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("JSON_TYPE(");
+        writeBase();
+        w.Append("->'").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append("') = 'NULL'");
+    }
+
     public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
     {
         w.Append("JSON_TYPE(");
