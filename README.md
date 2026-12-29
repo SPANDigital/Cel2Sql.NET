@@ -520,8 +520,18 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > time to the millisecond, one that is not a whole number of milliseconds (`'+0.0015 seconds'` is
 > added as 2 milliseconds).
 >
+> A timestamp moved by a sum or difference of durations is moved by each in turn, with the sign
+> each has in the whole (conformance SPEC.md, "Durations"): `created_at - (duration("1h") +
+> duration("1m"))` is `created_at - INTERVAL '1 HOUR' - INTERVAL '1 MINUTE'`, nested
+> `TIMESTAMP_SUB()`/`DATE_SUB()` calls on BigQuery and OpenSearch and
+> `julianday(created_at, '-1 hours', '-1 minutes')` on SQLite. A conditional duration is
+> `created_at + (CASE ... END)` (BigQuery uses the `TIMESTAMP + INTERVAL` operator, not
+> `TIMESTAMP_ADD`; SQLite a `CASE` of modifiers; OpenSearch `DATE_ADD(x, (CASE ... END))`), and
+> throws on MySQL. Until the conformance suite v0.21.0 the sum was one interval, which added the
+> minute in `x - (d1 + d2)` and was refused on MySQL, SQLite and OpenSearch.
+>
 > A duration outside timestamp arithmetic (either side of `duration("10s") > duration("9s")`, a
-> duration plus or minus a duration) and the difference of two timestamps, `updated_at - created_at`,
+> duration plus or minus a duration, a duration in `in`) and the difference of two timestamps, `updated_at - created_at`,
 > are intervals on PostgreSQL, DuckDB, BigQuery and Spark, and throw ("Unsupported dialect
 > feature") on MySQL, SQLite and OpenSearch, which have no interval value (conformance SPEC.md,
 > "Durations outside timestamp arithmetic"; `IDialect.HasIntervalValues`). This is decided from the
@@ -532,11 +542,27 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 >
 > `timestamp(n)` of an int, a literal or any int expression (`size(l)`, `ts.getFullYear()`), is the
 > instant `n` seconds after the Unix epoch (conformance SPEC.md, "Timestamps from numbers"):
-> `to_timestamp(n)` on PostgreSQL and DuckDB, `FROM_UNIXTIME(n)` on MySQL and OpenSearch,
+> `to_timestamp(n)` on PostgreSQL and DuckDB, `TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND`
+> on MySQL (UTC in any session `time_zone`, and right for a negative `n`; `FROM_UNIXTIME(n)` until
+> the conformance suite v0.21.0), `FROM_UNIXTIME(n)` on OpenSearch,
 > `datetime(n, 'unixepoch')` on SQLite (`julianday(n, 'unixepoch')` in a comparison),
 > `TIMESTAMP_SECONDS(n)` on BigQuery and `CAST(n AS TIMESTAMP)` on Spark
-> (`IDialect.WriteTimestampFromSeconds`). Until the conformance suite v0.20.0 it was the cast of a
-> string, which fails or is NULL everywhere but Spark.
+> (`IDialect.WriteTimestampFromSeconds`). A JSON int anywhere in `n`'s arithmetic is cast to the
+> integer type, `CAST(string_int_map->>'one' AS BIGINT)`. Until the conformance suite v0.20.0 it
+> was the cast of a string, which fails or is NULL everywhere but Spark.
+>
+> CEL's `/` between two ints (decided by the checked types) truncates toward zero (conformance
+> SPEC.md, "Integer division"): `/` on PostgreSQL, SQLite and OpenSearch, `DIV` on MySQL, `//` on
+> DuckDB, `DIV(a, b)` on BigQuery and `div` on Spark; `%` is `MOD(a, b)`, but `a % b` on OpenSearch,
+> whose `MOD` has the sign of the divisor. A divisor that is not an int literal is `NULLIF(d, 0)`,
+> NULL where CEL fails, and a literal `0` divisor throws ("Invalid arguments"). A JSON int in
+> either operand is cast to the integer type (a JSON uint to the unsigned type: MySQL `UNSIGNED`,
+> DuckDB `UBIGINT`), and so is a dyn JSON value beside an int. Where the SQL operand type is not
+> an integer, it is cast too so that `/` truncates: PostgreSQL's `EXTRACT` is a `numeric`
+> (`CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100`), SQLite's `MOD()` a `REAL`
+> (`CAST(MOD(7, 4) AS INTEGER) / 2`). An accessor written with an operator keeps its parentheses,
+> `(CAST(strftime('%m', created_at) AS INTEGER) - 1) / 2`. Until the conformance suite v0.21.0
+> every dialect wrote `/` and `MOD()`.
 > A computed list index on SQLite is in parentheses inside the JSON path,
 > `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
 
@@ -641,7 +667,8 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | `indexOf()` position | `POSITION(n IN s)` | `POSITION(n IN s)` | `INSTR(s, n)` | `POSITION(n IN s)` | `STRPOS(s, n)` | `POSITION(n IN s)` | `POSITION(n IN s)` |
 | `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
 | `split()` | `regexp_split_to_array(s, '***=' \|\| d)` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
-| Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` |
+| Integer division (`a / b`, ints) | `a / b` | `a DIV b` | `a / b` | `a // b` | `DIV(a, b)` | `a div b` | `a / b` |
+| Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `a % b` |
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
 | List membership | `= ANY(...)` | `JSON_OVERLAPS(JSON_ARRAY(x), ...)`; a JSON value `v MEMBER OF(...)` | `IN (SELECT value FROM json_each(...))` | `= ANY(...)` | `IN UNNEST(...)` | `array_contains()` | `IN (...)` |
@@ -740,11 +767,17 @@ A NULL list column is CEL's `null` too, on which every operation fails ("NULL li
 on SQLite and DuckDB, membership away from the top. `size()` of `map()` or `filter()` of a list
 column (through any chain of them, `size(l.filter(x, p).map(y, e))`, and of a list column of a
 row-typed variable, `t.arr`) is guarded too on PostgreSQL, MySQL, SQLite and DuckDB, since the
-subquery over a NULL list is an empty list of length 0. BigQuery stores no NULL array and is never
-guarded. On Spark every list length is `array_size(x)`, NULL for a NULL array whatever the
+subquery over a NULL list is an empty list of length 0. BigQuery stores no NULL array and its
+list columns are never guarded. Every other list that may be NULL is guarded on every dialect
+but Spark, BigQuery included: a repeated JSON column (`product.notes IS NOT NULL`), a list read
+from a JSON key (`product.metadata->'labels' IS NOT NULL`) and a split. `size(c ? a : b)` is the
+conditional of the two sizes, each as on its own; `size(a + b)` takes no `COALESCE` (on
+PostgreSQL a list of lists counts its first dimension); `size([])` is `0` (suite v0.21.0). On Spark every list length is `array_size(x)`, NULL for a NULL array whatever the
 settings (`size()` is -1 without ANSI mode, so `size(l) < 1` selected a NULL list; needs Spark
 3.3), and Spark's comprehensions take no list guard; until the conformance suite v0.20.0 it was
-`size(x)`, and `COALESCE(size(x), 0)` for a computed list. A boolean expression that is not a column compared with `true` or `false` is
+`size(x)`, and `COALESCE(size(x), 0)` for a computed list. On Spark an element compared with an
+operand CEL may reject is `CASE WHEN F(e) THEN x <=> e END` (SPEC.md, "Comprehensions on
+Spark"; suite v0.21.0). A boolean expression that is not a column compared with `true` or `false` is
 `(e) != TRUE` wherever it is and `(e) = TRUE` below the top ("Comparisons with true and
 false"); a boolean column keeps `IS TRUE` and the like. Below the top, membership in a list read
 from a JSON key is `COALESCE(..., FALSE)` inside its guard on PostgreSQL, BigQuery and Spark,
@@ -830,7 +863,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.20.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.20.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.21.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.21.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
