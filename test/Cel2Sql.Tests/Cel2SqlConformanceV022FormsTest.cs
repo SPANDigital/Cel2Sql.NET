@@ -286,7 +286,8 @@ public class Cel2SqlConformanceV022FormsTest
         "NOT (CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN 'y' = ANY((CAST(product.notes AS VARCHAR[])) || product.sizes) END)")]
     [InlineData("default", TestDialects.BigQuery, "!(\"y\" in doc.labels + [\"z\"])",
         "NOT (CASE WHEN JSON_QUERY(doc, '$.labels') IS NOT NULL THEN 'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z']) END)")]
-    [InlineData("default", TestDialects.BigQuery, "!(\"y\" in string_list + [\"z\"])", "NOT (CASE WHEN string_list IS NOT NULL THEN 'y' IN UNNEST(string_list || ['z']) END)")]
+    // A BigQuery list column is never NULL, so it has no test (suite v0.23.1).
+    [InlineData("default", TestDialects.BigQuery, "!(\"y\" in string_list + [\"z\"])", "NOT ('y' IN UNNEST(string_list || ['z']))")]
     [InlineData("default", TestDialects.Spark, "!(\"y\" in string_list + [\"z\"])", "NOT (array_contains(string_list || array('z'), 'y'))")]
     [InlineData("default", TestDialects.PostgreSql, "!(\"y\" in string_list + [\"z\"])",
         "NOT ('y' = ANY(CASE WHEN string_list IS NOT NULL THEN string_list || ARRAY['z'] END))")]
