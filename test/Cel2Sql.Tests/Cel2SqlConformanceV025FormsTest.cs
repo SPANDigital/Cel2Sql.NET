@@ -137,6 +137,30 @@ public class Cel2SqlConformanceV025FormsTest
     }
 
     [Fact]
+    public void SliceCopyDoesNotCountWhileItIsWritten()
+    {
+        // The root of L is visited, and the length checked, after "slice(from_json(get_json_object("
+        // of the copy is written, which is longer than what the final SQL has after L: a limit of
+        // exactly the final length must convert, so the copy may not count while it is written.
+        CelAst ast = Compile("product", "size(product.metadata.labels.filter(x, x == \"a\")) == 1");
+        string want = Cel2SqlConverter.Convert(ast, Options("product", TestDialects.Spark));
+        want.Should().Be("array_size(filter(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>'), x -> x = 'a')) = 1");
+        Cel2SqlConverter.Convert(ast, o => { Options("product", TestDialects.Spark)(o); o.WithMaxOutputLength(want.Length); })
+            .Should().Be(want);
+        Action over = () => Cel2SqlConverter.Convert(ast, o => { Options("product", TestDialects.Spark)(o); o.WithMaxOutputLength(want.Length - 1); });
+        over.Should().Throw<ConversionException>();
+
+        // A kept copy counts: the finished aggregate is checked.
+        CelAst kept = Compile("product", "size(product.metadata.labels.filter(x, x != product.name + \"!\")) == 1");
+        string sql = Cel2SqlConverter.Convert(kept, Options("product", TestDialects.Spark));
+        sql.Should().Contain("slice(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>'), 1, 0)");
+        Cel2SqlConverter.Convert(kept, o => { Options("product", TestDialects.Spark)(o); o.WithMaxOutputLength(sql.Length); })
+            .Should().Be(sql);
+        Action keptOver = () => Cel2SqlConverter.Convert(kept, o => { Options("product", TestDialects.Spark)(o); o.WithMaxOutputLength(sql.Length - 1); });
+        keptOver.Should().Throw<ConversionException>();
+    }
+
+    [Fact]
     public void SliceCopyOfAnAggregateCountsTowardTheLength()
     {
         // The predicate may fail, so the filter becomes the aggregate and keeps the copy, which

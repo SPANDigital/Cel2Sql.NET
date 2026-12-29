@@ -690,7 +690,12 @@ internal sealed class Converter
     /// </summary>
     private void CheckOutputLength()
     {
-        if (_str.Length + _boundChars - _provisionalChars > _maxOutputLength)
+        // While a provisional copy is written, the length is the one it had when the copy began:
+        // the copy repeats SQL already written and checked, and counts only once it is kept.
+        long length = _provisionalCopyDepth > 0
+            ? _provisionalCopyBaseLength
+            : _str.Length + _boundChars - _provisionalChars;
+        if (length > _maxOutputLength)
         {
             throw ConversionException.Of(
                     ErrorMessages.ConversionFailed,
@@ -707,6 +712,34 @@ internal sealed class Converter
     // (conformance SPEC.md, "Limits", Depth and length), so CheckOutputLength leaves them out
     // until the copy is kept, as the libraries that write it only when it is kept do.
     private long _provisionalChars;
+
+    // How many provisional copies are being written (nested, as a filter() inside the range of
+    // a filter() that is copied), and the output length CheckOutputLength counted when the
+    // outermost began: nothing written inside a copy counts until the copy is kept.
+    private int _provisionalCopyDepth;
+    private long _provisionalCopyBaseLength;
+
+    /// <summary>
+    /// Writes SQL by <paramref name="write"/> that the converter may drop again, with the output
+    /// length frozen at its value before it (<see cref="CheckOutputLength"/>); the depth limit
+    /// and the stack check of <see cref="CheckLimits"/> still apply.
+    /// </summary>
+    private void WriteProvisional(Action write)
+    {
+        if (_provisionalCopyDepth == 0)
+        {
+            _provisionalCopyBaseLength = _str.Length + _boundChars - _provisionalChars;
+        }
+        _provisionalCopyDepth++;
+        try
+        {
+            write();
+        }
+        finally
+        {
+            _provisionalCopyDepth--;
+        }
+    }
 
     /// <summary>
     /// Makes the context the parent set for the node about to be written (at the top of a
@@ -6977,9 +7010,13 @@ internal sealed class Converter
                 long boundAfterList = _boundChars;
                 if (sliceStart)
                 {
-                    _str.Append(", slice(");
-                    WriteHigherOrderFunctionList(range);
-                    _str.Append(", 1, 0)");
+                    // Not counted while it is written, nor after, until it is kept.
+                    WriteProvisional(() =>
+                    {
+                        _str.Append(", slice(");
+                        WriteHigherOrderFunctionList(range);
+                        _str.Append(", 1, 0)");
+                    });
                 }
                 int paramsAfterCopy = _parameters.Count;
                 long boundAfterCopy = _boundChars;
@@ -7021,6 +7058,8 @@ internal sealed class Converter
                 _str.Remove(start, "filter(".Length).Insert(start, "aggregate(");
                 _str.Append(" WHEN TRUE THEN concat(").Append(acc).Append(", array(").Append(iterVar)
                     .Append(")) WHEN FALSE THEN ").Append(acc).Append(" END)");
+                // The copy is kept, and counts from here (Convert checks the finished SQL too).
+                CheckOutputLength();
                 break;
             }
             default:
