@@ -226,6 +226,9 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "a timestamp moved by a duration that is not a literal is not supported in the mysql dialect");
 
+    /// <summary>True: <c>JSON_ARRAYAGG</c> over no rows is NULL.</summary>
+    public override bool EmptyListComprehensionIsNull => true;
+
     /// <summary><c>DIV</c>, which truncates; <c>/</c> gives a <c>DECIMAL</c> (SPEC.md, "Integer division").</summary>
     public override string? IntDivisionOperator => "DIV";
 

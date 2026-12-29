@@ -79,6 +79,30 @@ public interface IDialect
     bool AccessorsAreNumeric { get; }
 
     /// <summary>
+    /// Whether <see cref="WriteModulo"/> gives a type that <c>/</c> does not truncate, so that a
+    /// remainder in an operand of CEL's <c>/</c> between two ints is cast to the dialect's
+    /// integer type: SQLite's <c>MOD()</c> is a <c>REAL</c> (<c>MOD(7, 4) / 2</c> is 1.5).
+    /// </summary>
+    bool ModuloIsReal { get; }
+
+    /// <summary>
+    /// Writes the length of the concatenation of two lists, CEL's <c>size(a + b)</c>, NULL where
+    /// a list is NULL (no <c>COALESCE</c>). <paramref name="nested"/> says the elements are
+    /// lists, whose length is that of the first dimension. The default is
+    /// <see cref="WriteListLength"/>, which counts the top-level elements; PostgreSQL, whose
+    /// <c>CARDINALITY</c> counts every scalar of a multidimensional array, overrides.
+    /// </summary>
+    void WriteConcatenationLength(StringBuilder w, bool nested, SqlWriter writeExpr);
+
+    /// <summary>
+    /// Whether the list a <c>map()</c> or <c>filter()</c> gives is NULL when it is empty: MySQL's
+    /// <c>JSON_ARRAYAGG</c> over no rows. The converter then writes it as
+    /// <c>COALESCE(..., JSON_ARRAY())</c> inside a concatenation, where NULL would make the
+    /// whole list NULL.
+    /// </summary>
+    bool EmptyListComprehensionIsNull { get; }
+
+    /// <summary>
     /// Writes a regex match against a literal pattern, already converted by
     /// <see cref="ConvertRegex"/>. When <paramref name="caseInsensitive"/> is true the pattern
     /// began with <c>(?i)</c>, which <see cref="ConvertRegex"/> removed: the dialect must make

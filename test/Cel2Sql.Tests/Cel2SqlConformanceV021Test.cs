@@ -25,6 +25,14 @@ public class Cel2SqlConformanceV021Test
         .AddVariable("tags", CelVarType.List(CelVarType.String))
         .AddVariable("string_list", CelVarType.List(CelVarType.String))
         .AddVariable("updated_at", CelVarType.Timestamp)
+        .AddVariable("active", CelVarType.Bool)
+        .Build();
+
+    /// <summary>A list of native rows, <c>items</c>, whose elements are typed <c>item</c>.</summary>
+    private static readonly CelEnvironment RowEnv = CelEnvironment.NewBuilder()
+        .AddObjectType("item", ("name", CelVarType.String))
+        .AddVariable("items", CelVarType.List(CelVarType.Object("item")))
+        .AddVariable("name", CelVarType.String)
         .Build();
 
     private const string OpenSearch = "OpenSearch";
@@ -257,5 +265,69 @@ public class Cel2SqlConformanceV021Test
         Action convert = () => Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(30));
         convert.Should().Throw<ConversionException>();
         Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(200)).Should().Contain("+ INTERVAL '1 SECOND' <");
+    }
+
+    // --- Review findings of other ports --------------------------------------------------
+
+    [Theory]
+    [InlineData("size([[1, 2], [3, 4]] + [[5, 6]]) == 3",
+        "CASE WHEN ARRAY[ARRAY[1, 2], ARRAY[3, 4]] || ARRAY[ARRAY[5, 6]] IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[1, 2], ARRAY[3, 4]] || ARRAY[ARRAY[5, 6]], 1), 0) END = 3")]
+    [InlineData("size(tags + string_list) == 3", "CARDINALITY(tags || string_list) = 3")]
+    public void PostgresSizeOfAConcatenationCountsTheFirstDimension(string cel, string want) =>
+        Convert(cel, TestDialects.PostgreSql).Should().Be(want);
+
+    [Theory]
+    [InlineData("size([1].filter(x, x > 1) + []) == 0",
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_ARRAY(1), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value > 1), JSON_ARRAY()), JSON_ARRAY())) = 0")]
+    [InlineData("size(tags.filter(x, x != \"a\") + string_list) == 0",
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN tags IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'a')), JSON_ARRAY()) END, string_list)) = 0")]
+    public void MySqlEmptyFilterInAConcatenationIsAnEmptyArray(string cel, string want) =>
+        Convert(cel, TestDialects.MySql).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.Sqlite, "(7 % 4) / 2 == 1", "CAST(MOD(7, 4) AS INTEGER) / 2 = 1")]
+    [InlineData(TestDialects.Sqlite, "8 / (age % 5) == 1", "8 / NULLIF(CAST(MOD(age, 5) AS INTEGER), 0) = 1")]
+    [InlineData(TestDialects.Sqlite, "(age % 4 + 1) / 2 == 1", "(CAST(MOD(age, 4) AS INTEGER) + 1) / 2 = 1")]
+    [InlineData(TestDialects.Sqlite, "age % 4 == 1", "MOD(age, 4) = 1")]
+    [InlineData(TestDialects.PostgreSql, "(7 % 4) / 2 == 1", "MOD(7, 4) / 2 = 1")]
+    public void SqliteRemainderInADivisionIsAnInteger(string dialect, string cel, string want) =>
+        Convert(cel, dialect).Should().Be(want);
+
+    [Theory]
+    [InlineData("![\"a\"].exists(x, x == (!active ? name : \"x\"))",
+        "NOT exists(array('a'), x -> CASE WHEN (NOT active) IS NOT NULL THEN x <=> (CASE NOT active WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)")]
+    [InlineData("![\"a\"].exists(x, x == (active ? name : \"x\"))",
+        "NOT exists(array('a'), x -> CASE WHEN active IS NOT NULL THEN x <=> (CASE active WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)")]
+    public void SparkFailureTestOfANegatedCondition(string cel, string want) =>
+        Convert(cel, TestDialects.Spark).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "(active ? m.one : m.two) / 2 == 1",
+        "(CASE active WHEN TRUE THEN CAST(m->>'one' AS BIGINT) WHEN FALSE THEN CAST(m->>'two' AS BIGINT) END) / 2 = 1")]
+    [InlineData(TestDialects.BigQuery, "timestamp(active ? m.one : m.two) < created_at",
+        "TIMESTAMP_SECONDS(CASE active WHEN TRUE THEN CAST(JSON_VALUE(m, '$.one') AS INT64) WHEN FALSE THEN CAST(JSON_VALUE(m, '$.two') AS INT64) END) < created_at")]
+    [InlineData(TestDialects.Sqlite, "timestamp(active ? m.one : m.two) < created_at",
+        "julianday(CASE active WHEN TRUE THEN CAST(json_extract(m, '$.one') AS INTEGER) WHEN FALSE THEN CAST(json_extract(m, '$.two') AS INTEGER) END, 'unixepoch') < julianday(created_at)")]
+    public void JsonIntsInTheBranchesOfAConditionalAreCast(string dialect, string cel, string want) =>
+        Convert(cel, dialect).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.MySql)]
+    [InlineData(TestDialects.Sqlite)]
+    [InlineData(OpenSearch)]
+    public void ConditionalDurationInAListIsRefused(string dialect)
+    {
+        CelAst ast = Env.Compile("(active ? duration(\"1h\") : duration(\"2h\")) in [duration(\"1h\")]");
+        Action convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(D(dialect)));
+        convert.Should().Throw<ConversionException>().Which.UserMessage.Should().Be(ErrorMessages.UnsupportedDialectFeature);
+    }
+
+    [Fact]
+    public void SparkFieldOfANativeRowElementNeedsNoFailureTest()
+    {
+        string sql = Cel2SqlConverter.Convert(
+            RowEnv.Compile("items.exists(o, ![\"a\"].exists(x, x == o.name))"),
+            o => o.WithDialect(TestDialects.Get(TestDialects.Spark)));
+        sql.Should().Contain("x -> x <=> o.name").And.NotContain("IS NOT NULL");
     }
 }

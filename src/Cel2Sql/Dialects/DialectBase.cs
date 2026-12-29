@@ -267,6 +267,16 @@ public abstract class DialectBase : IDialect
     /// <summary>Default false. PostgreSQL overrides.</summary>
     public virtual bool AccessorsAreNumeric => false;
 
+    /// <summary>Default false. SQLite overrides.</summary>
+    public virtual bool ModuloIsReal => false;
+
+    /// <summary>Default: <see cref="WriteListLength"/>. PostgreSQL overrides.</summary>
+    public virtual void WriteConcatenationLength(StringBuilder w, bool nested, SqlWriter writeExpr) =>
+        WriteListLength(w, writeExpr);
+
+    /// <summary>Default false. MySQL overrides.</summary>
+    public virtual bool EmptyListComprehensionIsNull => false;
+
     /// <summary>Default <c>CAST(v AS int|uint)</c>, one term. OpenSearch overrides.</summary>
     public virtual void WriteJsonInt(StringBuilder w, SqlWriter writeValue, bool unsigned)
     {

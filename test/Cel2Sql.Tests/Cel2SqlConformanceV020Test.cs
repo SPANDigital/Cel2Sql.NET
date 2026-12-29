@@ -248,7 +248,7 @@ public class Cel2SqlConformanceV020Test
     public void Spark_ElementBesideAnExpression_IsNullSafeAwayFromTheTop()
     {
         Convert(@"!string_list.exists(x, x == name + ""!"")", TestDialects.Spark)
-            .Should().Be("NOT exists(string_list, x -> x <=> concat(name, '!'))");
+            .Should().Be("NOT exists(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END)");
         // At the top it keeps =.
         Convert(@"string_list.exists(x, x == name + ""!"")", TestDialects.Spark)
             .Should().Be("exists(string_list, x -> x = concat(name, '!'))");
