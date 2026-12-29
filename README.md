@@ -606,6 +606,20 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > predicate can fail is the single-pass
 > `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)`.
 >
+> Suite v0.24.0 (SPEC.md, "JSON lists", "Missing keys and JSON null", "Comprehensions on Spark",
+> "Addition and concatenation"): the PostgreSQL alias `AS v(v)` is used for an iteration variable
+> with the name of any declared variable, read or not (the environment's declarations, or
+> `ConvertOptions.WithVariables(...)` for a tree built elsewhere), or of an enclosing iteration
+> variable. An element of a `dyn` JSON list compared with `!=` (or `==` away from the top) is
+> tested for JSON null with the index as a path step,
+> `CASE WHEN jsonb_typeof(slots->0) = 'null' THEN TRUE ELSE slots->>0 != 'x' END`. `all()`, and
+> `exists()` away from the top, over `map()` or `filter()` of a list are guarded by that list's
+> NULL test. A repeated JSON column takes its element type from the schema: `bigint` elements are
+> a typed array in a concatenation, and a column with no element type is refused there except on
+> MySQL. Spark's filter accumulator is `__result__` or the first free `__result_N__`, and its start
+> value is `slice(L, 1, 0)` where the element type is unknown. A column of the text family
+> (`character varying`, `varchar(255)`, ...) is a string operand of `+`.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -948,7 +962,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.23.1](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.23.1) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.24.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.24.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
