@@ -124,16 +124,31 @@ public static class ConformanceEnvironments
     }
 
     /// <summary>
-    /// The CEL type of a schema column, by the table of SPEC.md ("Row-typed variables"). Any
+    /// The CEL type of a schema column, by the table of SPEC.md ("Row-typed variables"): the
+    /// text family is <c>string</c> and <c>bigint</c> is <c>int</c> (suite v0.24.0). Any
     /// other column type throws, so that a suite that adds one is noticed.
     /// </summary>
-    public static CelVarType ColumnType(string table, string column, string sqlType) => sqlType switch
+    public static CelVarType ColumnType(string table, string column, string sqlType) => Normalized(sqlType) switch
     {
-        "text" => CelVarType.String,
+        "string" or "text" or "varchar" or "char" or "character" or "character varying" or "bpchar"
+            or "tinytext" or "mediumtext" or "longtext" or "keyword" => CelVarType.String,
+        "bigint" => CelVarType.Int,
         "double precision" => CelVarType.Double,
         "json" or "jsonb" => CelVarType.Dyn,
         _ => throw new NotSupportedException($"schema {table}, column {column}: unknown column type \"{sqlType}\""),
     };
+
+    /// <summary>
+    /// A schema type name as SPEC.md ("Addition and concatenation", suite v0.24.0) compares
+    /// it: without regard to case, and without a length or other argument in parentheses
+    /// (<c>varchar(255)</c>).
+    /// </summary>
+    private static string Normalized(string sqlType)
+    {
+        string t = sqlType.Trim().ToLowerInvariant();
+        int paren = t.IndexOf('(');
+        return (paren >= 0 ? t[..paren] : t).Trim();
+    }
 
     private static string Column(Dictionary<string, string> col, string key, string table) =>
         col.TryGetValue(key, out string? v) && !string.IsNullOrWhiteSpace(v)

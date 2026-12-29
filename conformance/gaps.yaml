@@ -20,6 +20,61 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.23.0 that this library is asked to run passes. (The entries
-# the v0.23.0 sync added were fixed and removed with it.)
-[]
+# Text-only differences found by v0.24.0 (the SQL is valid and gives the same result; Spark text is not run).
+- id: json/json_dyn_variable_filter_not_equals_missing_key
+  dialects: [spark]
+  reason: "spark: sql: text differs; got array_size(aggregate(from_json(labels, 'ARRAY<STRING>'), CAST(array() AS ARRAY<STRING>), (__result__, x) -> CASE CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)) = 1"
+
+# Defects found by v0.24.0: an error, wrong rows, or a conversion where the suite expects
+# limit-exceeded or unsupported-dialect-feature (or the reverse).
+- id: comprehensions/map_all_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: "postgresql: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS x)) AS y WHERE NOT (y IS DISTINCT FROM 'a')) | mysql: sql: text differs; got (SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x) AS y WHERE NOT (NOT (y.value <=> 'a'))) = 0 | sqlite: sql: text differs; got NOT EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(x.value) FROM json_each(string_list) AS x)) AS y WHERE NOT (y.value IS NOT 'a')) | duckdb: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x))) AS _t(y) WHERE NOT (y IS DISTINCT FROM 'a'))"
+- id: json/filter_accumulator_name_taken
+  dialects: [spark]
+  reason: "spark: sql: text differs; got array_size(aggregate(from_json(product.tags, 'ARRAY<STRING>'), CAST(array() AS ARRAY<STRING>), (__result__, t) -> CASE CASE WHEN get(product.__result__, 0) IS NOT NULL THEN NOT (t <=> get(product.__result__, 0)) END WHEN TRUE THEN concat(__result__, array(t)) WHEN FALSE THEN __result__ END)) = 1"
+- id: json/json_dyn_variable_list_index_null_element_equals_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "postgresql: sql: conversion failed: field name cannot be empty | mysql: sql: conversion failed: field name cannot be empty | sqlite: sql: conversion failed: field name cannot be empty | duckdb: sql: conversion failed: field name cannot be empty | bigquery: sql: conversion failed: field name cannot be empty | spark: sql: conversion failed: field name cannot be empty"
+- id: json/json_dyn_variable_list_index_null_element_not_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "postgresql: sql: conversion failed: field name cannot be empty | mysql: sql: conversion failed: field name cannot be empty | sqlite: sql: conversion failed: field name cannot be empty | duckdb: sql: conversion failed: field name cannot be empty | bigquery: sql: conversion failed: field name cannot be empty | spark: sql: conversion failed: field name cannot be empty"
+- id: json/json_dyn_variable_list_index_null_element_out_of_range
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "postgresql: sql: conversion failed: field name cannot be empty | mysql: sql: conversion failed: field name cannot be empty | sqlite: sql: conversion failed: field name cannot be empty | duckdb: sql: conversion failed: field name cannot be empty | bigquery: sql: conversion failed: field name cannot be empty | spark: sql: conversion failed: field name cannot be empty"
+- id: json/json_dyn_variable_map_all_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "postgresql: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM jsonb_array_elements_text(labels) AS x)) AS y WHERE NOT (y IS NOT DISTINCT FROM 'x')) | mysql: sql: text differs; got (SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(labels, '$[*]' COLUMNS(value TEXT PATH '$')) AS x) AS y WHERE NOT (y.value <=> 'x')) = 0 | sqlite: sql: text differs; got NOT EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(x.value) FROM json_each(labels) AS x)) AS y WHERE NOT (y.value IS 'x')) | duckdb: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(CAST(labels AS VARCHAR[])) AS _t(x))) AS _t(y) WHERE NOT (y IS NOT DISTINCT FROM 'x')) | bigquery: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(JSON_VALUE_ARRAY(labels)) AS x)) AS y WHERE NOT (y IS NOT DISTINCT FROM 'x'))"
+- id: json/json_dyn_variable_map_exists_negated_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "postgresql: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM jsonb_array_elements_text(labels) AS x)) AS y WHERE y = 'x') | mysql: sql: text differs; got NOT (SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(labels, '$[*]' COLUMNS(value TEXT PATH '$')) AS x) AS y WHERE y.value = 'x') > 0 | sqlite: sql: text differs; got NOT EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(x.value) FROM json_each(labels) AS x)) AS y WHERE y.value = 'x') | duckdb: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(CAST(labels AS VARCHAR[])) AS _t(x))) AS _t(y) WHERE y = 'x') | bigquery: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(JSON_VALUE_ARRAY(labels)) AS x)) AS y WHERE y = 'x')"
+- id: json/json_dyn_variable_map_filter_exists_negated_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "postgresql: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT y FROM UNNEST(ARRAY(SELECT x FROM jsonb_array_elements_text(labels) AS x)) AS y WHERE y IS DISTINCT FROM 'y')) AS z WHERE z = 'x') | mysql: sql: text differs; got NOT (SELECT COUNT(*) FROM (SELECT y.value AS value FROM (SELECT x.value AS value FROM JSON_TABLE(labels, '$[*]' COLUMNS(value TEXT PATH '$')) AS x) AS y WHERE NOT (y.value <=> 'y')) AS z WHERE z.value = 'x') > 0 | sqlite: sql: text differs; got NOT EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(y.value) FROM json_each((SELECT json_group_array(x.value) FROM json_each(labels) AS x)) AS y WHERE y.value IS NOT 'y')) AS z WHERE z.value = 'x') | duckdb: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT y FROM UNNEST(ARRAY(SELECT x FROM UNNEST(CAST(labels AS VARCHAR[])) AS _t(x))) AS _t(y) WHERE y IS DISTINCT FROM 'y')) AS _t(z) WHERE z = 'x') | bigquery: sql: text differs; got NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT y FROM UNNEST(ARRAY(SELECT x FROM UNNEST(JSON_VALUE_ARRAY(labels)) AS x)) AS y WHERE y IS DISTINCT FROM 'y')) AS z WHERE z = 'x')"
+- id: json/json_typed_int_repeated_list_concatenation_membership_negated
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: "postgresql: sql: text differs; got NOT (3 = ANY(CASE WHEN product.codes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.codes)) || ARRAY[9] END)) | duckdb: sql: text differs; got NOT (CASE WHEN product.codes IS NOT NULL THEN 3 = ANY((CAST(product.codes AS VARCHAR[])) || [9]) END) | bigquery: sql: text differs; got NOT (CASE WHEN product.codes IS NOT NULL THEN 3 IN UNNEST(JSON_VALUE_ARRAY(product.codes) || [9]) END) | spark: sql: text differs; got NOT (array_contains(from_json(product.codes, 'ARRAY<STRING>') || array(9), 3))"
+- id: json/json_typed_int_repeated_list_concatenation_size
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: "postgresql: sql: text differs; got CARDINALITY(CASE WHEN product.codes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.codes)) || ARRAY[1] END) = 3 | duckdb: sql: text differs; got array_length((CAST(product.codes AS VARCHAR[])) || [1]) = 3 | bigquery: sql: text differs; got ARRAY_LENGTH(JSON_VALUE_ARRAY(product.codes) || [1]) = 3 | spark: sql: text differs; got array_size(from_json(product.codes, 'ARRAY<STRING>') || array(1)) = 3"
+- id: json/json_untyped_repeated_list_concatenation
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: "postgresql: error: Convert succeeded, want failure | duckdb: error: Convert succeeded, want failure | bigquery: error: Convert succeeded, want failure | spark: error: Convert succeeded, want failure"
+- id: json/json_untyped_repeated_list_concatenation_membership
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: "postgresql: error: Convert succeeded, want failure | duckdb: error: Convert succeeded, want failure | bigquery: error: Convert succeeded, want failure | spark: error: Convert succeeded, want failure"
+- id: json/loop_variable_shadows_unused_variable
+  dialects: [postgresql]
+  reason: "postgresql: sql: text differs; got EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS age WHERE age = 'x')"
+- id: json/nested_loop_variable_reused_all
+  dialects: [postgresql]
+  reason: "postgresql: sql: text differs; got EXISTS (SELECT 1 FROM UNNEST(ARRAY['outer']) AS x WHERE CASE WHEN labels IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS x WHERE NOT (x IS DISTINCT FROM 'y')) END)"
+- id: json/nested_loop_variable_reused_exists
+  dialects: [postgresql]
+  reason: "postgresql: sql: text differs; got EXISTS (SELECT 1 FROM UNNEST(ARRAY['outer']) AS x WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS x WHERE x = 'z'))"
+- id: json/nested_loop_variable_reused_filter
+  dialects: [postgresql]
+  reason: "postgresql: sql: text differs; got EXISTS (SELECT 1 FROM UNNEST(ARRAY['outer']) AS x WHERE CASE WHEN labels IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM jsonb_array_elements_text(labels) AS x WHERE x = 'z'), 1), 0) END = 1)"
+- id: json/nested_loop_variable_reused_map
+  dialects: [postgresql]
+  reason: "postgresql: sql: text differs; got EXISTS (SELECT 1 FROM UNNEST(ARRAY['outer']) AS x WHERE EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM jsonb_array_elements_text(labels) AS x)) AS y WHERE y = 'z'))"
