@@ -554,17 +554,46 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > CEL's `/` between two ints (decided by the checked types) truncates toward zero (conformance
 > SPEC.md, "Integer division"): `/` on PostgreSQL, SQLite and OpenSearch, `DIV` on MySQL, `//` on
 > DuckDB, `DIV(a, b)` on BigQuery and `div` on Spark; `%` is `MOD(a, b)`, but `a % b` on OpenSearch,
-> whose `MOD` has the sign of the divisor. A divisor that is not an int literal is `NULLIF(d, 0)`,
-> NULL where CEL fails, and a literal `0` divisor throws ("Invalid arguments"). A JSON int in
-> either operand is cast to the integer type (a JSON uint to the unsigned type: MySQL `UNSIGNED`,
-> DuckDB `UBIGINT`), and so is a dyn JSON value beside an int. Where the SQL operand type is not
-> an integer, it is cast too so that `/` truncates: PostgreSQL's `EXTRACT` is a `numeric`
-> (`CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100`), SQLite's `MOD()` a `REAL`
-> (`CAST(MOD(7, 4) AS INTEGER) / 2`). An accessor written with an operator keeps its parentheses,
+> whose `MOD` has the sign of the divisor, and on SQLite, whose `MOD()` is a `REAL`, wrong above
+> 2^53 (`MOD(9007199254741025, 4)` is 0.0; until the conformance suite v0.22.0 SQLite wrote
+> `MOD()`, cast to `INTEGER` in an operand of `/`). A divisor that is not an int literal is
+> `NULLIF(d, 0)`, NULL where CEL fails, and a literal `0` divisor throws ("Invalid arguments"). A
+> JSON int in either operand is cast to the integer type, and so is a dyn JSON value beside an
+> int. Where the SQL operand type is not an integer, it is cast too so that `/` truncates:
+> PostgreSQL's `EXTRACT` is a `numeric` (`CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100`).
+> An accessor written with an operator keeps its parentheses,
 > `(CAST(strftime('%m', created_at) AS INTEGER) - 1) / 2`. Until the conformance suite v0.21.0
 > every dialect wrote `/` and `MOD()`.
+>
+> A JSON uint, a value of a `map<string,uint>` variable, may exceed the largest signed 64-bit
+> integer, and a double rounds it, so it is cast to an exact type wherever it is (conformance
+> SPEC.md, "JSON uints"): `CAST(v AS NUMERIC)` on PostgreSQL and BigQuery, `UNSIGNED` on MySQL,
+> `UBIGINT` on DuckDB and `DECIMAL(20, 0)` on Spark; it throws ("Unsupported dialect feature") on
+> SQLite, whose `json_extract` gives a `REAL` above 2^63 - 1, and on OpenSearch, which cannot read
+> an `unsigned_long` field. `/` of one is `DIV(a, b)` on PostgreSQL and throws on Spark, whose
+> `div` of a `DECIMAL` wraps around. A uint literal is its digits, on BigQuery `NUMERIC '...'`
+> above 2^63 - 1, and is bound unwrapped (a `ulong` above `long.MaxValue`). Until the conformance
+> suite v0.22.0 a JSON uint was compared as a double and divided as a signed or unsigned integer.
+>
+> `getHours()`, `getMinutes()`, `getSeconds()` and `getMilliseconds()` of a duration are its whole
+> number of the unit, truncated toward zero (conformance SPEC.md, "Duration accessors"):
+> `TRUNC(EXTRACT(EPOCH FROM d) / 60)` on PostgreSQL and DuckDB,
+> `DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + d), 60000000)` on BigQuery and
+> `unix_micros(timestamp_micros(0) + d) div 60000000` on Spark; they throw on MySQL, SQLite and
+> OpenSearch, which have no duration value. Until the conformance suite v0.22.0 they were the
+> field, `EXTRACT(MINUTE FROM INTERVAL '90 MINUTE')`, which is 30.
 > A computed list index on SQLite is in parentheses inside the JSON path,
-> `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there.
+> `json_extract(l, '$[' || (i + 1) || ']')`, since `||` binds more tightly than `+` there. On Spark
+> every list index is `get(l, i)` (Spark 3.4 or later), NULL past the end, where `l[i]` fails the
+> whole query under ANSI mode (until the conformance suite v0.22.0 it was `l[i]`). An index into a
+> list held in JSON is a step of the path, `doc->'labels'->>0` on PostgreSQL,
+> `doc->>'$.labels[0]'` on MySQL (conformance SPEC.md, "JSON lists").
+>
+> `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
+> (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
+> Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
+> needs a session in UTC; Spark has no `AT TIME ZONE`. MySQL `TIMESTAMP` columns need a session in
+> UTC too, as the conformance fixtures set (SPEC.md, "Tested engines").
 
 > **Not on SQLite** &mdash; list concatenation (`a + b` on lists), `reverse()` and `lastIndexOf()`
 > throw a `ConversionException` ("Unsupported operation") on SQLite: its lists are JSON text and it
@@ -668,7 +697,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | `reverse()` | `REVERSE()` | `REVERSE()` | unsupported (throws) | `REVERSE()` | `REVERSE()` | `REVERSE()` | `REVERSE()` |
 | `split()` | `regexp_split_to_array(s, '***=' \|\| d)` | unsupported (throws) | unsupported (throws) | `STRING_SPLIT` | `SPLIT` | `split` | unsupported (throws) |
 | Integer division (`a / b`, ints) | `a / b` | `a DIV b` | `a / b` | `a // b` | `DIV(a, b)` | `a div b` | `a / b` |
-| Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `a % b` |
+| Modulo (`a % b`) | `MOD(a, b)` | `MOD(a, b)` | `a % b` | `MOD(a, b)` | `MOD(a, b)` | `MOD(a, b)` | `a % b` |
 | JSON access | `->>`, parenthesised on the right of `\|\|` | `->>'$.k'` | `json_extract` | `->>`, parenthesised where something precedes it and as an operand of `\|\|` or `in` | `JSON_VALUE` | `get_json_object` | dot path (`a.b.c`) |
 | JSON number | `(v)::numeric` | `(v) + 0` | `(v) + 0` | `(v)::DOUBLE` | `CAST(v AS FLOAT64)` | `(v) + 0` | `(v)` |
 | List membership | `= ANY(...)` | `JSON_OVERLAPS(JSON_ARRAY(x), ...)`; a JSON value `v MEMBER OF(...)` | `IN (SELECT value FROM json_each(...))` | `= ANY(...)` | `IN UNNEST(...)` | `array_contains()` | `IN (...)` |
@@ -682,7 +711,11 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | `getDayOfYear` (from 0) | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` | `strftime('%j') - 1` | `EXTRACT(DOY ...) - 1` | `EXTRACT(DAYOFYEAR ...) - 1` | `EXTRACT(DOY ...) - 1` | `DAYOFYEAR(x) - 1` |
 | `getSeconds` (whole) | `FLOOR(EXTRACT(SECOND ...))` | `EXTRACT(SECOND ...)` | `strftime('%S')` | `EXTRACT(SECOND ...)` | `EXTRACT(SECOND ...)` | `second(x)` | `EXTRACT(SECOND ...)` |
 | `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) | `FLOOR(MICROSECOND(x) / 1000)` |
-| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `AT TIME ZONE` | unsupported (throws) |
+| Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `from_utc_timestamp(x, tz)` (UTC session) | unsupported (throws) |
+| Duration accessor (`d.getMinutes()`, a total) | `TRUNC(EXTRACT(EPOCH FROM d) / 60)` | unsupported (throws) | unsupported (throws) | `TRUNC(EXTRACT(EPOCH FROM d) / 60)` | `DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + d), 60000000)` | `unix_micros(timestamp_micros(0) + d) div 60000000` | unsupported (throws) |
+| List index (`l[0]`) | `l[1]` | `JSON_EXTRACT(l, '$[0]')` | `json_extract(l, '$[0]')` | `l[1]` | `l[OFFSET(0)]` | `get(l, 0)` | unsupported (throws) |
+| Index into a JSON list (`doc.labels[0]`) | `doc->'labels'->>0` | `doc->>'$.labels[0]'` | `json_extract(doc, '$.labels[0]')` | `(doc->'labels'->>0)` | `JSON_VALUE(doc, '$.labels[0]')` | `get_json_object(doc, '$.labels[0]')` | unsupported (throws) |
+| JSON uint (`map<string,uint>` value) | `CAST(v AS NUMERIC)`, `/` is `DIV(a, b)` | `CAST(v AS UNSIGNED)` | unsupported (throws) | `CAST(v AS UBIGINT)` | `CAST(v AS NUMERIC)`, `NUMERIC '...'` literals above 2^63 - 1 | `CAST(v AS DECIMAL(20, 0))`, `/` unsupported | unsupported (throws) |
 | Negative duration | `INTERVAL '-30 MINUTE'` | `INTERVAL -30 MINUTE` | `'-30 minutes'` modifier | `INTERVAL (-30) MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` |
 | Index advisor | yes | yes | yes | yes | yes | no (storage-specific) | no (OpenSearch indexes every field) |
 
@@ -785,6 +818,34 @@ whose membership is NULL for a list that holds a null. `exists_one()` over a lis
 whose predicate reads a field is
 `(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN COUNT(CASE WHEN p THEN 1 END) = 1 END FROM ...)`.
 
+Every list that may be NULL is guarded as a list column is, whatever declares it (suite v0.22.0):
+a native list field of a row-typed variable (`product.sizes`, not on BigQuery) and a repeated JSON
+field (`product.notes`, `product.items`, BigQuery included) take the guard of `all()`, of
+`exists()` and `exists_one()` away from the top, of `size()` of `map()`/`filter()`, and of
+membership away from the top where its form is not already NULL for a NULL list
+(`NOT (CASE WHEN product.notes IS NOT NULL THEN 'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(product.notes))) END)`).
+On MySQL the any-of form inside such a guard is bare. On Spark, a field of a row in a list of
+rows compared in a lambda is tested by its row, `CASE WHEN r IS NOT NULL THEN x <=> r.name END`,
+and a `filter()` whose predicate has a failure test, or reads a field of an element of a list of
+objects, is `CASE WHEN forall(L, x -> (p) IS NOT NULL) THEN filter(L, x -> p) END`, its predicate
+written and bound twice (SPEC.md, "Comprehensions on Spark").
+
+A list concatenation keeps a NULL list NULL (conformance SPEC.md, "NULL lists in a
+concatenation"). Each list has a NULL test `T(l)`: none for a literal, `l IS NOT NULL` for a list
+that may be NULL, `T(r)` for `map()`/`filter()` of `r`, `T(a) AND T(b)` for `a + b`, and per
+branch for a conditional. PostgreSQL's `||` takes a NULL array as an empty one, so a
+concatenation there is `CASE WHEN T(a) AND T(b) THEN a || b END`
+(`CARDINALITY(CASE WHEN string_list IS NOT NULL THEN string_list || ARRAY['x'] END)`); on MySQL
+and DuckDB a `map()`/`filter()` operand, whose subquery over a NULL list is an empty list, is
+guarded in place (and on MySQL coalesced to `JSON_ARRAY()`); `size()` of `map()`/`filter()` over
+a concatenation or a conditional is guarded by the test of its range (on BigQuery, over a
+conditional of list columns, `CASE WHEN adult IS NOT NULL THEN ... END`); and an empty literal
+operand is left out on every dialect, `l + []` being `l`. The size of a list of lists
+(`list<list<string>>`) is `COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x))` on PostgreSQL; BigQuery
+has no array of arrays, and a list of lists throws there. Until the conformance suite v0.22.0
+the concatenation was unguarded, and `size(string_list + ["x"]) == 1` selected a NULL
+`string_list` on PostgreSQL.
+
 ## CEL Expression Examples
 
 | CEL Expression | PostgreSQL Output |
@@ -836,7 +897,10 @@ database.
   available: `CEL2SQL_NET_OPENSEARCH_URL` names a running node (its indices for the suite's
   datasets are replaced), and `CEL2SQL_NET_TEST_OPENSEARCH=1` starts
   `opensearchproject/opensearch:3.5.0` with Testcontainers. A query that the SQL plugin runs on
-  its legacy engine only fails.
+  its legacy engine only fails. The engines started are `postgres:16-alpine`, `mysql:8.0` and
+  OpenSearch 3.5.0 unless `CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION`,
+  `CEL2SQL_CONFORMANCE_MYSQL_VERSION` or `CEL2SQL_CONFORMANCE_OPENSEARCH_VERSION` names another
+  image tag (for example `17` and `8.4`), as the suite's SPEC.md ("Tested engines") asks.
 
 ```bash
 dotnet test test/Cel2Sql.Tests/Cel2Sql.Tests.csproj --filter "FullyQualifiedName~Conformance"
@@ -863,7 +927,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.21.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.21.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.22.1](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.22.1) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
