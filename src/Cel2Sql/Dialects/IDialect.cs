@@ -612,6 +612,16 @@ public interface IDialect
     void WriteJsonArrayValue(StringBuilder w, SqlWriter writeArray);
 
     /// <summary>
+    /// Writes a list of strings held in JSON (a repeated JSON column, a list read from a JSON
+    /// key) as a native array, for an operand of list concatenation beside a native list, where
+    /// <see cref="SupportsNativeArrays"/>: PostgreSQL has no <c>jsonb || text[]</c>. The default is
+    /// <see cref="WriteJsonArrayValue"/> (Spark <c>from_json(x, 'ARRAY&lt;STRING&gt;')</c>);
+    /// PostgreSQL writes <c>ARRAY(SELECT jsonb_array_elements_text(x))</c> (<c>json_</c> for a
+    /// json value), DuckDB <c>CAST(x AS VARCHAR[])</c>, BigQuery <c>JSON_VALUE_ARRAY(x)</c>.
+    /// </summary>
+    void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson);
+
+    /// <summary>
     /// Writes the comprehension source (UNNEST/json_each + alias) for subqueries.
     /// Default implementation calls <see cref="WriteUnnest"/> and appends <c>AS iterVar</c>.
     /// </summary>

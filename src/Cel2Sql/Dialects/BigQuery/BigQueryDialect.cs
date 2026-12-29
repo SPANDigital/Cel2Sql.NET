@@ -642,4 +642,12 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     /// <summary>True: <c>DIV</c> of two <c>INT64</c>s.</summary>
     public override bool DurationTotalIsInteger => true;
+
+    /// <summary><c>JSON_VALUE_ARRAY(x)</c>.</summary>
+    public override void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("JSON_VALUE_ARRAY(");
+        writeJson();
+        w.Append(')');
+    }
 }

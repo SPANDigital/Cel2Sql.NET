@@ -686,4 +686,12 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         writeExpr();
         w.Append("))");
     }
+
+    /// <summary><c>ARRAY(SELECT jsonb_array_elements_text(x))</c>, <c>json_array_elements_text</c> for a json value.</summary>
+    public override void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append(isJsonb ? "ARRAY(SELECT jsonb_array_elements_text(" : "ARRAY(SELECT json_array_elements_text(");
+        writeJson();
+        w.Append("))");
+    }
 }

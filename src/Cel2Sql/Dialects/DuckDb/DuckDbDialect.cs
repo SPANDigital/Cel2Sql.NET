@@ -582,4 +582,12 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     /// <summary>True: <c>ARRAY(SELECT ...)</c> over a NULL list is an empty list.</summary>
     public override bool GuardsConcatenationAggregates => true;
+
+    /// <summary><c>CAST(x AS VARCHAR[])</c>.</summary>
+    public override void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("CAST(");
+        writeJson();
+        w.Append(" AS VARCHAR[])");
+    }
 }

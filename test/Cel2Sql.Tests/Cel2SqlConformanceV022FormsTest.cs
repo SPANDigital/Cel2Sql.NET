@@ -246,6 +246,49 @@ public class Cel2SqlConformanceV022FormsTest
     public void EmptyConcatenationIsItsOtherOperandForGuards(string dialect, string cel, string want) =>
         Convert(cel, dialect).Should().Be(want);
 
+    // A list held in JSON beside a native list is converted to the native list first (PostgreSQL
+    // has no jsonb || text[]); MySQL keeps the JSON array. The NULL guard stays.
+    [Theory]
+    [InlineData("product", TestDialects.PostgreSql, "size(product.notes + [\"x\"]) == 1",
+        "CARDINALITY(CASE WHEN product.notes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.notes)) || ARRAY['x'] END) = 1")]
+    [InlineData("product", TestDialects.DuckDb, "size(product.notes + [\"x\"]) == 1",
+        "array_length(CAST(product.notes AS VARCHAR[]) || ['x']) = 1")]
+    [InlineData("product", TestDialects.BigQuery, "size(product.notes + [\"x\"]) == 1",
+        "ARRAY_LENGTH(JSON_VALUE_ARRAY(product.notes) || ['x']) = 1")]
+    [InlineData("product", TestDialects.Spark, "size(product.notes + [\"x\"]) == 1",
+        "array_size(from_json(product.notes, 'ARRAY<STRING>') || array('x')) = 1")]
+    [InlineData("product", TestDialects.MySql, "size(product.notes + [\"x\"]) == 1",
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(product.notes, JSON_ARRAY('x'))) = 1")]
+    [InlineData("product", TestDialects.PostgreSql, "\"x\" in product.notes + product.sizes",
+        "'x' = ANY(CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.notes)) || product.sizes END)")]
+    [InlineData("product", TestDialects.PostgreSql, "size(product.aliases + [\"x\"]) == 1",
+        "CARDINALITY(CASE WHEN product.aliases IS NOT NULL THEN ARRAY(SELECT json_array_elements_text(product.aliases)) || ARRAY['x'] END) = 1")]
+    [InlineData("default", TestDialects.PostgreSql, "\"y\" in doc.labels + [\"z\"]",
+        "'y' = ANY(CASE WHEN doc->'labels' IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(doc->'labels')) || ARRAY['z'] END)")]
+    [InlineData("default", TestDialects.DuckDb, "\"y\" in doc.labels + [\"z\"]",
+        "'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z'])")]
+    [InlineData("default", TestDialects.BigQuery, "\"y\" in doc.labels + [\"z\"]",
+        "'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z'])")]
+    [InlineData("default", TestDialects.Spark, "\"y\" in doc.labels + [\"z\"]",
+        "array_contains(from_json(get_json_object(doc, '$.labels'), 'ARRAY<STRING>') || array('z'), 'y')")]
+    [InlineData("default", TestDialects.MySql, "\"y\" in doc.labels + [\"z\"]",
+        "JSON_OVERLAPS(JSON_ARRAY('y'), JSON_MERGE_PRESERVE(doc->'$.labels', JSON_ARRAY('z')))")]
+    public void JsonListConcatenatedWithANativeListIsConvertedFirst(string env, string dialect, string cel, string want)
+    {
+        var spec = Cel2Sql.Conformance.ConformanceSuite.Instance.Environments[env];
+        Cel2SqlConverter.Convert(Cel2Sql.Conformance.ConformanceEnvironments.Build(spec, false).Compile(cel),
+                Cel2Sql.Conformance.ConformanceEnvironments.Options(spec, D(dialect)))
+            .Should().Be(want);
+    }
+
+    [Fact]
+    public void JsonListOfNumbersConcatenatedWithANativeListIsRefused()
+    {
+        Action convert = () => Convert("size(ndoc.nums + [1]) == 1", TestDialects.PostgreSql);
+        convert.Should().Throw<ConversionException>().Which.UserMessage.Should().Be(ErrorMessages.UnsupportedDialectFeature);
+        Convert("size(ndoc.nums + [1]) == 1", TestDialects.MySql).Should().StartWith("JSON_LENGTH(JSON_MERGE_PRESERVE(");
+    }
+
     [Fact]
     public void JsonListIndexIsRefusedOnOpenSearch()
     {

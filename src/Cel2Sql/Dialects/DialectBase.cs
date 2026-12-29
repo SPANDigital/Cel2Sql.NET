@@ -110,6 +110,9 @@ public abstract class DialectBase : IDialect
     public virtual void WriteJsonArrayValue(StringBuilder w, SqlWriter writeArray) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "the " + Name.Value() + " dialect has no array value of a JSON array");
+    /// <summary>Default <see cref="WriteJsonArrayValue"/>. PostgreSQL, DuckDB and BigQuery override.</summary>
+    public virtual void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson) =>
+        WriteJsonArrayValue(w, writeJson);
     public abstract void WriteArraySubqueryOpen(StringBuilder w);
     public abstract void WriteArraySubqueryExprClose(StringBuilder w);
     public abstract void WriteStructOpen(StringBuilder w);

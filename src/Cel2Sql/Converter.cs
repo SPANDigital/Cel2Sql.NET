@@ -2384,6 +2384,20 @@ internal sealed class Converter
             WriteGuardedConcatOperand(operand);
             return;
         }
+        if (_dialect.SupportsNativeArrays && IsJsonHeldList(operand))
+        {
+            // A list held in JSON beside a native list is converted to the native list first:
+            // PostgreSQL has no jsonb || text[]. Its elements are read as text, as a comprehension
+            // over it reads them, so only a list of strings (or of dyn, a repeated JSON column)
+            // has a form.
+            if (GetType(operand)?.ElemType?.Kind is not (CelTypeKind.String or CelTypeKind.Dyn))
+            {
+                throw UnsupportedFeature("the concatenation of a list held in JSON whose elements are not strings is not "
+                    + "supported by the " + _dialect.Name.Value() + " dialect");
+            }
+            _dialect.WriteJsonListAsArray(_str, IsJsonbSource(operand), () => VisitJSONArray(operand));
+            return;
+        }
         if (_dialect.ListConcatIsFunction)
         {
             Visit(operand);
@@ -2391,6 +2405,14 @@ internal sealed class Converter
         }
         VisitMaybeNested(expr, operand);
     }
+
+    /// <summary>
+    /// Whether <paramref name="list"/> is a list held in JSON: a repeated JSON column of a
+    /// row-typed variable (<c>product.notes</c>) or a list read from a JSON key (<c>doc.labels</c>).
+    /// </summary>
+    private bool IsJsonHeldList(CelExprNode list) =>
+        IsListType(GetType(list))
+        && (IsRepeatedJsonField(list) || (list.Kind == CelExprKind.Select && !list.Select().TestOnly && ShouldUseJSONPath(list)));
 
     /// <summary>
     /// Whether <paramref name="operand"/> is a <c>map()</c>/<c>filter()</c>, or a conditional with
