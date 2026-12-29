@@ -309,7 +309,30 @@ internal sealed class Converter
     /// The AST is not changed: the replacement is a copy, made only where there is one.
     /// </remarks>
     private CelExprNode FoldEmptyLists(CelExprNode expr) =>
-        expr.ReplaceWithEmptyLists(IsListComprehensionOfEmptyList).ReplaceWithBoolLiterals(EmptyListValue);
+        expr.ReplaceWithOperand(NonEmptyConcatenationOperand)
+            .ReplaceWithEmptyLists(IsListComprehensionOfEmptyList)
+            .ReplaceWithOperand(NonEmptyConcatenationOperand)
+            .ReplaceWithBoolLiterals(EmptyListValue);
+
+    /// <summary>
+    /// For a list concatenation with an empty literal operand, the index of the other operand,
+    /// which <see cref="FoldEmptyLists"/> puts in its place: <c>l + []</c> is <c>l</c> (conformance
+    /// SPEC.md, "NULL lists in a concatenation"), so that membership, comprehensions, guards and
+    /// size() all see <c>l</c> itself (a NULL <c>l</c> is guarded as it would be alone).
+    /// </summary>
+    private int? NonEmptyConcatenationOperand(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call || expr.Call().Function != ADD || expr.Call().Args.Count != 2
+            || !IsListType(GetType(expr)))
+        {
+            return null;
+        }
+        if (IsEmptyList(expr.Call().Args[1]))
+        {
+            return 0;
+        }
+        return IsEmptyList(expr.Call().Args[0]) ? 1 : null;
+    }
 
     /// <summary>
     /// Whether <paramref name="expr"/> is a <c>map()</c> or <c>filter()</c> of the empty list
@@ -1735,7 +1758,7 @@ internal sealed class Converter
         {
             return false;
         }
-        if (IsDurationType(GetType(expr.Call().Target)))
+        if (IsDurationType(GetType(expr.Call().Target!)))
         {
             return !_dialect.DurationTotalIsInteger && _dialect.HasIntervalValues;
         }
@@ -2073,9 +2096,30 @@ internal sealed class Converter
         return IsNumericType(GetType(expr));
     }
 
-    /// <summary>True for a JSON field access or JSON map-key access (not has()).</summary>
+    /// <summary>
+    /// True for a constant index into a list held in JSON, <c>doc.labels[0]</c>, written as a
+    /// step of the JSON path (<see cref="IDialect.WriteJsonListIndex"/>).
+    /// </summary>
+    private bool IsJsonListIndex(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call || expr.Call().Function != INDEX || expr.Call().Args.Count != 2)
+        {
+            return false;
+        }
+        CelExprNode operand = expr.Call().Args[0];
+        CelExprNode index = expr.Call().Args[1];
+        return index.Kind == CelExprKind.Constant && index.Constant().Kind == CelConstantKind.Int64Value
+            && IsListType(GetType(operand))
+            && operand.Kind == CelExprKind.Select && !operand.Select().TestOnly && ShouldUseJSONPath(operand);
+    }
+
+    /// <summary>True for a JSON field access, JSON map-key access (not has()) or JSON list index.</summary>
     private bool IsJsonValueAccess(CelExprNode expr)
     {
+        if (IsJsonListIndex(expr))
+        {
+            return true;
+        }
         if (expr.Kind == CelExprKind.Select)
         {
             return !expr.Select().TestOnly && ShouldUseJSONPath(expr);
@@ -2972,10 +3016,13 @@ internal sealed class Converter
         if (index.Kind == CelExprKind.Constant && index.Constant().Kind == CelConstantKind.Int64Value)
         {
             long idx = index.Constant().Int64Value;
-            if (operand.Kind == CelExprKind.Select && !operand.Select().TestOnly && ShouldUseJSONPath(operand))
+            if (IsJsonListIndex(expr))
             {
                 // An index into a list held in JSON is a step of the path, read as text:
-                // doc->'labels'->>0 (conformance SPEC.md, "JSON lists").
+                // doc->'labels'->>0 (conformance SPEC.md, "JSON lists"). It is a JSON value like
+                // any other (WriteJsonValue): a number in the dialect's numeric form, the
+                // integer type in integer division, and parenthesized where a JSON access is
+                // (DuckDB, the right of || on PostgreSQL).
                 var path = new List<string>();
                 CelExprNode b = operand;
                 while (b.Kind == CelExprKind.Select && !b.Select().TestOnly && ShouldUseJSONPath(b))
@@ -2985,7 +3032,11 @@ internal sealed class Converter
                     b = b.Select().Operand;
                 }
                 CelExprNode root = b;
-                _dialect.WriteJsonListIndex(_str, () => Visit(root), path, idx);
+                WriteJsonValue(expr, () =>
+                {
+                    _jsonAccessSteps += path.Count + 1;
+                    _dialect.WriteJsonListIndex(_str, () => Visit(root), path, idx);
+                });
                 return;
             }
             _dialect.WriteListIndexConst(_str, () => VisitListIndexOperand(operand), idx);

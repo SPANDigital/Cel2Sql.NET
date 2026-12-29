@@ -8,13 +8,14 @@ namespace Cel2Sql.IntegrationTests.Fixtures;
 
 /// <summary>
 /// PostgreSQL fixture backed by a Testcontainers <c>postgres:16-alpine</c> container, or the
-/// version <c>CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION</c> names (<see cref="EngineVersion"/>).
+/// image tag <c>CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION</c> names, whole (<c>17</c>,
+/// <c>17-alpine</c>; <see cref="EngineVersion"/>).
 /// Ports the Java <c>PostgresIntegrationTest</c> DDL/seed. Requires a container runtime.
 /// </summary>
 public sealed class PostgresFixture : IDialectFixture
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder()
-        .WithImage("postgres:" + EngineVersion.Of("POSTGRESQL", "16") + "-alpine")
+        .WithImage("postgres:" + EngineVersion.Of("POSTGRESQL", "16-alpine"))
         .WithDatabase("cel2sql_test")
         .WithUsername("test")
         .WithPassword("test")

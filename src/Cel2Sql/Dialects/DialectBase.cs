@@ -792,7 +792,7 @@ public abstract class DialectBase : IDialect
         _ => 1_000L,
     };
 
-    /// <summary>Default <c>doc-&gt;'labels'-&gt;&gt;0</c>. MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch override.</summary>
+    /// <summary>Default <c>doc-&gt;'labels'-&gt;&gt;0</c>. MySQL, SQLite, BigQuery, Spark and OpenSearch override; the converter parenthesizes it as any JSON access of two or more steps (DuckDB).</summary>
     public virtual void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
         WriteJsonPathAccess(w, writeBase, path, isFinal: false);

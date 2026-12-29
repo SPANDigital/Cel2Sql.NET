@@ -17,6 +17,8 @@ public class Cel2SqlConformanceV022FormsTest
         .AddVariable("u", CelVarType.Map(CelVarType.String, CelVarType.Uint))
         .AddVariable("page", CelVarType.Map(CelVarType.String, CelVarType.String))
         .AddVariable("doc", CelVarType.Map(CelVarType.String, CelVarType.Map(CelVarType.String, CelVarType.List(CelVarType.String))))
+        .AddVariable("ndoc", CelVarType.Map(CelVarType.String, CelVarType.List(CelVarType.Int)))
+        .AddVariable("ldoc", CelVarType.Map(CelVarType.String, CelVarType.List(CelVarType.String)))
         .AddVariable("adult", CelVarType.Bool)
         .AddVariable("active", CelVarType.Bool)
         .AddVariable("age", CelVarType.Int)
@@ -35,7 +37,7 @@ public class Cel2SqlConformanceV022FormsTest
         dialect == OpenSearch ? new Dialects.OpenSearch.OpenSearchDialect() : TestDialects.Get(dialect);
 
     private static Action<ConvertOptions> Options(string dialect) =>
-        o => o.WithDialect(D(dialect)).WithJsonVariables("u", "page", "doc");
+        o => o.WithDialect(D(dialect)).WithJsonVariables("u", "page", "doc", "ndoc", "ldoc");
 
     private static string Convert(string cel, string dialect) =>
         Cel2SqlConverter.Convert(Env.Compile(cel), Options(dialect));
@@ -211,6 +213,38 @@ public class Cel2SqlConformanceV022FormsTest
     [InlineData(TestDialects.Spark, "get_json_object(doc, '$.a.labels[2]') = 'x'")]
     public void JsonListIndexOnALongerPath(string dialect, string want) =>
         Convert("doc.a.labels[2] == \"x\"", dialect).Should().Be(want);
+
+    // An index into a JSON list is a JSON value like any other: a number in the numeric form, the
+    // integer type in integer division, parenthesized on the right of || (PostgreSQL) and
+    // wherever a JSON access is on DuckDB.
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "ndoc.nums[0] == 1", "(ndoc->'nums'->>0)::numeric = 1")]
+    [InlineData(TestDialects.PostgreSql, "ndoc.nums[0] / 2 == 1", "CAST(ndoc->'nums'->>0 AS BIGINT) / 2 = 1")]
+    [InlineData(TestDialects.PostgreSql, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || (ldoc->'labels'->>0) = 'px'")]
+    [InlineData(TestDialects.Sqlite, "ndoc.nums[0] == 1", "(json_extract(ndoc, '$.nums[0]')) + 0 = 1")]
+    [InlineData(TestDialects.Sqlite, "ndoc.nums[0] / 2 == 1", "CAST(json_extract(ndoc, '$.nums[0]') AS INTEGER) / 2 = 1")]
+    [InlineData(TestDialects.Sqlite, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || json_extract(ldoc, '$.labels[0]') = 'px'")]
+    [InlineData(TestDialects.MySql, "ndoc.nums[0] == 1", "(ndoc->>'$.nums[0]') + 0 = 1")]
+    [InlineData(TestDialects.DuckDb, "ndoc.nums[0] == 1", "((ndoc->'nums'->>0))::DOUBLE = 1")]
+    [InlineData(TestDialects.DuckDb, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || (ldoc->'labels'->>0) = 'px'")]
+    public void JsonListIndexIsAJsonValue(string dialect, string cel, string want) =>
+        Convert(cel, dialect).Should().Be(want);
+
+    // A concatenation with an empty literal is its other operand before anything is decided
+    // about it, so a NULL list there is guarded as it is alone.
+    [Theory]
+    [InlineData(TestDialects.Sqlite, "!(\"a\" in string_list + [])",
+        "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' IN (SELECT value FROM json_each(string_list)) END)")]
+    [InlineData(TestDialects.Sqlite, "!(\"a\" in [] + string_list)",
+        "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' IN (SELECT value FROM json_each(string_list)) END)")]
+    [InlineData(TestDialects.DuckDb, "!(\"a\" in string_list + [])",
+        "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' = ANY(string_list) END)")]
+    [InlineData(TestDialects.Sqlite, "(string_list + []).all(x, x != \"a\")",
+        "CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE NOT (x.value IS NOT 'a')) END")]
+    [InlineData(TestDialects.PostgreSql, "!(string_list + []).exists(x, x == \"a\")",
+        "NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE x = 'a') END)")]
+    public void EmptyConcatenationIsItsOtherOperandForGuards(string dialect, string cel, string want) =>
+        Convert(cel, dialect).Should().Be(want);
 
     [Fact]
     public void JsonListIndexIsRefusedOnOpenSearch()
