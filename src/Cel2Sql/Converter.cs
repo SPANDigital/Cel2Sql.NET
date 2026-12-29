@@ -4146,33 +4146,18 @@ internal sealed class Converter
     /// </summary>
     private bool IsNullableListColumn(CelExprNode list) =>
         IsRepeatedJsonField(list)
-        || ((_dialect.ListColumnsMayBeNull || _testsListColumns) && (IsListColumn(list) || IsNativeListField(list)));
-
-    // Set while the NULL test of a concatenation whose membership is guarded is built
-    // (ConcatenationMembershipTest): there a list column is tested on every dialect.
-    private bool _testsListColumns;
+        || (_dialect.ListColumnsMayBeNull && (IsListColumn(list) || IsNativeListField(list)));
 
     /// <summary>
     /// The NULL test (<see cref="NullTest"/>) that guards membership in the concatenation
     /// <paramref name="collection"/> away from the top, where <c>IN UNNEST</c> or <c>= ANY</c> of
-    /// a NULL list is false. A list column is tested in it on every dialect, BigQuery included:
-    /// <c>CASE adult WHEN TRUE THEN CASE age &gt; 30 WHEN TRUE THEN string_list IS NOT NULL ...</c>
+    /// a NULL list is false. A list column has no test where the dialect stores no NULL list
+    /// (BigQuery), so there only the conditions are tested:
+    /// <c>CASE adult WHEN TRUE THEN (age &gt; 30) IS NOT NULL WHEN FALSE THEN TRUE END</c>
     /// (conformance SPEC.md, "NULL lists in a concatenation",
     /// <c>arrays/concatenation_nested_conditional_membership_negated</c>).
     /// </summary>
-    private Action? ConcatenationMembershipTest(CelExprNode collection)
-    {
-        bool saved = _testsListColumns;
-        _testsListColumns = true;
-        try
-        {
-            return NullTest(collection);
-        }
-        finally
-        {
-            _testsListColumns = saved;
-        }
-    }
+    private Action? ConcatenationMembershipTest(CelExprNode collection) => NullTest(collection);
 
     /// <summary>
     /// Whether <paramref name="list"/> is a repeated JSON field of a row-typed variable
