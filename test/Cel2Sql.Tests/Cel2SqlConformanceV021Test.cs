@@ -49,15 +49,14 @@ public class Cel2SqlConformanceV021Test
         return sql;
     }
 
-    // --- A JSON uint is cast to the dialect's unsigned type --------------------------------
+    // --- A JSON uint is cast to an exact type (suite v0.22.0, "JSON uints") ------------------
 
     [Theory]
+    [InlineData(TestDialects.PostgreSql, "DIV(CAST(u->>'k' AS NUMERIC), 2) = 4611686018427387904")]
     [InlineData(TestDialects.MySql, "CAST(u->>'$.k' AS UNSIGNED) DIV 2 = 4611686018427387904")]
     [InlineData(TestDialects.DuckDb, "CAST(u->>'k' AS UBIGINT) // 2 = 4611686018427387904")]
-    [InlineData(TestDialects.Sqlite, "CAST(json_extract(u, '$.k') AS INTEGER) / 2 = 4611686018427387904")]
-    [InlineData(TestDialects.BigQuery, "DIV(CAST(JSON_VALUE(u, '$.k') AS INT64), 2) = 4611686018427387904")]
-    [InlineData(OpenSearch, "((u.k)) / 2 = 4611686018427387904")]
-    public void JsonUintInDivisionIsCastToTheUnsignedType(string dialect, string want) =>
+    [InlineData(TestDialects.BigQuery, "DIV(CAST(JSON_VALUE(u, '$.k') AS NUMERIC), 2) = 4611686018427387904")]
+    public void JsonUintInDivisionIsCastToAnExactType(string dialect, string want) =>
         Convert("u.k / 2u == 4611686018427387904u", dialect).Should().Be(want);
 
     [Theory]
@@ -194,7 +193,7 @@ public class Cel2SqlConformanceV021Test
     [InlineData(TestDialects.PostgreSql, "size(age > 1 ? [] : tags) == 0",
         "CASE age > 1 WHEN TRUE THEN 0 WHEN FALSE THEN CARDINALITY(tags) END = 0")]
     [InlineData(TestDialects.PostgreSql, "size(age > 1 ? tags : (age > 2 ? string_list : tags + string_list)) == 0",
-        "CASE age > 1 WHEN TRUE THEN CARDINALITY(tags) WHEN FALSE THEN CASE age > 2 WHEN TRUE THEN CARDINALITY(string_list) WHEN FALSE THEN CARDINALITY(tags || string_list) END END = 0")]
+        "CASE age > 1 WHEN TRUE THEN CARDINALITY(tags) WHEN FALSE THEN CASE age > 2 WHEN TRUE THEN CARDINALITY(string_list) WHEN FALSE THEN CARDINALITY(CASE WHEN tags IS NOT NULL AND string_list IS NOT NULL THEN tags || string_list END) END END = 0")]
     [InlineData(OpenSearch, "size([]) == 0", "0 = 0")]
     public void SizeOfAConditionalIsPerBranch(string dialect, string cel, string want) =>
         Convert(cel, dialect).Should().Be(want);
@@ -272,25 +271,26 @@ public class Cel2SqlConformanceV021Test
     [Theory]
     [InlineData("size([[1, 2], [3, 4]] + [[5, 6]]) == 3",
         "CASE WHEN ARRAY[ARRAY[1, 2], ARRAY[3, 4]] || ARRAY[ARRAY[5, 6]] IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[1, 2], ARRAY[3, 4]] || ARRAY[ARRAY[5, 6]], 1), 0) END = 3")]
-    [InlineData("size(tags + string_list) == 3", "CARDINALITY(tags || string_list) = 3")]
+    [InlineData("size(tags + string_list) == 3",
+        "CARDINALITY(CASE WHEN tags IS NOT NULL AND string_list IS NOT NULL THEN tags || string_list END) = 3")]
     public void PostgresSizeOfAConcatenationCountsTheFirstDimension(string cel, string want) =>
         Convert(cel, TestDialects.PostgreSql).Should().Be(want);
 
     [Theory]
-    [InlineData("size([1].filter(x, x > 1) + []) == 0",
-        "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_ARRAY(1), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value > 1), JSON_ARRAY()), JSON_ARRAY())) = 0")]
+    [InlineData("size([1].filter(x, x > 1) + [2]) == 1",
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_ARRAY(1), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value > 1), JSON_ARRAY()), JSON_ARRAY(2))) = 1")]
     [InlineData("size(tags.filter(x, x != \"a\") + string_list) == 0",
         "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN tags IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'a')), JSON_ARRAY()) END, string_list)) = 0")]
     public void MySqlEmptyFilterInAConcatenationIsAnEmptyArray(string cel, string want) =>
         Convert(cel, TestDialects.MySql).Should().Be(want);
 
     [Theory]
-    [InlineData(TestDialects.Sqlite, "(7 % 4) / 2 == 1", "CAST(MOD(7, 4) AS INTEGER) / 2 = 1")]
-    [InlineData(TestDialects.Sqlite, "8 / (age % 5) == 1", "8 / NULLIF(CAST(MOD(age, 5) AS INTEGER), 0) = 1")]
-    [InlineData(TestDialects.Sqlite, "(age % 4 + 1) / 2 == 1", "(CAST(MOD(age, 4) AS INTEGER) + 1) / 2 = 1")]
-    [InlineData(TestDialects.Sqlite, "age % 4 == 1", "MOD(age, 4) = 1")]
+    [InlineData(TestDialects.Sqlite, "(7 % 4) / 2 == 1", "7 % 4 / 2 = 1")]
+    [InlineData(TestDialects.Sqlite, "8 / (age % 5) == 1", "8 / NULLIF(age % 5, 0) = 1")]
+    [InlineData(TestDialects.Sqlite, "(age % 4 + 1) / 2 == 1", "(age % 4 + 1) / 2 = 1")]
+    [InlineData(TestDialects.Sqlite, "age % 4 == 1", "age % 4 = 1")]
     [InlineData(TestDialects.PostgreSql, "(7 % 4) / 2 == 1", "MOD(7, 4) / 2 = 1")]
-    public void SqliteRemainderInADivisionIsAnInteger(string dialect, string cel, string want) =>
+    public void SqliteRemainderIsTheIntegerOperator(string dialect, string cel, string want) =>
         Convert(cel, dialect).Should().Be(want);
 
     [Theory]
@@ -323,11 +323,13 @@ public class Cel2SqlConformanceV021Test
     }
 
     [Fact]
-    public void SparkFieldOfANativeRowElementNeedsNoFailureTest()
+    public void SparkFieldOfARowElementIsTestedByItsRow()
     {
+        // The row may be NULL, where CEL fails; a NULL field of a row that is present is CEL's
+        // null (suite v0.22.0, "Comprehensions on Spark").
         string sql = Cel2SqlConverter.Convert(
             RowEnv.Compile("items.exists(o, ![\"a\"].exists(x, x == o.name))"),
             o => o.WithDialect(TestDialects.Get(TestDialects.Spark)));
-        sql.Should().Contain("x -> x <=> o.name").And.NotContain("IS NOT NULL");
+        sql.Should().Contain("x -> CASE WHEN o IS NOT NULL THEN x <=> o.name END").And.NotContain("o.name IS NOT NULL");
     }
 }

@@ -248,11 +248,12 @@ public class Cel2SqlObjectTypeTest
         yield return Case(hasOne, TestDialects.MySql,
             "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE JSON_CONTAINS_PATH(i.value, 'one', '$.sku')) > 0");
         // all() whose predicate reads a field of the element is FALSE NOT IN (SELECT p ...)
-        // (conformance SPEC.md, "Missing keys and JSON null").
+        // (conformance SPEC.md, "Missing keys and JSON null"), guarded as the repeated JSON field
+        // may be NULL (suite v0.22.1, "NULL list columns").
         yield return Case(allNested, TestDialects.PostgreSql,
-            "FALSE NOT IN (SELECT p->'sku'->'code' IS NOT NULL FROM json_array_elements(product.parts) AS p)");
+            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT p->'sku'->'code' IS NOT NULL FROM json_array_elements(product.parts) AS p) END");
         yield return Case(allNested, TestDialects.DuckDb,
-            "FALSE NOT IN (SELECT json_exists(p, '$.sku.code') FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p))");
+            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT json_exists(p, '$.sku.code') FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p)) END");
         // An inner comprehension's variable of the same name hides the JSON element.
         yield return Case(shadowed, TestDialects.PostgreSql,
             "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i ? 'sku' AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS i WHERE i = 'a'))");
@@ -297,7 +298,7 @@ public class Cel2SqlObjectTypeTest
         // all() reads its predicate in a select list, FALSE NOT IN (SELECT p ...), where the
         // comparison is the ELSE of the JSON null test and parenthesized.
         yield return new object[] { "product.items.all(i, i.color == \"red\")",
-            "FALSE NOT IN (SELECT CASE WHEN json_type(i->'color') = 'NULL' THEN FALSE ELSE (i->>'color') = 'red' END FROM " + src + ")" };
+            "CASE WHEN product.items IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN json_type(i->'color') = 'NULL' THEN FALSE ELSE (i->>'color') = 'red' END FROM " + src + ") END" };
         yield return new object[] { "size(product.items.filter(i, i.color == \"red\")) > 0",
             "CASE WHEN product.items IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT i FROM " + src + " WHERE i->>'color' = 'red')), 0) END > 0" };
         yield return new object[] { "product.items.exists(i, i.color == \"red\" && i.size == \"M\")",

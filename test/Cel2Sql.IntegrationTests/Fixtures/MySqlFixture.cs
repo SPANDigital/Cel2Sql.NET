@@ -7,13 +7,13 @@ using Testcontainers.MySql;
 namespace Cel2Sql.IntegrationTests.Fixtures;
 
 /// <summary>
-/// MySQL fixture backed by a Testcontainers <c>mysql:8.0</c> container.
-/// Ports the Java <c>MySqlIntegrationTest</c> DDL/seed. Requires a container runtime.
+/// MySQL fixture backed by a Testcontainers <c>mysql:8.0</c> container, or the version
+/// <c>CEL2SQL_CONFORMANCE_MYSQL_VERSION</c> names (<see cref="EngineVersion"/>). Ports the Java <c>MySqlIntegrationTest</c> DDL/seed. Requires a container runtime.
 /// </summary>
 public sealed class MySqlFixture : IDialectFixture
 {
     private readonly MySqlContainer _container = new MySqlBuilder()
-        .WithImage("mysql:8.0")
+        .WithImage("mysql:" + EngineVersion.Of("MYSQL", "8.0"))
         .WithDatabase("cel2sql_test")
         .WithUsername("test")
         .WithPassword("test")

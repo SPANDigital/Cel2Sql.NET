@@ -814,4 +814,12 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     public IndexRecommendation? RecommendIndex(IndexPattern pattern) => null;
 
     public IReadOnlyList<PatternType> SupportedPatterns() => Array.Empty<PatternType>();
+
+    /// <summary>OpenSearch has no list index.</summary>
+    public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index) =>
+        throw Unsupported("list index");
+
+    /// <summary>Refused: the SQL plugin cannot resolve an <c>unsigned_long</c> field.</summary>
+    public override void WriteJsonUint(StringBuilder w, SqlWriter writeValue) =>
+        throw Unsupported("JSON uint");
 }

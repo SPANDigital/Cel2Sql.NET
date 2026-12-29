@@ -88,8 +88,8 @@ public class Cel2SqlTimestampAccessorTest
             e.UserMessage.Should().Contain("Unsupported");
             return;
         }
-        string value = dialect == M
-            ? "CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')"
+        string value = dialect == M ? "CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')"
+            : dialect == S ? "from_utc_timestamp(created_at, 'Asia/Tokyo')"
             : "created_at AT TIME ZONE 'Asia/Tokyo'";
         Sql($"created_at.{accessor}(\"Asia/Tokyo\")", dialect).Should().Be(string.Format(form, value));
     }
@@ -122,7 +122,7 @@ public class Cel2SqlTimestampAccessorTest
     [InlineData(D, "created_at.getMilliseconds() * 2 == 4", "(EXTRACT(MILLISECONDS FROM created_at) % 1000) * 2 = 4")]
     [InlineData(B, "created_at.getDayOfWeek() * 2 == 4", "(EXTRACT(DAYOFWEEK FROM created_at) - 1) * 2 = 4")]
     [InlineData(S, "created_at.getSeconds() * 2 == 4", "second(created_at) * 2 = 4")]
-    [InlineData(S, "age - created_at.getSeconds(\"Asia/Tokyo\") == 4", "age - second(created_at AT TIME ZONE 'Asia/Tokyo') = 4")]
+    [InlineData(S, "age - created_at.getSeconds(\"Asia/Tokyo\") == 4", "age - second(from_utc_timestamp(created_at, 'Asia/Tokyo')) = 4")]
     public void ParenthesesInsideArithmetic(string dialect, string cel, string expected) =>
         Sql(cel, dialect).Should().Be(expected);
 }

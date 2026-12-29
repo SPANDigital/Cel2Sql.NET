@@ -571,4 +571,23 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         string sanitized = column.Replace(".", "_").Replace(" ", "_").Replace("-", "_");
         return sanitized.Length > 50 ? sanitized.Substring(0, 50) : sanitized;
     }
+
+    /// <summary><c>CAST(x-&gt;&gt;'k' AS UBIGINT)</c>.</summary>
+    public override void WriteJsonUint(StringBuilder w, SqlWriter writeValue)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS UBIGINT)");
+    }
+
+    /// <summary>True: <c>ARRAY(SELECT ...)</c> over a NULL list is an empty list.</summary>
+    public override bool GuardsConcatenationAggregates => true;
+
+    /// <summary><c>CAST(x AS VARCHAR[])</c>.</summary>
+    public override void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("CAST(");
+        writeJson();
+        w.Append(" AS VARCHAR[])");
+    }
 }

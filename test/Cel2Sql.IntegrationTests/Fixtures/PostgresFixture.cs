@@ -7,13 +7,15 @@ using Testcontainers.PostgreSql;
 namespace Cel2Sql.IntegrationTests.Fixtures;
 
 /// <summary>
-/// PostgreSQL fixture backed by a Testcontainers <c>postgres:16-alpine</c> container.
+/// PostgreSQL fixture backed by a Testcontainers <c>postgres:16-alpine</c> container, or the
+/// image tag <c>CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION</c> names, whole (<c>17</c>,
+/// <c>17-alpine</c>; <see cref="EngineVersion"/>).
 /// Ports the Java <c>PostgresIntegrationTest</c> DDL/seed. Requires a container runtime.
 /// </summary>
 public sealed class PostgresFixture : IDialectFixture
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder()
-        .WithImage("postgres:16-alpine")
+        .WithImage("postgres:" + EngineVersion.Of("POSTGRESQL", "16-alpine"))
         .WithDatabase("cel2sql_test")
         .WithUsername("test")
         .WithPassword("test")

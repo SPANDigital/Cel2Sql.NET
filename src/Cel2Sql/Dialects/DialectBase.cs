@@ -110,6 +110,9 @@ public abstract class DialectBase : IDialect
     public virtual void WriteJsonArrayValue(StringBuilder w, SqlWriter writeArray) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "the " + Name.Value() + " dialect has no array value of a JSON array");
+    /// <summary>Default <see cref="WriteJsonArrayValue"/>. PostgreSQL, DuckDB and BigQuery override.</summary>
+    public virtual void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson) =>
+        WriteJsonArrayValue(w, writeJson);
     public abstract void WriteArraySubqueryOpen(StringBuilder w);
     public abstract void WriteArraySubqueryExprClose(StringBuilder w);
     public abstract void WriteStructOpen(StringBuilder w);
@@ -248,7 +251,7 @@ public abstract class DialectBase : IDialect
         w.Append(')');
     }
 
-    /// <summary>Default null: <see cref="WriteModulo"/>. OpenSearch overrides.</summary>
+    /// <summary>Default null: <see cref="WriteModulo"/>. OpenSearch and SQLite override.</summary>
     public virtual string? ModuloOperator => null;
 
     /// <summary>Default <c>/</c>, which truncates two integers (PostgreSQL, SQLite, OpenSearch).</summary>
@@ -266,9 +269,6 @@ public abstract class DialectBase : IDialect
 
     /// <summary>Default false. PostgreSQL overrides.</summary>
     public virtual bool AccessorsAreNumeric => false;
-
-    /// <summary>Default false. SQLite overrides.</summary>
-    public virtual bool ModuloIsReal => false;
 
     /// <summary>Default: <see cref="WriteListLength"/>. PostgreSQL overrides.</summary>
     public virtual void WriteConcatenationLength(StringBuilder w, bool nested, SqlWriter writeExpr) =>
@@ -727,5 +727,78 @@ public abstract class DialectBase : IDialect
         w.Append("NOT EXISTS (SELECT 1 FROM ");
         writeBody();
         w.Append(')');
+    }
+
+    /// <summary>Default <c>CAST(v AS NUMERIC)</c>. MySQL, DuckDB, Spark, SQLite and OpenSearch override.</summary>
+    public virtual void WriteJsonUint(StringBuilder w, SqlWriter writeValue)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS NUMERIC)");
+    }
+
+    /// <summary>Default <see cref="IntDivisionOperator"/>. PostgreSQL overrides.</summary>
+    public virtual string? JsonUintDivisionOperator => IntDivisionOperator;
+
+    /// <summary>Default true. Spark overrides.</summary>
+    public virtual bool SupportsJsonUintDivision => true;
+
+    /// <summary>Default: the digits. BigQuery overrides.</summary>
+    public virtual void WriteUintLiteral(StringBuilder w, ulong value) =>
+        w.Append(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>Default false. PostgreSQL overrides.</summary>
+    public virtual bool ConcatenationTakesNullAsEmpty => false;
+
+    /// <summary>Default false. MySQL and DuckDB override.</summary>
+    public virtual bool GuardsConcatenationAggregates => false;
+
+    /// <summary>Default false. MySQL overrides.</summary>
+    public virtual bool ListConcatIsFunction => false;
+
+    /// <summary>Default true. MySQL and Spark override.</summary>
+    public virtual bool JsonColumnMembershipNeedsGuard => true;
+
+    /// <summary>Default true. BigQuery overrides.</summary>
+    public virtual bool SupportsListsOfLists => true;
+
+    /// <summary>Default <see cref="WriteListLength"/>. PostgreSQL overrides.</summary>
+    public virtual void WriteNestedListLength(StringBuilder w, SqlWriter writeExpr) => WriteListLength(w, writeExpr);
+
+    /// <summary>Default <c>TRUNC(EXTRACT(EPOCH FROM d) / n)</c> (PostgreSQL, DuckDB). BigQuery and Spark override.</summary>
+    public virtual void WriteDurationTotal(StringBuilder w, string part, SqlWriter writeDuration, bool compound)
+    {
+        w.Append("TRUNC(EXTRACT(EPOCH FROM ");
+        writeDuration();
+        w.Append(')');
+        switch (part)
+        {
+            case "HOUR": w.Append(" / 3600"); break;
+            case "MINUTE": w.Append(" / 60"); break;
+            case "MILLISECOND": w.Append(" * 1000"); break;
+        }
+        w.Append(')');
+    }
+
+    /// <summary>Default false. Spark overrides.</summary>
+    public virtual bool DurationTotalHasTopLevelOperator => false;
+
+    /// <summary>Default false. BigQuery and Spark override.</summary>
+    public virtual bool DurationTotalIsInteger => false;
+
+    /// <summary>The number of microseconds in a duration accessor's unit, for the forms that divide microseconds.</summary>
+    protected static long DurationPartMicros(string part) => part switch
+    {
+        "HOUR" => 3_600_000_000L,
+        "MINUTE" => 60_000_000L,
+        "SECOND" => 1_000_000L,
+        _ => 1_000L,
+    };
+
+    /// <summary>Default <c>doc-&gt;'labels'-&gt;&gt;0</c>. MySQL, SQLite, BigQuery, Spark and OpenSearch override; the converter parenthesizes it as any JSON access of two or more steps (DuckDB).</summary>
+    public virtual void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        w.Append("->>").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 }

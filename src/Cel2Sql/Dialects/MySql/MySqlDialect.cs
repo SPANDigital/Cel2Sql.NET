@@ -760,4 +760,33 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         string sanitized = column.Replace(".", "_").Replace(" ", "_").Replace("-", "_");
         return sanitized.Length > 50 ? sanitized.Substring(0, 50) : sanitized;
     }
+
+    /// <summary><c>doc-&gt;&gt;'$.labels[0]'</c>: one path, the index in it.</summary>
+    public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        writeBase();
+        w.Append("->>'$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append('[').Append(index).Append("]'");
+    }
+
+    /// <summary><c>CAST(x-&gt;&gt;'$.k' AS UNSIGNED)</c>.</summary>
+    public override void WriteJsonUint(StringBuilder w, SqlWriter writeValue)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS UNSIGNED)");
+    }
+
+    /// <summary>False: <c>JSON_OVERLAPS</c> of a NULL list is NULL.</summary>
+    public override bool JsonColumnMembershipNeedsGuard => false;
+
+    /// <summary>True: <c>JSON_ARRAYAGG</c> over no rows is NULL, for a NULL list as for an empty one.</summary>
+    public override bool GuardsConcatenationAggregates => true;
+
+    /// <summary>True: <c>JSON_MERGE_PRESERVE(a, b)</c>.</summary>
+    public override bool ListConcatIsFunction => true;
 }

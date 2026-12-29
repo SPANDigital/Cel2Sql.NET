@@ -161,6 +161,7 @@ public static class ConformanceEnvironments
         {
             case "string": return CelVarType.String;
             case "int": return CelVarType.Int;
+            case "uint": return CelVarType.Uint;
             case "double": return CelVarType.Double;
             case "bool": return CelVarType.Bool;
             case "bytes": return CelVarType.Bytes;

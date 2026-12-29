@@ -180,6 +180,40 @@ public sealed class CelExprNode
         return expr;
     }
 
+    /// <summary>
+    /// This expression with each node for which <paramref name="keptOperand"/> gives an index
+    /// replaced by that operand of it (a call argument), which keeps its own id. The operands of
+    /// a node are replaced before the node is tested. Where no node is replaced, this node itself
+    /// is returned; otherwise a copy, and this one is unchanged.
+    /// </summary>
+    internal CelExprNode ReplaceWithOperand(Func<CelExprNode, int?> keptOperand)
+    {
+        if (!AnyKept(_expr, keptOperand))
+        {
+            return this;
+        }
+        return new CelExprNode(ReplaceByOperand(_expr.Clone(), keptOperand));
+    }
+
+    // As for AnyEmptyList: the first node replaced is found before any operand changes, since a
+    // replaced node's test depends only on an operand that is a leaf ([]) or is replaced itself.
+    private static bool AnyKept(ProtoExpr expr, Func<CelExprNode, int?> keptOperand) =>
+        expr != null && (keptOperand(new CelExprNode(expr)) != null || Children(expr).Any(c => AnyKept(c, keptOperand)));
+
+    private static ProtoExpr ReplaceByOperand(ProtoExpr expr, Func<CelExprNode, int?> keptOperand)
+    {
+        if (expr == null)
+        {
+            return expr!;
+        }
+        RewriteChildren(expr, child => ReplaceByOperand(child, keptOperand));
+        if (expr.ExprKindCase == ProtoExpr.ExprKindOneofCase.CallExpr && keptOperand(new CelExprNode(expr)) is int i)
+        {
+            return expr.CallExpr.Args[i];
+        }
+        return expr;
+    }
+
     /// <summary>Replaces each direct operand of <paramref name="expr"/>, in place, by <paramref name="rewrite"/> of it.</summary>
     private static void RewriteChildren(ProtoExpr expr, Func<ProtoExpr, ProtoExpr> rewrite)
     {

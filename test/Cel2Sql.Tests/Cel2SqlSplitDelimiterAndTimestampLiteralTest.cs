@@ -25,8 +25,8 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     // Each of \^$.|?*+()[]{} gets a backslash; Spark's string literal then doubles each backslash.
     [InlineData(@"name.split(""a|b"", 2)", @"split(name, 'a\\|b', 2)")]
     [InlineData(@"name.split(""\\"").size()", @"array_size(split(name, '\\\\'))")]
-    [InlineData(@"name.split(""[x]{2}"")[0]", @"split(name, '\\[x\\]\\{2\\}')[0]")]
-    [InlineData(@"name.split(""--"")[0]", @"split(name, '--')[0]")]
+    [InlineData(@"name.split(""[x]{2}"")[0]", @"get(split(name, '\\[x\\]\\{2\\}'), 0)")]
+    [InlineData(@"name.split(""--"")[0]", @"get(split(name, '--'), 0)")]
     public void Spark_LiteralDelimiterIsQuoted(string cel, string expectedSql) =>
         Convert(cel, TestDialects.Spark).Should().Be(expectedSql);
 
@@ -35,7 +35,7 @@ public class Cel2SqlSplitDelimiterAndTimestampLiteralTest
     {
         var result = Cel2SqlConverter.ConvertParameterized(Env.Compile(@"name.split(""a.b"", 3)[0] == ""x"""),
             o => o.WithDialect(TestDialects.Get(TestDialects.Spark)));
-        result.Sql.Should().Be("split(name, ?, 3)[0] = ?");
+        result.Sql.Should().Be("get(split(name, ?, 3), 0) = ?");
         result.Parameters.Should().Equal(@"a\.b", "x");
     }
 

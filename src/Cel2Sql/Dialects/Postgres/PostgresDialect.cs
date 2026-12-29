@@ -667,4 +667,31 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         string sanitized = column.Replace(".", "_").Replace(" ", "_").Replace("-", "_");
         return sanitized.Length > 50 ? sanitized.Substring(0, 50) : sanitized;
     }
+
+    /// <summary>Null: <c>DIV(a, b)</c> of two <c>NUMERIC</c>s truncates toward zero, where <c>/</c> does not (16 and 17).</summary>
+    public override string? JsonUintDivisionOperator => null;
+
+    /// <summary>True: <c>||</c> takes a NULL array as an empty one.</summary>
+    public override bool ConcatenationTakesNullAsEmpty => true;
+
+    /// <summary>
+    /// <c>COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x))</c>: the first dimension, and 0 for an
+    /// empty array, whose <c>ARRAY_LENGTH</c> is NULL, but NULL for a NULL one.
+    /// </summary>
+    public override void WriteNestedListLength(StringBuilder w, SqlWriter writeExpr)
+    {
+        w.Append("COALESCE(ARRAY_LENGTH(");
+        writeExpr();
+        w.Append(", 1), CARDINALITY(");
+        writeExpr();
+        w.Append("))");
+    }
+
+    /// <summary><c>ARRAY(SELECT jsonb_array_elements_text(x))</c>, <c>json_array_elements_text</c> for a json value.</summary>
+    public override void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append(isJsonb ? "ARRAY(SELECT jsonb_array_elements_text(" : "ARRAY(SELECT json_array_elements_text(");
+        writeJson();
+        w.Append("))");
+    }
 }

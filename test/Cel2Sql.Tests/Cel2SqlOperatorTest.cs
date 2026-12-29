@@ -58,7 +58,7 @@ public class Cel2SqlOperatorTest
         {
             (TestDialects.PostgreSql, "5 % 3 == 2", "MOD(5, 3) = 2"),
             (TestDialects.MySql, "5 % 3 == 2", "MOD(5, 3) = 2"),
-            (TestDialects.Sqlite, "5 % 3 == 2", "MOD(5, 3) = 2"),
+            (TestDialects.Sqlite, "5 % 3 == 2", "5 % 3 = 2"),
             (TestDialects.DuckDb, "5 % 3 == 2", "MOD(5, 3) = 2"),
             (TestDialects.Spark, "5 % 3 == 2", "MOD(5, 3) = 2"),
             (TestDialects.BigQuery, "5 % 3 == 2", "MOD(5, 3) = 2"),

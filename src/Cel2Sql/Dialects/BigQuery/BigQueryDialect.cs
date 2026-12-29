@@ -595,4 +595,59 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
             _ => typeName.ToUpperInvariant(),
         };
     }
+
+    /// <summary>
+    /// <c>DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + d), n)</c>, <c>n</c> the microseconds in the
+    /// unit: the epoch moved by <c>d</c>, in microseconds (conformance SPEC.md, "Duration
+    /// accessors", written from BigQuery's documentation).
+    /// </summary>
+    public override void WriteDurationTotal(StringBuilder w, string part, SqlWriter writeDuration, bool compound)
+    {
+        w.Append("DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + ");
+        if (compound) w.Append('(');
+        writeDuration();
+        if (compound) w.Append(')');
+        w.Append("), ").Append(DurationPartMicros(part)).Append(')');
+    }
+
+    /// <summary><c>JSON_VALUE(doc, '$.labels[0]')</c>: one path, the index in it.</summary>
+    public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("JSON_VALUE(");
+        writeBase();
+        w.Append(", '$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append('[').Append(index).Append("]')");
+    }
+
+    /// <summary>A literal above 2^63 - 1, the largest <c>INT64</c> literal, is <c>NUMERIC '...'</c>.</summary>
+    public override void WriteUintLiteral(StringBuilder w, ulong value)
+    {
+        string digits = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (value > long.MaxValue)
+        {
+            w.Append("NUMERIC '").Append(digits).Append('\'');
+        }
+        else
+        {
+            w.Append(digits);
+        }
+    }
+
+    /// <summary>False: BigQuery has no array of arrays.</summary>
+    public override bool SupportsListsOfLists => false;
+
+    /// <summary>True: <c>DIV</c> of two <c>INT64</c>s.</summary>
+    public override bool DurationTotalIsInteger => true;
+
+    /// <summary><c>JSON_VALUE_ARRAY(x)</c>.</summary>
+    public override void WriteJsonListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("JSON_VALUE_ARRAY(");
+        writeJson();
+        w.Append(')');
+    }
 }
