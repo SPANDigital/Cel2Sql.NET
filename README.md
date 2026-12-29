@@ -632,9 +632,10 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > (`json_type((product.metadata->'specs'->'color'))` on DuckDB). The PostgreSQL `AS v(v)` check and
 > the Spark filter accumulator compare names without regard to ASCII case (`AS AGE(AGE)` beside
 > the column `age`; `__result_1__` beside `__RESULT__`). Without declared variable names, only the
-> names the expression uses, the JSON variables and the enclosing iteration variables count for
-> `AS v(v)`, not the tables passed to `WithSchemas`. The Spark `slice(L, 1, 0)` copy that a
-> `filter()` drops again does not count toward the output length limit.
+> names the expression uses and the enclosing iteration variables count for `AS v(v)`, not the
+> tables of `WithSchemas` nor the JSON variables of `WithJsonVariables`. The Spark
+> `slice(L, 1, 0)` copy that a `filter()` drops again does not count toward the output length
+> limit.
 >
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and

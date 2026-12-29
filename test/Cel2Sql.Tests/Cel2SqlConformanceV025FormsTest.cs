@@ -52,6 +52,14 @@ public class Cel2SqlConformanceV025FormsTest
         // product is a table of WithSchemas, which the expression does not read: not taken.
         ConvertWithoutNames("m.labels.exists(product, product == \"x\")")
             .Should().Contain("jsonb_array_elements_text(m->'labels') AS product WHERE");
+        // Nor is a JSON variable of WithJsonVariables that the expression does not read.
+        Cel2SqlConverter.Convert(CompileWithoutNames("m.labels.exists(n, n == \"x\")"),
+                o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("m", "n"))
+            .Should().Contain("AS n WHERE");
+        // With WithVariables the names given count, read or not.
+        Cel2SqlConverter.Convert(CompileWithoutNames("m.labels.exists(n, n == \"x\")"),
+                o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("m", "n").WithVariables("m", "N"))
+            .Should().Contain("AS n(n) WHERE");
         // Nor is a field of a schema.
         ConvertWithoutNames("m.labels.exists(age, age == \"x\")")
             .Should().Contain("AS age WHERE");
@@ -66,7 +74,8 @@ public class Cel2SqlConformanceV025FormsTest
         // Compared without regard to ASCII case.
         ConvertWithoutNames("m.labels.exists(UNUSED, UNUSED == \"x\") || unused == 1")
             .Should().Contain("AS UNUSED(UNUSED) WHERE");
-        // A JSON variable the caller declares counts, in any case.
+        // A JSON variable the caller declares does not count unless the expression reads it
+        // elsewhere: m is read in the range, so M is taken.
         ConvertWithoutNames("m.labels.exists(M, M == \"x\")")
             .Should().Contain("AS M(M) WHERE");
         // An enclosing iteration variable counts.

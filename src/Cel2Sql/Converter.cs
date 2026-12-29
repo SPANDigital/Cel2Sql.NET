@@ -6502,10 +6502,10 @@ internal sealed class Converter
     /// case, so an iteration variable <c>AGE</c> finds the column <c>age</c>, and <c>x</c> the
     /// column of an outer range aliased <c>X</c>. Where the caller names no variables (neither
     /// the compiling environment nor <see cref="ConvertOptions.WithVariables"/>), only the names
-    /// the expression itself uses and its enclosing iteration variables count, besides the JSON
-    /// variables the caller declares; the tables of <see cref="ConvertOptions.WithSchemas"/> do
-    /// not, so that the SQL depends only on the expression and the schemas it reads (SPEC.md,
-    /// "Environments", Variable names).
+    /// the expression itself uses and its enclosing iteration variables count; neither the
+    /// tables of <see cref="ConvertOptions.WithSchemas"/> nor the JSON variables of
+    /// <see cref="ConvertOptions.WithJsonVariables"/> do, so that the SQL depends only on the
+    /// expression and the schemas it reads (SPEC.md, "Environments", Variable names).
     /// </para>
     /// </summary>
     private bool ShadowsVariable(string name)
@@ -6513,7 +6513,6 @@ internal sealed class Converter
         if (_takenVariableNames == null)
         {
             var taken = new HashSet<string>(AsciiCase.IgnoreCase);
-            taken.UnionWith(_jsonVariables);
             taken.UnionWith(_freeIdents);
             taken.UnionWith(_ast.VariableNames);
             taken.UnionWith(_declaredVariables);
