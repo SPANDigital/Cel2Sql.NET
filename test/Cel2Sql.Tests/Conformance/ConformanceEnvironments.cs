@@ -64,13 +64,15 @@ public static class ConformanceEnvironments
 
     /// <summary>
     /// The variables of an environment that are JSON columns: every <c>map&lt;K,V&gt;</c>
-    /// variable. SPEC.md makes naming them to the port's JSON-variables option
-    /// (<c>ConvertOptions.WithJsonVariables</c>) part of building the environment, because the
-    /// CEL type alone does not say that a map is stored as one JSON column.
+    /// variable and every <c>dyn</c> variable (suite v0.23.0). SPEC.md makes naming them to the
+    /// port's JSON-variables option (<c>ConvertOptions.WithJsonVariables</c>) part of building
+    /// the environment, because the CEL type alone does not say that a map or a <c>dyn</c> value
+    /// is stored as one JSON column.
     /// </summary>
     public static string[] JsonVariables(SuiteEnvironment spec) =>
         spec.Variables
-            .Where(v => v.Value.Trim().StartsWith("map<", StringComparison.Ordinal))
+            .Where(v => v.Value.Trim().StartsWith("map<", StringComparison.Ordinal)
+                || v.Value.Trim() == "dyn")
             .Select(v => v.Key)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
