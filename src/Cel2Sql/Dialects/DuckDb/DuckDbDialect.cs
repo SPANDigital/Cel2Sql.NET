@@ -276,6 +276,21 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'NULL'");
     }
 
+    /// <summary><c>json_type(x-&gt;'k'-&gt;0) = 'NULL'</c>.</summary>
+    public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("json_type(");
+        if (path.Count == 0)
+        {
+            writeBase();
+        }
+        else
+        {
+            WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        }
+        w.Append("->").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(") = 'NULL'");
+    }
+
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("json_exists(");

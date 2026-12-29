@@ -314,6 +314,18 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'null'");
     }
 
+    /// <summary><c>jsonb_typeof(x-&gt;'k'-&gt;0) = 'null'</c>, <c>json_typeof</c> for a json value.</summary>
+    public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+        writeBase();
+        foreach (string key in path)
+        {
+            w.Append("->'").Append(EscapeJsonFieldName(key)).Append('\'');
+        }
+        w.Append("->").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(") = 'null'");
+    }
+
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         // Not jsonb_extract_path_text: it gives SQL NULL for a key whose value is JSON null,

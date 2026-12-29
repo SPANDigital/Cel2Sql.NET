@@ -298,6 +298,14 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// a JSON null, false for a missing key, where the <c>CASE</c> then takes its <c>ELSE</c>
     /// (conformance SPEC.md, "Missing keys and JSON null"; not executed there).
     /// </summary>
+    /// <summary><c>is_variant_null(variant_get(parse_json(x), '$.k[0]'))</c>.</summary>
+    public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("is_variant_null(variant_get(parse_json(");
+        writeBase();
+        w.Append("), '").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append("'))");
+    }
+
     public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
     {
         w.Append("is_variant_null(variant_get(parse_json(");

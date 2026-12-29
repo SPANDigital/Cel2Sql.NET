@@ -932,6 +932,20 @@ public interface IDialect
     void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path);
 
     /// <summary>
+    /// As <see cref="WriteJsonNullTest"/>, for element <paramref name="index"/> (from 0) of the
+    /// list at <paramref name="path"/> (no keys for a JSON variable) below the JSON value
+    /// <paramref name="writeBase"/> writes: an index is a path step like a key (conformance
+    /// SPEC.md, "Missing keys and JSON null", suite v0.24.0). An index past the end, or a
+    /// missing list, has a NULL type, so the test is NULL there. PostgreSQL
+    /// <c>jsonb_typeof(x-&gt;0) = 'null'</c>, MySQL <c>JSON_TYPE(x-&gt;'$[0]') = 'NULL'</c>, SQLite
+    /// <c>json_type(x, '$[0]') = 'null'</c>, DuckDB <c>json_type(x-&gt;0) = 'NULL'</c>, BigQuery
+    /// <c>JSON_TYPE(JSON_QUERY(x, '$[0]')) = 'null'</c>, Spark
+    /// <c>is_variant_null(variant_get(parse_json(x), '$[0]'))</c>. The default throws as
+    /// <see cref="WriteJsonNullTest"/> does.
+    /// </summary>
+    void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index);
+
+    /// <summary>
     /// Whether membership in a list held in JSON (<see cref="WriteJsonArrayMembership"/>,
     /// <see cref="WriteNestedJsonArrayMembership"/>, and <see cref="WriteJsonValueMembership"/>
     /// for a JSON value sought) is already NULL where the list or the value sought is NULL. A

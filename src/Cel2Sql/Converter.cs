@@ -250,6 +250,8 @@ internal sealed class Converter
     // schemas they say which iteration variables have the name of a variable
     // (ShadowsVariable).
     private readonly HashSet<string> _freeIdents = new();
+    // The variables ConvertOptions.WithVariables names (ShadowsVariable).
+    private readonly IReadOnlySet<string> _declaredVariables;
 
     // Maximum length of a byte literal that may be inlined into SQL. Each
     // byte expands to roughly 4 characters (e.g. \xDE), so 10 000 bytes ≈ 40 KB
@@ -272,6 +274,7 @@ internal sealed class Converter
         _maxOutputLength = opts.MaxOutputLength;
         _parameterize = parameterize;
         _jsonVariables = opts.JsonVariables;
+        _declaredVariables = opts.Variables;
         _columnAliases = opts.ColumnAliases;
         // paramCount is incremented before use, so start one below the configured index.
         _paramCount = opts.ParamStartIndex - 1;
@@ -2480,9 +2483,11 @@ internal sealed class Converter
             // column) is read as text, as a comprehension over it reads it, and a list of
             // numbers whose element type is declared as a native array of that type (suite
             // v0.23.0). A JSON list whose type says nothing of its elements (a dyn variable) has
-            // no type for a native array (conformance SPEC.md, "JSON lists"). On DuckDB the
-            // converted list is in parentheses as an operand of ||.
-            bool parens = _dialect.JsonAccessNeedsParentheses;
+            // no type for a native array (conformance SPEC.md, "JSON lists"), and nor has a
+            // repeated JSON column with no element type (suite v0.24.0). On DuckDB a converted
+            // list read from a JSON key is in parentheses as an operand of ||; a repeated
+            // column is not (CAST(product.codes AS BIGINT[]) || [1], suite v0.24.0).
+            bool parens = _dialect.JsonAccessNeedsParentheses && !IsRepeatedJsonField(operand);
             if (parens) _str.Append('(');
             WriteJsonListAsNativeArray(operand);
             if (parens) _str.Append(')');
@@ -2506,8 +2511,7 @@ internal sealed class Converter
     /// </summary>
     private void WriteJsonListAsNativeArray(CelExprNode list)
     {
-        CelTypeRef? type = GetType(list);
-        CelTypeKind? elem = IsListType(type) && type!.HasElemType ? type.ElemType?.Kind : null;
+        CelTypeKind? elem = JsonListElementKind(list);
         switch (elem)
         {
             case CelTypeKind.String or CelTypeKind.Dyn:
@@ -2529,8 +2533,39 @@ internal sealed class Converter
     /// <see cref="IDialect.SupportsNativeArrays"/> (<see cref="WriteJsonListAsNativeArray"/>).
     /// </summary>
     private bool IsJsonNumberList(CelExprNode list) =>
-        GetType(list) is { Kind: CelTypeKind.List } type && type.HasElemType
-        && type.ElemType?.Kind is CelTypeKind.Int or CelTypeKind.Double;
+        JsonListElementKind(list) is CelTypeKind.Int or CelTypeKind.Double;
+
+    /// <summary>
+    /// The kind of an element of <paramref name="list"/>, a list held in JSON: its CEL element
+    /// type, unless that is <c>dyn</c> and the list is a repeated JSON column, whose schema
+    /// <c>element_type</c> then says (suite v0.24.0): an int type (<c>bigint</c>) is
+    /// <see cref="CelTypeKind.Int"/>, a double type <see cref="CelTypeKind.Double"/>, the text
+    /// family <see cref="CelTypeKind.String"/>, a JSON element <see cref="CelTypeKind.Dyn"/>
+    /// (read as text, as before), and a column with no element type null: nothing says what its
+    /// elements are, as for a <c>dyn</c> variable, so it has no native array.
+    /// </summary>
+    private CelTypeKind? JsonListElementKind(CelExprNode list)
+    {
+        CelTypeRef? type = GetType(list);
+        CelTypeKind? elem = IsListType(type) && type!.HasElemType ? type.ElemType?.Kind : null;
+        if (elem != CelTypeKind.Dyn || !IsRepeatedJsonField(list))
+        {
+            return elem;
+        }
+        TableAndField? tf = GetTableAndFieldFromSelectChain(list);
+        FieldSchema? field = tf != null ? FindFieldSchema(tf.Table, tf.Field) : null;
+        string declared = (field?.ElementType ?? "").Trim().ToLowerInvariant();
+        int paren = declared.IndexOf('(');
+        declared = (paren >= 0 ? declared[..paren] : declared).Trim();
+        return declared switch
+        {
+            "" => null,
+            "bigint" or "integer" or "int" or "smallint" or "int2" or "int4" or "int8" or "int64" => CelTypeKind.Int,
+            "double precision" or "double" or "float" or "float4" or "float8" or "float64" or "real" => CelTypeKind.Double,
+            _ when SchemaTypes.IsTextFamily(declared) => CelTypeKind.String,
+            _ => CelTypeKind.Dyn,
+        };
+    }
 
     /// <summary>
     /// Whether <paramref name="list"/> is a list held in JSON: a repeated JSON column of a
@@ -3627,6 +3662,27 @@ internal sealed class Converter
     {
         var path = new List<string>();
         CelExprNode b = value;
+        if (b.Kind == CelExprKind.Call && b.Call().Function == INDEX && IsJsonListIndex(b))
+        {
+            // An element of a JSON list whose type says nothing of its elements: the index is
+            // a path step like a key (conformance SPEC.md, "Missing keys and JSON null", suite
+            // v0.24.0), the keys above it as VisitCallListIndex reads them.
+            CelExprNode index = b.Call().Args[1];
+            CheckConstantListIndex(index);
+            long idx = index.Constant().Int64Value;
+            CelExprNode list = b.Call().Args[0];
+            while (list.Kind == CelExprKind.Select && !list.Select().TestOnly && ShouldUseJSONPath(list))
+            {
+                _dialect.ValidateFieldName(list.Select().Field);
+                path.Insert(0, list.Select().Field);
+                list = list.Select().Operand;
+            }
+            CelExprNode listRoot = list;
+            // json or jsonb by the list's own source: a schema field resolves from the select
+            // chain of the list, not from the index call (product.aliases is json).
+            _dialect.WriteJsonListIndexNullTest(_str, IsJsonbSource(b.Call().Args[0]), () => Visit(listRoot), path, idx);
+            return;
+        }
         if (b.Kind == CelExprKind.Call)
         {
             // m["k"]
@@ -6328,11 +6384,15 @@ internal sealed class Converter
     /// </summary>
     /// <summary>
     /// Whether <paramref name="name"/>, the name of an iteration variable, is also the name of a
-    /// variable of the environment as far as the converter can tell: a JSON variable, a
-    /// row-typed variable with a schema, or a variable the expression reads elsewhere.
+    /// variable of the environment (a JSON variable, a row-typed variable with a schema, a
+    /// variable the expression reads elsewhere, or any variable the compiling environment
+    /// declares or <see cref="ConvertOptions.WithVariables"/> names, whether the expression reads
+    /// it or not), or of the iteration variable of a
+    /// comprehension around it (conformance SPEC.md, "JSON lists", suite v0.24.0).
     /// </summary>
     private bool ShadowsVariable(string name) =>
-        _jsonVariables.Contains(name) || _freeIdents.Contains(name) || (_schemas?.ContainsKey(name) ?? false);
+        _jsonVariables.Contains(name) || _freeIdents.Contains(name) || (_schemas?.ContainsKey(name) ?? false)
+        || _ast.VariableNames.Contains(name) || _declaredVariables.Contains(name) || _comprehensionVars.Contains(name);
 
     private void WriteComprehensionSource(CelExprNode iterRange, string iterVar)
     {
@@ -6760,10 +6820,28 @@ internal sealed class Converter
                 // grows linearly with the depth, and each parameter is bound once. Only the
                 // failure tests of the predicate count, not those of the list, which a receiver
                 // filter() guards itself (l.filter(x, p).filter(y, true)).
+                //
+                // Where the type of an element is not known (a dyn JSON list, a repeated JSON
+                // column with no element type), the start is slice(L, 1, 0), an empty array of
+                // L's own type (suite v0.24.0). L is then written a second time, right after
+                // the first, so that its parameters are bound in order; a plain filter() drops
+                // that second copy and its parameters again.
                 int start = _str.Length;
                 _str.Append("filter(");
                 WriteHigherOrderFunctionList(range);
                 int afterList = _str.Length;
+                bool sliceStart = HigherOrderElementTypeUnknown(range);
+                int paramsAfterList = _parameters.Count;
+                long boundAfterList = _boundChars;
+                if (sliceStart)
+                {
+                    _str.Append(", slice(");
+                    WriteHigherOrderFunctionList(range);
+                    _str.Append(", 1, 0)");
+                }
+                int paramsAfterCopy = _parameters.Count;
+                long boundAfterCopy = _boundChars;
+                int afterStart = _str.Length;
                 _str.Append(", ").Append(iterVar).Append(" -> ");
                 int bodyStart = _str.Length;
                 int before = _failureTestsWritten;
@@ -6771,22 +6849,222 @@ internal sealed class Converter
                 int predicateTests = _failureTestsWritten - before;
                 if (!JsonElementsOf(comp).HasValue && predicateTests == 0)
                 {
+                    if (sliceStart)
+                    {
+                        // The copy of L bound the parameters between the two marks; those of
+                        // the predicate come after them and keep their order (Spark's
+                        // placeholders are positional, ?).
+                        int copied = paramsAfterCopy - paramsAfterList;
+                        _parameters.RemoveRange(paramsAfterList, copied);
+                        _paramCount -= copied;
+                        _boundChars -= boundAfterCopy - boundAfterList;
+                        _str.Remove(afterList, afterStart - afterList);
+                    }
                     _str.Append(')');
                     break;
                 }
+                string acc = FilterAccumulatorName(iterVar, range, predicate);
                 var accumulator = new StringBuilder();
-                accumulator.Append(", ");
-                _dialect.WriteEmptyTypedArray(accumulator, HigherOrderElementTypeName(range));
-                accumulator.Append(", (__result__, ").Append(iterVar).Append(") -> CASE ");
-                _str.Remove(afterList, bodyStart - afterList).Insert(afterList, accumulator.ToString());
+                if (!sliceStart)
+                {
+                    accumulator.Append(", ");
+                    _dialect.WriteEmptyTypedArray(accumulator, HigherOrderElementTypeName(range));
+                }
+                accumulator.Append(", (").Append(acc).Append(", ").Append(iterVar).Append(") -> CASE ");
+                _str.Remove(afterStart, bodyStart - afterStart).Insert(afterStart, accumulator.ToString());
                 _str.Remove(start, "filter(".Length).Insert(start, "aggregate(");
-                _str.Append(" WHEN TRUE THEN concat(__result__, array(").Append(iterVar)
-                    .Append(")) WHEN FALSE THEN __result__ END)");
+                _str.Append(" WHEN TRUE THEN concat(").Append(acc).Append(", array(").Append(iterVar)
+                    .Append(")) WHEN FALSE THEN ").Append(acc).Append(" END)");
                 break;
             }
             default:
                 throw ConversionException.Of(ErrorMessages.UnsupportedComprehension, "unsupported comprehension pattern");
         }
+    }
+
+    /// <summary>
+    /// The accumulator of Spark's filter aggregate (conformance SPEC.md, "Comprehensions on
+    /// Spark", suite v0.24.0): <c>__result__</c>, or the first of <c>__result_1__</c>,
+    /// <c>__result_2__</c>, ... that is not taken. A name is taken if it is the iteration
+    /// variable, an identifier or a field <paramref name="range"/> or
+    /// <paramref name="predicate"/> reads (<see cref="AccumulatorFormNames"/>; a name a
+    /// comprehension inside them binds for itself does not count), or the iteration variable
+    /// of a comprehension around the filter, which is the parameter of a lambda around it. An
+    /// identifier counts by the name the SQL gives it: a column alias
+    /// (<see cref="ConvertOptions.WithColumnAliases"/>) for a free identifier, its own name for
+    /// a lambda parameter (the filter's iteration variable in the predicate, or an enclosing
+    /// iteration variable).
+    /// </summary>
+    private string FilterAccumulatorName(string iterVar, CelExprNode range, CelExprNode predicate)
+    {
+        IReadOnlySet<string> inRange = AccumulatorFormNames(range);
+        IReadOnlySet<string> inPredicate = AccumulatorFormNames(predicate);
+        var emitted = new HashSet<string>(StringComparer.Ordinal);
+        void Emit(IReadOnlySet<string> found, string? lambdaParam)
+        {
+            foreach (string entry in found)
+            {
+                string n = entry[2..];
+                if (entry[0] == 'f' || n == lambdaParam || _comprehensionVars.Contains(n))
+                {
+                    emitted.Add(n);
+                }
+                else
+                {
+                    emitted.Add(_columnAliases.TryGetValue(n, out string? alias) && alias != null ? alias : n);
+                }
+            }
+        }
+        Emit(inRange, null);
+        Emit(inPredicate, iterVar);
+        bool Taken(string n) => n == iterVar || emitted.Contains(n) || _comprehensionVars.Contains(n);
+        string name = "__result__";
+        for (int i = 1; Taken(name); i++)
+        {
+            name = "__result_" + i + "__";
+        }
+        return name;
+    }
+
+    private static readonly IReadOnlySet<string> NoNames = new HashSet<string>(StringComparer.Ordinal);
+
+    // The identifiers ("i:name") and fields ("f:name") that may give an accumulator-form name
+    // in the SQL of each expression, by id (AccumulatorFormNames).
+    private readonly Dictionary<long, IReadOnlySet<string>> _accumulatorFormNames = new();
+
+    /// <summary>Whether <paramref name="name"/> has the form of the filter accumulator: <c>__result__</c> or <c>__result_N__</c>.</summary>
+    private static bool IsAccumulatorForm(string name)
+    {
+        if (name == "__result__")
+        {
+            return true;
+        }
+        if (!name.StartsWith("__result_", StringComparison.Ordinal) || !name.EndsWith("__", StringComparison.Ordinal)
+            || name.Length <= "__result___".Length)
+        {
+            return false;
+        }
+        for (int i = "__result_".Length; i < name.Length - 2; i++)
+        {
+            if (name[i] is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The identifiers (<c>i:name</c>) that <paramref name="expr"/> reads and no comprehension
+    /// inside it binds (its iteration or accumulator variable), whose name or column alias has
+    /// the accumulator's form (<see cref="IsAccumulatorForm"/>), and the fields (<c>f:name</c>)
+    /// of that form it selects, through every kind of expression (map keys and values, struct
+    /// values too). Kept by id, so each node is walked once however deep the filters nest.
+    /// </summary>
+    private IReadOnlySet<string> AccumulatorFormNames(CelExprNode expr)
+    {
+        if (_accumulatorFormNames.TryGetValue(expr.Id, out IReadOnlySet<string>? known))
+        {
+            return known;
+        }
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        HashSet<string>? names = null;
+        void Add(IEnumerable<string> found, ICollection<string>? bound = null)
+        {
+            foreach (string n in found)
+            {
+                if (bound == null || !bound.Contains(n))
+                {
+                    (names ??= new HashSet<string>(StringComparer.Ordinal)).Add(n);
+                }
+            }
+        }
+        switch (expr.Kind)
+        {
+            case CelExprKind.Ident:
+            {
+                string name = expr.Ident().Name;
+                if (IsAccumulatorForm(name)
+                    || (_columnAliases.TryGetValue(name, out string? alias) && alias != null && IsAccumulatorForm(alias)))
+                {
+                    Add(new[] { "i:" + name });
+                }
+                break;
+            }
+            case CelExprKind.Select:
+                if (IsAccumulatorForm(expr.Select().Field))
+                {
+                    Add(new[] { "f:" + expr.Select().Field });
+                }
+                Add(AccumulatorFormNames(expr.Select().Operand));
+                break;
+            case CelExprKind.Call:
+                if (expr.Call().Target is { } target)
+                {
+                    Add(AccumulatorFormNames(target));
+                }
+                foreach (CelExprNode arg in expr.Call().Args)
+                {
+                    Add(AccumulatorFormNames(arg));
+                }
+                break;
+            case CelExprKind.List:
+                foreach (CelExprNode e in expr.List().Elements)
+                {
+                    Add(AccumulatorFormNames(e));
+                }
+                break;
+            case CelExprKind.Map:
+                foreach (var e in expr.Map().Entries)
+                {
+                    Add(AccumulatorFormNames(e.Key));
+                    Add(AccumulatorFormNames(e.Value));
+                }
+                break;
+            case CelExprKind.Struct:
+                foreach (var e in expr.Struct().Entries)
+                {
+                    Add(AccumulatorFormNames(e.Value));
+                }
+                break;
+            case CelExprKind.Comprehension:
+            {
+                CelComprehensionNode comp = expr.Comprehension();
+                Add(AccumulatorFormNames(comp.IterRange));
+                Add(AccumulatorFormNames(comp.AccuInit));
+                string[] bound = { "i:" + comp.IterVar, "i:" + comp.AccuVar };
+                Add(AccumulatorFormNames(comp.LoopCondition), bound);
+                Add(AccumulatorFormNames(comp.LoopStep), bound);
+                Add(AccumulatorFormNames(comp.Result), bound);
+                break;
+            }
+        }
+        IReadOnlySet<string> result = names ?? NoNames;
+        _accumulatorFormNames[expr.Id] = result;
+        return result;
+    }
+
+    /// <summary>
+    /// Whether nothing says the type of an element of <paramref name="range"/>, a list held in
+    /// JSON: a <c>dyn</c> variable, a <c>dyn</c> list under a JSON column, or a repeated JSON
+    /// column with no <c>element_type</c>. A list whose CEL element type is not <c>dyn</c>, or a
+    /// repeated column whose schema gives the element type, is known (conformance SPEC.md,
+    /// "Comprehensions on Spark", suite v0.24.0).
+    /// </summary>
+    private bool HigherOrderElementTypeUnknown(CelExprNode range)
+    {
+        if (!IsJSONArrayRange(range))
+        {
+            return false;
+        }
+        CelTypeRef? type = GetType(range);
+        if (type is { HasElemType: true } && type.ElemType!.Kind != CelTypeKind.Dyn)
+        {
+            return false;
+        }
+        TableAndField? tf = GetTableAndFieldFromSelectChain(range);
+        FieldSchema? field = tf != null ? FindFieldSchema(tf.Table, tf.Field) : null;
+        return !(field is { Repeated: true } && !string.IsNullOrWhiteSpace(field.ElementType));
     }
 
     /// <summary>
@@ -6825,10 +7103,14 @@ internal sealed class Converter
     /// <c>TRUE IN (SELECT p FROM ...)</c> and <c>all()</c> <c>FALSE NOT IN (...)</c>, SQL's own
     /// any-of, NULL where no element decides and one is NULL, as CEL's fails;
     /// <c>exists_one()</c> is <c>(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN ... END FROM ...)</c>.</param>
-    private readonly record struct ComprehensionForm(bool Guard, bool ColumnGuard, bool AnyOf)
+    /// <param name="SourceTest">The range is <c>map()</c> or <c>filter()</c> of a list that may
+    /// be NULL and is neither a list read from a JSON key nor a list column (a conditional, a
+    /// concatenation, a split): the comprehension is guarded by that list's NULL test,
+    /// <c>CASE WHEN T(r) THEN ... END</c> (<see cref="NullTest"/>).</param>
+    private readonly record struct ComprehensionForm(bool Guard, bool ColumnGuard, bool AnyOf, Action? SourceTest = null)
     {
         /// <summary>Whether the form is in a <c>CASE</c> that guards its range.</summary>
-        public bool Guarded => Guard || ColumnGuard;
+        public bool Guarded => Guard || ColumnGuard || SourceTest != null;
     }
 
     /// <summary>
@@ -6858,12 +7140,28 @@ internal sealed class Converter
             default:
                 return default;
         }
-        CelExprNode range = comp.IterRange;
-        return new ComprehensionForm(
-            guard && IsJsonKeyList(range),
-            guard && GuardsListColumn(range, membership: false),
-            JsonElementsOf(comp).HasValue);
+        // Over map() or filter() of a list r, the guard is that of r itself: the subquery of
+        // map() over a NULL list gives no rows, so all() over it was true (suite v0.24.0).
+        CelExprNode range = GuardedRange(comp.IterRange);
+        bool jsonGuard = guard && IsJsonKeyList(range);
+        bool columnGuard = guard && GuardsListColumn(range, membership: false);
+        // Any other source of map()/filter() that may be NULL (a conditional, a concatenation, a
+        // split) is guarded by its NULL test T(r). Spark's transform()/filter() of a NULL array
+        // are NULL already, and OpenSearch has no subquery.
+        Action? sourceTest = guard && !jsonGuard && !columnGuard && !ReferenceEquals(range, comp.IterRange)
+            && range.Id != comp.IterRange.Id
+            && !_dialect.WritesComprehensionsAsHigherOrderFunctions && !_dialect.ExistsAsFieldPredicate
+            ? NullTest(range) : null;
+        return new ComprehensionForm(jsonGuard, columnGuard, JsonElementsOf(comp).HasValue, sourceTest);
     }
+
+    /// <summary>
+    /// The list whose NULL test guards a comprehension over <paramref name="range"/>: the list
+    /// that <c>map()</c> or <c>filter()</c> reads, through any number of them, or the range
+    /// itself (conformance SPEC.md, "NULL lists in a concatenation": <c>T(r)</c> of <c>map()</c>
+    /// or <c>filter()</c> of <c>r</c>; suite v0.24.0).
+    /// </summary>
+    private CelExprNode GuardedRange(CelExprNode range) => MapOrFilterSource(range) ?? range;
 
     /// <summary>
     /// Writes what <paramref name="write"/> writes, guarded as <paramref name="form"/> says: by a
@@ -6872,6 +7170,16 @@ internal sealed class Converter
     /// </summary>
     private void WriteComprehensionGuarded(CelExprNode range, ComprehensionForm form, Action write)
     {
+        range = GuardedRange(range);
+        if (form.SourceTest != null)
+        {
+            _str.Append("CASE WHEN ");
+            form.SourceTest();
+            _str.Append(" THEN ");
+            write();
+            _str.Append(" END");
+            return;
+        }
         if (form.ColumnGuard)
         {
             WriteListColumnGuarded(range, true, write);

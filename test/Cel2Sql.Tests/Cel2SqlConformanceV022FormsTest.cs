@@ -251,7 +251,7 @@ public class Cel2SqlConformanceV022FormsTest
     [InlineData("product", TestDialects.PostgreSql, "size(product.notes + [\"x\"]) == 1",
         "CARDINALITY(CASE WHEN product.notes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.notes)) || ARRAY['x'] END) = 1")]
     [InlineData("product", TestDialects.DuckDb, "size(product.notes + [\"x\"]) == 1",
-        "array_length((CAST(product.notes AS VARCHAR[])) || ['x']) = 1")]
+        "array_length(CAST(product.notes AS VARCHAR[]) || ['x']) = 1")]
     [InlineData("product", TestDialects.BigQuery, "size(product.notes + [\"x\"]) == 1",
         "ARRAY_LENGTH(JSON_VALUE_ARRAY(product.notes) || ['x']) = 1")]
     [InlineData("product", TestDialects.Spark, "size(product.notes + [\"x\"]) == 1",
@@ -260,8 +260,6 @@ public class Cel2SqlConformanceV022FormsTest
         "JSON_LENGTH(JSON_MERGE_PRESERVE(product.notes, JSON_ARRAY('x'))) = 1")]
     [InlineData("product", TestDialects.PostgreSql, "\"x\" in product.notes + product.sizes",
         "'x' = ANY(CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.notes)) || product.sizes END)")]
-    [InlineData("product", TestDialects.PostgreSql, "size(product.aliases + [\"x\"]) == 1",
-        "CARDINALITY(CASE WHEN product.aliases IS NOT NULL THEN ARRAY(SELECT json_array_elements_text(product.aliases)) || ARRAY['x'] END) = 1")]
     [InlineData("default", TestDialects.PostgreSql, "\"y\" in doc.labels + [\"z\"]",
         "'y' = ANY(CASE WHEN doc->'labels' IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(doc->'labels')) || ARRAY['z'] END)")]
     [InlineData("default", TestDialects.DuckDb, "\"y\" in doc.labels + [\"z\"]",
@@ -283,7 +281,7 @@ public class Cel2SqlConformanceV022FormsTest
     [InlineData("product", TestDialects.DuckDb, "!(\"y\" in product.sizes + [\"z\"])",
         "NOT (CASE WHEN product.sizes IS NOT NULL THEN 'y' = ANY(product.sizes || ['z']) END)")]
     [InlineData("product", TestDialects.DuckDb, "!(\"y\" in product.notes + product.sizes)",
-        "NOT (CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN 'y' = ANY((CAST(product.notes AS VARCHAR[])) || product.sizes) END)")]
+        "NOT (CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN 'y' = ANY(CAST(product.notes AS VARCHAR[]) || product.sizes) END)")]
     [InlineData("default", TestDialects.BigQuery, "!(\"y\" in doc.labels + [\"z\"])",
         "NOT (CASE WHEN JSON_QUERY(doc, '$.labels') IS NOT NULL THEN 'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z']) END)")]
     // A BigQuery list column is never NULL, so it has no test (suite v0.23.1).

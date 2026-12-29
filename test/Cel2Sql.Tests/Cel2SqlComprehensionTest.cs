@@ -27,7 +27,7 @@ public class Cel2SqlComprehensionTest
         // all() over the result of filter() on MySQL: the filtered elements are a derived
         // table, because a subquery in the argument of JSON_TABLE does not see the row.
         yield return Case("filter_then_all", "string_list.filter(x, x != \"bad\").all(y, y == \"good\")", TestDialects.MySql,
-            "(SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad')) AS y WHERE NOT (y.value <=> 'good')) = 0");
+            "CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad')) AS y WHERE NOT (y.value <=> 'good')) = 0 END");
 
         // A derived table over a derived table: map() of filter(), then exists().
         yield return Case("filter_map_exists", "string_list.filter(x, x != \"bad\").map(y, y + \"!\").exists(z, z == \"good!\")", TestDialects.MySql,

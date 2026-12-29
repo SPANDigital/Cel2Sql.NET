@@ -16,8 +16,13 @@ namespace Cel2Sql.Cel;
 public sealed class CelEnvironment
 {
     private readonly Env _env;
+    private readonly IReadOnlySet<string> _variableNames;
 
-    internal CelEnvironment(Env env) => _env = env;
+    internal CelEnvironment(Env env, IReadOnlySet<string> variableNames)
+    {
+        _env = env;
+        _variableNames = variableNames;
+    }
 
     /// <summary>Starts building a new environment.</summary>
     public static CelEnvironmentBuilder NewBuilder() => new();
@@ -35,7 +40,7 @@ public sealed class CelEnvironment
                 "Failed to compile CEL expression",
                 "CEL compilation failed for '" + celExpr + "': " + result.Issues);
         }
-        return CelAst.FromCelNet(result.Ast);
+        return CelAst.FromCelNet(result.Ast, _variableNames);
     }
 }
 
@@ -194,10 +199,12 @@ public sealed class CelEnvironmentBuilder
         bool declared = _decls.Any(d => d.Name == "matches" && d.Function != null
             && d.Function.Overloads.Any(o => !o.IsInstanceFunction && o.Params.Count == 2));
         Decl[] decls = declared ? _decls.ToArray() : _decls.Prepend(MatchesFunction).ToArray();
+        IReadOnlySet<string> variables = _decls.Where(d => d.Ident != null).Select(d => d.Name)
+            .ToHashSet(StringComparer.Ordinal);
         if (_objectTypes.Count == 0)
         {
             RequireDeclared(null);
-            return new(Env.NewEnv(new[] { EnvOptions.Declarations(decls) }));
+            return new(Env.NewEnv(new[] { EnvOptions.Declarations(decls) }), variables);
         }
         var provider = new ObjectTypeProvider(ProtoTypeRegistry.NewRegistry(), _objectTypes);
         RequireDeclared(provider);
@@ -205,7 +212,7 @@ public sealed class CelEnvironmentBuilder
         {
             EnvOptions.CustomTypeProvider(provider),
             EnvOptions.Declarations(decls),
-        }));
+        }), variables);
     }
 
     /// <summary>
