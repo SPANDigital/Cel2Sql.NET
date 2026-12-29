@@ -694,4 +694,18 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         writeJson();
         w.Append("))");
     }
+
+    /// <summary><c>'{}'</c>: an untyped literal that takes the array type of the other branches; <c>ARRAY[]</c> has none.</summary>
+    public override void WriteUntypedEmptyArray(StringBuilder w) => w.Append("'{}'");
+
+    /// <summary>True: <c>jsonb_array_elements_text(x) AS page</c> names the row; its column is <c>value</c>.</summary>
+    public override bool JsonArrayElementsAliasNamesRowOnly => true;
+
+    /// <summary><c>CAST(ARRAY(SELECT jsonb_array_elements_text(x)) AS BIGINT[])</c>, or <c>DOUBLE PRECISION[]</c>.</summary>
+    public override void WriteJsonNumberListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson, bool isDouble)
+    {
+        w.Append("CAST(");
+        WriteJsonListAsArray(w, isJsonb, writeJson);
+        w.Append(isDouble ? " AS DOUBLE PRECISION[])" : " AS BIGINT[])");
+    }
 }

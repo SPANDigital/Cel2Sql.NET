@@ -20,5 +20,6 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.22.1 that this library is asked to run passes. (The entries
-# the v0.22.1 sync added were fixed and removed with it.)
+# No entries: every case of v0.23.0 that this library is asked to run passes. (The entries
+# the v0.23.0 sync added were fixed and removed with it.)
+[]

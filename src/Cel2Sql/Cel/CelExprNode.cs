@@ -65,6 +65,7 @@ public sealed class CelExprNode
 
     private static ProtoExpr Substitute(ProtoExpr expr, string name, ProtoExpr replacement)
     {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         switch (expr.ExprKindCase)
         {
             case ProtoExpr.ExprKindOneofCase.IdentExpr:
@@ -217,6 +218,7 @@ public sealed class CelExprNode
     /// <summary>Replaces each direct operand of <paramref name="expr"/>, in place, by <paramref name="rewrite"/> of it.</summary>
     private static void RewriteChildren(ProtoExpr expr, Func<ProtoExpr, ProtoExpr> rewrite)
     {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         switch (expr.ExprKindCase)
         {
             case ProtoExpr.ExprKindOneofCase.SelectExpr:
@@ -264,6 +266,7 @@ public sealed class CelExprNode
     /// <summary>The direct operands of <paramref name="expr"/>.</summary>
     private static IEnumerable<ProtoExpr> Children(ProtoExpr expr)
     {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
         switch (expr.ExprKindCase)
         {
             case ProtoExpr.ExprKindOneofCase.SelectExpr:

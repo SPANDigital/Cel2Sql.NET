@@ -145,20 +145,19 @@ public class Cel2SqlConformanceV022FormsTest
     public void SparkOnlyTheFilterWhosePredicateHasAFailureTestIsGuarded() =>
         // The outer filter's predicate has no test; the test inside its receiver does not count.
         Convert("size(string_list.filter(x, x != page.title).filter(y, true)) == 0", TestDialects.Spark)
-            .Should().Be("array_size(filter(CASE WHEN forall(string_list, x -> (CASE WHEN get_json_object(page, '$.title') "
-                + "IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END) IS NOT NULL) THEN filter(string_list, "
-                + "x -> CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END) END, "
-                + "y -> TRUE)) = 0");
+            .Should().Be("array_size(filter(aggregate(string_list, CAST(array() AS ARRAY<STRING>), (__result__, x) -> CASE "
+                + "CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END "
+                + "WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END), y -> TRUE)) = 0");
 
     [Fact]
     public void SparkFilterWithAFailureTestIsGuardedAndBindsAgain()
     {
         ConvertResult r = Bound("size(string_list.filter(x, x != page.title + \"!\")) == 0", TestDialects.Spark);
-        r.Sql.Should().Be("array_size(CASE WHEN forall(string_list, x -> (CASE WHEN "
-            + "concat(get_json_object(page, '$.title'), ?) IS NOT NULL THEN NOT (x <=> concat(get_json_object(page, "
-            + "'$.title'), ?)) END) IS NOT NULL) THEN filter(string_list, x -> CASE WHEN concat(get_json_object(page, "
-            + "'$.title'), ?) IS NOT NULL THEN NOT (x <=> concat(get_json_object(page, '$.title'), ?)) END) END) = ?");
-        r.Parameters.Should().Equal("!", "!", "!", "!", 0L);
+        // The single-pass aggregate (suite v0.23.0) writes the predicate once, so each value is bound once.
+        r.Sql.Should().Be("array_size(aggregate(string_list, CAST(array() AS ARRAY<STRING>), (__result__, x) -> CASE "
+            + "CASE WHEN concat(get_json_object(page, '$.title'), ?) IS NOT NULL THEN NOT (x <=> concat(get_json_object(page, "
+            + "'$.title'), ?)) END WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)) = ?");
+        r.Parameters.Should().Equal("!", "!", 0L);
     }
 
     // --- Duration accessors (SPEC.md, "Duration accessors") ---------------------------------
@@ -171,11 +170,11 @@ public class Cel2SqlConformanceV022FormsTest
     // In integer / and %, a total that is not an integer (DuckDB's DOUBLE, PostgreSQL's numeric)
     // is cast, so that // truncates; BigQuery's DIV and Spark's div are integers already.
     [InlineData(TestDialects.DuckDb, "duration(\"1500ms\").getMilliseconds() / 2 == 750",
-        "CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL 1500 MILLISECOND) * 1000) AS BIGINT) // 2 = 750")]
+        "(epoch_us(INTERVAL 1500 MILLISECOND) // 1000) // 2 = 750")]
     [InlineData(TestDialects.DuckDb, "duration(\"5s\").getSeconds() / 2 == 2",
-        "CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL 5 SECOND)) AS BIGINT) // 2 = 2")]
+        "(epoch_us(INTERVAL 5 SECOND) // 1000000) // 2 = 2")]
     [InlineData(TestDialects.DuckDb, "duration(\"5s\").getSeconds() % 2 == 1",
-        "MOD(CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL 5 SECOND)) AS BIGINT), 2) = 1")]
+        "MOD(epoch_us(INTERVAL 5 SECOND) // 1000000, 2) = 1")]
     [InlineData(TestDialects.PostgreSql, "duration(\"5s\").getSeconds() / 2 == 2",
         "CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL '5 SECOND')) AS BIGINT) / 2 = 2")]
     [InlineData(TestDialects.BigQuery, "duration(\"5s\").getSeconds() / 2 == 2",
@@ -225,7 +224,7 @@ public class Cel2SqlConformanceV022FormsTest
     [InlineData(TestDialects.Sqlite, "ndoc.nums[0] / 2 == 1", "CAST(json_extract(ndoc, '$.nums[0]') AS INTEGER) / 2 = 1")]
     [InlineData(TestDialects.Sqlite, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || json_extract(ldoc, '$.labels[0]') = 'px'")]
     [InlineData(TestDialects.MySql, "ndoc.nums[0] == 1", "(ndoc->>'$.nums[0]') + 0 = 1")]
-    [InlineData(TestDialects.DuckDb, "ndoc.nums[0] == 1", "((ndoc->'nums'->>0))::DOUBLE = 1")]
+    [InlineData(TestDialects.DuckDb, "ndoc.nums[0] == 1", "(ndoc->'nums'->>0)::DOUBLE = 1")]
     [InlineData(TestDialects.DuckDb, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || (ldoc->'labels'->>0) = 'px'")]
     public void JsonListIndexIsAJsonValue(string dialect, string cel, string want) =>
         Convert(cel, dialect).Should().Be(want);
@@ -252,7 +251,7 @@ public class Cel2SqlConformanceV022FormsTest
     [InlineData("product", TestDialects.PostgreSql, "size(product.notes + [\"x\"]) == 1",
         "CARDINALITY(CASE WHEN product.notes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.notes)) || ARRAY['x'] END) = 1")]
     [InlineData("product", TestDialects.DuckDb, "size(product.notes + [\"x\"]) == 1",
-        "array_length(CAST(product.notes AS VARCHAR[]) || ['x']) = 1")]
+        "array_length((CAST(product.notes AS VARCHAR[])) || ['x']) = 1")]
     [InlineData("product", TestDialects.BigQuery, "size(product.notes + [\"x\"]) == 1",
         "ARRAY_LENGTH(JSON_VALUE_ARRAY(product.notes) || ['x']) = 1")]
     [InlineData("product", TestDialects.Spark, "size(product.notes + [\"x\"]) == 1",
@@ -266,7 +265,7 @@ public class Cel2SqlConformanceV022FormsTest
     [InlineData("default", TestDialects.PostgreSql, "\"y\" in doc.labels + [\"z\"]",
         "'y' = ANY(CASE WHEN doc->'labels' IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(doc->'labels')) || ARRAY['z'] END)")]
     [InlineData("default", TestDialects.DuckDb, "\"y\" in doc.labels + [\"z\"]",
-        "'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z'])")]
+        "'y' = ANY((CAST(doc->'labels' AS VARCHAR[])) || ['z'])")]
     [InlineData("default", TestDialects.BigQuery, "\"y\" in doc.labels + [\"z\"]",
         "'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z'])")]
     [InlineData("default", TestDialects.Spark, "\"y\" in doc.labels + [\"z\"]",
@@ -280,14 +279,14 @@ public class Cel2SqlConformanceV022FormsTest
         "NOT (CASE WHEN string_list IS NOT NULL THEN 'y' = ANY(string_list || ['z']) END)")]
     [InlineData("default", TestDialects.DuckDb, "\"y\" in string_list + [\"z\"]", "'y' = ANY(string_list || ['z'])")]
     [InlineData("default", TestDialects.DuckDb, "!(\"y\" in doc.labels + [\"z\"])",
-        "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN 'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z']) END)")]
+        "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN 'y' = ANY((CAST(doc->'labels' AS VARCHAR[])) || ['z']) END)")]
     [InlineData("product", TestDialects.DuckDb, "!(\"y\" in product.sizes + [\"z\"])",
         "NOT (CASE WHEN product.sizes IS NOT NULL THEN 'y' = ANY(product.sizes || ['z']) END)")]
     [InlineData("product", TestDialects.DuckDb, "!(\"y\" in product.notes + product.sizes)",
-        "NOT (CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN 'y' = ANY(CAST(product.notes AS VARCHAR[]) || product.sizes) END)")]
+        "NOT (CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN 'y' = ANY((CAST(product.notes AS VARCHAR[])) || product.sizes) END)")]
     [InlineData("default", TestDialects.BigQuery, "!(\"y\" in doc.labels + [\"z\"])",
         "NOT (CASE WHEN JSON_QUERY(doc, '$.labels') IS NOT NULL THEN 'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z']) END)")]
-    [InlineData("default", TestDialects.BigQuery, "!(\"y\" in string_list + [\"z\"])", "NOT ('y' IN UNNEST(string_list || ['z']))")]
+    [InlineData("default", TestDialects.BigQuery, "!(\"y\" in string_list + [\"z\"])", "NOT (CASE WHEN string_list IS NOT NULL THEN 'y' IN UNNEST(string_list || ['z']) END)")]
     [InlineData("default", TestDialects.Spark, "!(\"y\" in string_list + [\"z\"])", "NOT (array_contains(string_list || array('z'), 'y'))")]
     [InlineData("default", TestDialects.PostgreSql, "!(\"y\" in string_list + [\"z\"])",
         "NOT ('y' = ANY(CASE WHEN string_list IS NOT NULL THEN string_list || ARRAY['z'] END))")]
@@ -300,10 +299,13 @@ public class Cel2SqlConformanceV022FormsTest
     }
 
     [Fact]
-    public void JsonListOfNumbersConcatenatedWithANativeListIsRefused()
+    public void JsonListOfNumbersConcatenatedWithANativeListIsATypedArray()
     {
-        Action convert = () => Convert("size(ndoc.nums + [1]) == 1", TestDialects.PostgreSql);
-        convert.Should().Throw<ConversionException>().Which.UserMessage.Should().Be(ErrorMessages.UnsupportedDialectFeature);
+        // Suite v0.23.0 (SPEC.md, "JSON lists", JSON lists of numbers): a declared number list
+        // is a native array of that type; before, it was refused.
+        Convert("size(ndoc.nums + [1]) == 1", TestDialects.PostgreSql).Should().Be(
+            "CARDINALITY(CASE WHEN ndoc->'nums' IS NOT NULL THEN CAST(ARRAY(SELECT jsonb_array_elements_text(ndoc->'nums')) "
+            + "AS BIGINT[]) || ARRAY[1] END) = 1");
         Convert("size(ndoc.nums + [1]) == 1", TestDialects.MySql).Should().StartWith("JSON_LENGTH(JSON_MERGE_PRESERVE(");
     }
 
