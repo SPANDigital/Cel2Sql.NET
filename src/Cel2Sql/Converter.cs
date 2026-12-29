@@ -690,7 +690,12 @@ internal sealed class Converter
     /// </summary>
     private void CheckOutputLength()
     {
-        if (_str.Length + _boundChars > _maxOutputLength)
+        // While a provisional copy is written, the length is the one it had when the copy began:
+        // the copy repeats SQL already written and checked, and counts only once it is kept.
+        long length = _provisionalCopyDepth > 0
+            ? _provisionalCopyBaseLength
+            : _str.Length + _boundChars - _provisionalChars;
+        if (length > _maxOutputLength)
         {
             throw ConversionException.Of(
                     ErrorMessages.ConversionFailed,
@@ -700,6 +705,41 @@ internal sealed class Converter
 
     // The characters of the strings, and the bytes, bound to placeholders so far (CheckOutputLength).
     private long _boundChars;
+
+    // The characters, and bound strings and bytes, written for the converter's own purposes and
+    // not yet known to stay in the SQL: the copy of L in Spark's slice(L, 1, 0) start, dropped
+    // again if the filter stays a filter(). The output length limit is on the SQL written
+    // (conformance SPEC.md, "Limits", Depth and length), so CheckOutputLength leaves them out
+    // until the copy is kept, as the libraries that write it only when it is kept do.
+    private long _provisionalChars;
+
+    // How many provisional copies are being written (nested, as a filter() inside the range of
+    // a filter() that is copied), and the output length CheckOutputLength counted when the
+    // outermost began: nothing written inside a copy counts until the copy is kept.
+    private int _provisionalCopyDepth;
+    private long _provisionalCopyBaseLength;
+
+    /// <summary>
+    /// Writes SQL by <paramref name="write"/> that the converter may drop again, with the output
+    /// length frozen at its value before it (<see cref="CheckOutputLength"/>); the depth limit
+    /// and the stack check of <see cref="CheckLimits"/> still apply.
+    /// </summary>
+    private void WriteProvisional(Action write)
+    {
+        if (_provisionalCopyDepth == 0)
+        {
+            _provisionalCopyBaseLength = _str.Length + _boundChars - _provisionalChars;
+        }
+        _provisionalCopyDepth++;
+        try
+        {
+            write();
+        }
+        finally
+        {
+            _provisionalCopyDepth--;
+        }
+    }
 
     /// <summary>
     /// Makes the context the parent set for the node about to be written (at the top of a
@@ -2016,13 +2056,89 @@ internal sealed class Converter
         // A dyn JSON value may be JSON null, which CEL compares as null: == is tested for it
         // away from the top, and != everywhere (conformance SPEC.md, "Missing keys and JSON null").
         CelExprNode? value = IsDynJsonValue(lhs) ? lhs : IsDynJsonValue(rhs) ? rhs : null;
-        if (value != null && (!isEquals || !top))
+        if (value != null)
         {
-            WriteJsonNullTested(value, isEquals ? "FALSE" : "TRUE", () => WriteEquality(expr, top));
-            return;
+            CelExprNode other = ReferenceEquals(value, lhs) ? rhs : lhs;
+            // Beside another value that can be null, a dyn value or a column, the nulls are
+            // compared, wherever the comparison is (suite v0.25.0, Two values that can be null).
+            if (IsDynJsonValue(other) || IsNullableColumn(other))
+            {
+                WriteTwoNullableValues(expr, isEquals, top);
+                return;
+            }
+            if (!isEquals || !top)
+            {
+                // Beside an operand that is never null but may fail (a value of a map variable,
+                // arithmetic, a call, an index), the null branch is taken only where that
+                // operand is present: its SQL is NULL only where CEL fails (suite v0.25.0,
+                // Beside an operand that may fail).
+                Action? present = other.Kind == CelExprKind.Constant ? null : () =>
+                {
+                    _str.Append(" AND ");
+                    VisitMaybeNested(expr, other);
+                    _str.Append(" IS NOT NULL");
+                };
+                WriteJsonNullTested(value, isEquals ? "FALSE" : "TRUE", () => WriteEquality(expr, top), present);
+                return;
+            }
         }
         WriteEquality(expr, top);
     }
+
+    /// <summary>
+    /// Writes <c>==</c> or <c>!=</c> of two values that can be null, at least one of them a dyn
+    /// JSON value (conformance SPEC.md, "Missing keys and JSON null", Two values that can be
+    /// null; suite v0.25.0): with <c>Na</c> and <c>Nb</c> the null tests of the operands (a dyn
+    /// value's JSON type test, NULL for a missing key; <c>c IS NULL</c> for a column),
+    /// <c>CASE WHEN Na OR Nb THEN Na AND Nb ELSE a = b END</c> and
+    /// <c>CASE WHEN Na OR Nb THEN NOT (Na AND Nb) ELSE a != b END</c>, the top included. The
+    /// <c>ELSE</c> uses the plain operators: no operand is null there, and one may be missing,
+    /// where <c>IS DISTINCT FROM</c> would be true. A dialect that cannot tell a JSON null from a
+    /// missing key (OpenSearch) fails in the null test.
+    /// </summary>
+    private void WriteTwoNullableValues(CelExprNode expr, bool isEquals, bool top)
+    {
+        CelExprNode lhs = expr.Call().Args[0];
+        CelExprNode rhs = expr.Call().Args[1];
+        long savedGroupStart = _groupStartId;
+        _groupStartId = -1;
+        _str.Append("CASE WHEN ");
+        WriteNullTest(lhs);
+        _str.Append(" OR ");
+        WriteNullTest(rhs);
+        _str.Append(isEquals ? " THEN " : " THEN NOT (");
+        WriteNullTest(lhs);
+        _str.Append(" AND ");
+        WriteNullTest(rhs);
+        _str.Append(isEquals ? " ELSE " : ") ELSE ");
+        bool savedPlain = _plainEquality;
+        _plainEquality = true;
+        try
+        {
+            WriteEquality(expr, top);
+        }
+        finally
+        {
+            _plainEquality = savedPlain;
+        }
+        _groupStartId = savedGroupStart;
+        _str.Append(" END");
+
+        void WriteNullTest(CelExprNode operand)
+        {
+            if (IsDynJsonValue(operand))
+            {
+                WriteJsonNullTest(operand, nullWhenMissing: true);
+                return;
+            }
+            VisitMaybeNested(expr, operand);
+            _str.Append(" IS NULL");
+        }
+    }
+
+    // Set while the ELSE of WriteTwoNullableValues is written: the comparison takes the plain
+    // operators, never the null-safe ones (WriteEquality).
+    private bool _plainEquality;
 
     /// <summary>
     /// Writes <c>==</c> or <c>!=</c> of operands neither of which is the null literal;
@@ -2034,6 +2150,9 @@ internal sealed class Converter
         CelExprNode lhs = call.Args[0];
         CelExprNode rhs = call.Args[1];
         bool isEquals = EQUALS == call.Function;
+        // Read once: the operands below are written with the usual rules.
+        bool plain = _plainEquality;
+        _plainEquality = false;
 
         // A boolean expression that is not a column, compared with true or false (conformance
         // SPEC.md, "Comparisons with true and false").
@@ -2044,7 +2163,7 @@ internal sealed class Converter
 
         // A column compared with a literal, a parameter or another column: != wherever it is,
         // and == away from the top, are null-safe (conformance SPEC.md, "NULL columns").
-        if ((!isEquals || !top || _dialect.PushesNegationDown) && IsNullSafeComparison(lhs, rhs))
+        if ((!isEquals || !top || _dialect.PushesNegationDown) && !plain && IsNullSafeComparison(lhs, rhs))
         {
             // Beside an operand CEL may reject, an element's comparison is NULL where that
             // operand fails: CASE WHEN F(e) THEN x <=> e END (conformance SPEC.md,
@@ -3642,10 +3761,17 @@ internal sealed class Converter
     /// cannot tell a JSON null from a missing key (OpenSearch) fails in
     /// <see cref="IDialect.WriteJsonNullTest"/>.
     /// </summary>
-    private void WriteJsonNullTested(CelExprNode value, string then, Action writeComparison)
+    private void WriteJsonNullTested(CelExprNode value, string then, Action writeComparison, Action? writePresent = null)
     {
         _str.Append("CASE WHEN ");
         WriteJsonNullTest(value);
+        if (writePresent != null)
+        {
+            long savedPresentGroupStart = _groupStartId;
+            _groupStartId = -1;
+            writePresent();
+            _groupStartId = savedPresentGroupStart;
+        }
         _str.Append(" THEN ").Append(then).Append(" ELSE ");
         long savedGroupStart = _groupStartId;
         _groupStartId = -1;
@@ -3658,7 +3784,7 @@ internal sealed class Converter
     /// Writes <see cref="IDialect.WriteJsonNullTest"/> for the JSON value <paramref name="value"/>:
     /// a chain of fields below a JSON column, variable or element, or a key of a JSON map.
     /// </summary>
-    private void WriteJsonNullTest(CelExprNode value)
+    private void WriteJsonNullTest(CelExprNode value, bool nullWhenMissing = false)
     {
         var path = new List<string>();
         CelExprNode b = value;
@@ -3680,7 +3806,14 @@ internal sealed class Converter
             CelExprNode listRoot = list;
             // json or jsonb by the list's own source: a schema field resolves from the select
             // chain of the list, not from the index call (product.aliases is json).
-            _dialect.WriteJsonListIndexNullTest(_str, IsJsonbSource(b.Call().Args[0]), () => Visit(listRoot), path, idx);
+            if (nullWhenMissing)
+            {
+                _dialect.WriteJsonListIndexNullTestNullWhenMissing(_str, IsJsonbSource(b.Call().Args[0]), () => Visit(listRoot), path, idx);
+            }
+            else
+            {
+                _dialect.WriteJsonListIndexNullTest(_str, IsJsonbSource(b.Call().Args[0]), () => Visit(listRoot), path, idx);
+            }
             return;
         }
         if (b.Kind == CelExprKind.Call)
@@ -3702,7 +3835,14 @@ internal sealed class Converter
             _dialect.ValidateFieldName(key);
         }
         CelExprNode root = b;
-        _dialect.WriteJsonNullTest(_str, IsJsonbSource(value), () => Visit(root), path);
+        if (nullWhenMissing)
+        {
+            _dialect.WriteJsonNullTestNullWhenMissing(_str, IsJsonbSource(value), () => Visit(root), path);
+        }
+        else
+        {
+            _dialect.WriteJsonNullTest(_str, IsJsonbSource(value), () => Visit(root), path);
+        }
     }
 
     /// <summary>
@@ -6389,10 +6529,45 @@ internal sealed class Converter
     /// declares or <see cref="ConvertOptions.WithVariables"/> names, whether the expression reads
     /// it or not), or of the iteration variable of a
     /// comprehension around it (conformance SPEC.md, "JSON lists", suite v0.24.0).
+    /// <para>
+    /// The names are compared without regard to ASCII case (<see cref="AsciiCase"/>; suite
+    /// v0.25.0, "Names that differ only in case"): PostgreSQL folds an unquoted name to lower
+    /// case, so an iteration variable <c>AGE</c> finds the column <c>age</c>, and <c>x</c> the
+    /// column of an outer range aliased <c>X</c>. Where the caller names no variables (neither
+    /// the compiling environment nor <see cref="ConvertOptions.WithVariables"/>), only the names
+    /// the expression itself uses and its enclosing iteration variables count; neither the
+    /// tables of <see cref="ConvertOptions.WithSchemas"/> nor the JSON variables of
+    /// <see cref="ConvertOptions.WithJsonVariables"/> do, so that the SQL depends only on the
+    /// expression and the schemas it reads (SPEC.md, "Environments", Variable names).
+    /// </para>
     /// </summary>
-    private bool ShadowsVariable(string name) =>
-        _jsonVariables.Contains(name) || _freeIdents.Contains(name) || (_schemas?.ContainsKey(name) ?? false)
-        || _ast.VariableNames.Contains(name) || _declaredVariables.Contains(name) || _comprehensionVars.Contains(name);
+    private bool ShadowsVariable(string name)
+    {
+        if (_takenVariableNames == null)
+        {
+            var taken = new HashSet<string>(AsciiCase.IgnoreCase);
+            taken.UnionWith(_freeIdents);
+            taken.UnionWith(_ast.VariableNames);
+            taken.UnionWith(_declaredVariables);
+            _takenVariableNames = taken;
+        }
+        if (_takenVariableNames.Contains(name))
+        {
+            return true;
+        }
+        foreach (string v in _comprehensionVars)
+        {
+            if (AsciiCase.Equal(v, name))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The names ShadowsVariable counts besides the enclosing iteration variables, compared
+    // without regard to ASCII case; built on first use.
+    private HashSet<string>? _takenVariableNames;
 
     private void WriteComprehensionSource(CelExprNode iterRange, string iterVar)
     {
@@ -6835,17 +7010,25 @@ internal sealed class Converter
                 long boundAfterList = _boundChars;
                 if (sliceStart)
                 {
-                    _str.Append(", slice(");
-                    WriteHigherOrderFunctionList(range);
-                    _str.Append(", 1, 0)");
+                    // Not counted while it is written, nor after, until it is kept.
+                    WriteProvisional(() =>
+                    {
+                        _str.Append(", slice(");
+                        WriteHigherOrderFunctionList(range);
+                        _str.Append(", 1, 0)");
+                    });
                 }
                 int paramsAfterCopy = _parameters.Count;
                 long boundAfterCopy = _boundChars;
                 int afterStart = _str.Length;
+                // The copy does not count toward the output length until it is kept.
+                long provisional = afterStart - afterList + (boundAfterCopy - boundAfterList);
+                _provisionalChars += provisional;
                 _str.Append(", ").Append(iterVar).Append(" -> ");
                 int bodyStart = _str.Length;
                 int before = _failureTestsWritten;
                 VisitConditionWithElement(iterVar, predicate);
+                _provisionalChars -= provisional;
                 int predicateTests = _failureTestsWritten - before;
                 if (!JsonElementsOf(comp).HasValue && predicateTests == 0)
                 {
@@ -6875,6 +7058,8 @@ internal sealed class Converter
                 _str.Remove(start, "filter(".Length).Insert(start, "aggregate(");
                 _str.Append(" WHEN TRUE THEN concat(").Append(acc).Append(", array(").Append(iterVar)
                     .Append(")) WHEN FALSE THEN ").Append(acc).Append(" END)");
+                // The copy is kept, and counts from here (Convert checks the finished SQL too).
+                CheckOutputLength();
                 break;
             }
             default:
@@ -6899,7 +7084,11 @@ internal sealed class Converter
     {
         IReadOnlySet<string> inRange = AccumulatorFormNames(range);
         IReadOnlySet<string> inPredicate = AccumulatorFormNames(predicate);
-        var emitted = new HashSet<string>(StringComparer.Ordinal);
+        // Spark resolves lambda parameters and columns without regard to case, so the names
+        // taken are compared without regard to ASCII case (suite v0.25.0): beside the iteration
+        // variable __RESULT__, or a column __RESULT__, the accumulator is __result_1__. Which
+        // identifier is a lambda parameter is CEL scoping, and stays case-sensitive.
+        var emitted = new HashSet<string>(AsciiCase.IgnoreCase);
         void Emit(IReadOnlySet<string> found, string? lambdaParam)
         {
             foreach (string entry in found)
@@ -6917,7 +7106,8 @@ internal sealed class Converter
         }
         Emit(inRange, null);
         Emit(inPredicate, iterVar);
-        bool Taken(string n) => n == iterVar || emitted.Contains(n) || _comprehensionVars.Contains(n);
+        bool Taken(string n) => AsciiCase.Equal(n, iterVar) || emitted.Contains(n)
+            || _comprehensionVars.Exists(v => AsciiCase.Equal(v, n));
         string name = "__result__";
         for (int i = 1; Taken(name); i++)
         {
@@ -6932,15 +7122,19 @@ internal sealed class Converter
     // in the SQL of each expression, by id (AccumulatorFormNames).
     private readonly Dictionary<long, IReadOnlySet<string>> _accumulatorFormNames = new();
 
-    /// <summary>Whether <paramref name="name"/> has the form of the filter accumulator: <c>__result__</c> or <c>__result_N__</c>.</summary>
+    /// <summary>
+    /// Whether <paramref name="name"/> has the form of the filter accumulator,
+    /// <c>__result__</c> or <c>__result_N__</c>, its letters compared without regard to ASCII
+    /// case (<c>__RESULT__</c> is the same name to Spark).
+    /// </summary>
     private static bool IsAccumulatorForm(string name)
     {
-        if (name == "__result__")
+        if (AsciiCase.Equal(name, "__result__"))
         {
             return true;
         }
-        if (!name.StartsWith("__result_", StringComparison.Ordinal) || !name.EndsWith("__", StringComparison.Ordinal)
-            || name.Length <= "__result___".Length)
+        if (name.Length <= "__result___".Length || !name.EndsWith("__", StringComparison.Ordinal)
+            || !AsciiCase.Equal(name[.."__result_".Length], "__result_"))
         {
             return false;
         }

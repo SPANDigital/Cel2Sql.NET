@@ -267,12 +267,22 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     /// <summary>
     /// <c>json_type(x-&gt;'k') = 'NULL'</c>: <c>'NULL'</c> for a JSON null, and NULL for a
     /// missing key (conformance SPEC.md, "Missing keys and JSON null"). The access is a
-    /// function argument and needs no parentheses.
+    /// function argument; a chain of two or more steps is parenthesised, as every such chain
+    /// is (conformance SPEC.md, "JSON access on DuckDB", and "Missing keys and JSON null", A
+    /// value several keys deep: <c>json_type((x-&gt;'a'-&gt;'b')) = 'NULL'</c>).
     /// </summary>
     public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
     {
         w.Append("json_type(");
+        if (path.Count > 1)
+        {
+            w.Append('(');
+        }
         WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+        if (path.Count > 1)
+        {
+            w.Append(')');
+        }
         w.Append(") = 'NULL'");
     }
 
