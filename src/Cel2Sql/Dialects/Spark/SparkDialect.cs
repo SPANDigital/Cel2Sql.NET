@@ -308,14 +308,43 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
     {
-        w.Append("is_variant_null(variant_get(parse_json(");
+        w.Append("is_variant_null(");
+        WriteVariantGet(w, writeBase, path);
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>schema_of_variant(variant_get(parse_json(x), '$.a.b')) = 'VOID'</c> (Spark 4.0 or
+    /// later): <c>VOID</c> for a JSON null, and NULL for a missing key, where
+    /// <c>is_variant_null()</c> is false (conformance SPEC.md, "Missing keys and JSON null",
+    /// Two values that can be null; suite v0.25.0).
+    /// </summary>
+    public override void WriteJsonNullTestNullWhenMissing(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append("schema_of_variant(");
+        WriteVariantGet(w, writeBase, path);
+        w.Append(") = 'VOID'");
+    }
+
+    /// <summary><c>schema_of_variant(variant_get(parse_json(x), '$.k[0]')) = 'VOID'</c>.</summary>
+    public override void WriteJsonListIndexNullTestNullWhenMissing(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("schema_of_variant(variant_get(parse_json(");
+        writeBase();
+        w.Append("), '").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append("')) = 'VOID'");
+    }
+
+    // variant_get(parse_json(x), '$.a.b'): the value at the path, read as a variant.
+    private void WriteVariantGet(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append("variant_get(parse_json(");
         writeBase();
         w.Append("), '$");
         foreach (string key in path)
         {
             w.Append('.').Append(EscapeJsonFieldName(key));
         }
-        w.Append("'))");
+        w.Append("')");
     }
 
     /// <summary>True: <c>array_contains</c> is NULL when the array or the value is NULL.</summary>

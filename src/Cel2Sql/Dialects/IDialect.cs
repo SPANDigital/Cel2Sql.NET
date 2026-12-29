@@ -946,6 +946,26 @@ public interface IDialect
     void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index);
 
     /// <summary>
+    /// As <see cref="WriteJsonNullTest"/>, but NULL, never FALSE, for a missing key: the null
+    /// test of a <c>dyn</c> value beside another value that can be null, TRUE for JSON null,
+    /// FALSE for another value and NULL where the key is missing (conformance SPEC.md, "Missing
+    /// keys and JSON null", Two values that can be null; suite v0.25.0). The converter writes
+    /// <c>CASE WHEN Na OR Nb THEN Na AND Nb ELSE a = b END</c> for <c>==</c> and
+    /// <c>CASE WHEN Na OR Nb THEN NOT (Na AND Nb) ELSE a != b END</c> for <c>!=</c>. The default
+    /// (<see cref="DialectBase"/>) is <see cref="WriteJsonNullTest"/>, which is NULL for a missing
+    /// key on every dialect but Spark; Spark writes
+    /// <c>schema_of_variant(variant_get(parse_json(x), '$.k')) = 'VOID'</c>, since its
+    /// <c>is_variant_null()</c> is false there.
+    /// </summary>
+    void WriteJsonNullTestNullWhenMissing(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path);
+
+    /// <summary>
+    /// As <see cref="WriteJsonListIndexNullTest"/>, NULL for a missing list or an index past the
+    /// end (<see cref="WriteJsonNullTestNullWhenMissing"/>).
+    /// </summary>
+    void WriteJsonListIndexNullTestNullWhenMissing(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index);
+
+    /// <summary>
     /// Whether membership in a list held in JSON (<see cref="WriteJsonArrayMembership"/>,
     /// <see cref="WriteNestedJsonArrayMembership"/>, and <see cref="WriteJsonValueMembership"/>
     /// for a JSON value sought) is already NULL where the list or the value sought is NULL. A

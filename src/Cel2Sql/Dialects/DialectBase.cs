@@ -410,6 +410,14 @@ public abstract class DialectBase : IDialect
             "== or in of a JSON value away from the top of a condition, or != of one, is not supported by the "
             + Name.Value() + " dialect (a JSON null cannot be told from a missing key)");
 
+    /// <summary>Default: <see cref="WriteJsonNullTest"/>, which is NULL for a missing key.</summary>
+    public virtual void WriteJsonNullTestNullWhenMissing(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonNullTest(w, isJsonb, writeBase, path);
+
+    /// <summary>Default: <see cref="WriteJsonListIndexNullTest"/>, which is NULL for a missing element.</summary>
+    public virtual void WriteJsonListIndexNullTestNullWhenMissing(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index) =>
+        WriteJsonListIndexNullTest(w, isJsonb, writeBase, path, index);
+
     /// <summary>
     /// The JSON path <c>$.k1.k2[i]</c> of element <paramref name="index"/> of the list at
     /// <paramref name="path"/>, each key escaped by <paramref name="escape"/>.

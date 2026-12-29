@@ -620,6 +620,22 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > value is `slice(L, 1, 0)` where the element type is unknown. A column of the text family
 > (`character varying`, `varchar(255)`, ...) is a string operand of `+`.
 >
+> Suite v0.25.0 (SPEC.md, "Missing keys and JSON null", "NULL columns", "JSON lists", "Comprehensions
+> on Spark", "Environments"): where both operands of `==` or `!=` can be null and one is a `dyn`
+> JSON value (the other a `dyn` value or a column), the nulls are compared, the top included:
+> `CASE WHEN Na OR Nb THEN Na AND Nb ELSE a = b END` and
+> `CASE WHEN Na OR Nb THEN NOT (Na AND Nb) ELSE a != b END`, `Na` the JSON type test of a `dyn`
+> value (on Spark `schema_of_variant(variant_get(parse_json(x), '$.k')) = 'VOID'`, NULL for a
+> missing key) and `c IS NULL` for a column. Beside an operand that may fail but is never null (a
+> value of a `map` variable, arithmetic, a call, an index) the JSON null branch also requires
+> `e IS NOT NULL`. The JSON null test reads a value several keys deep as JSON at every step
+> (`json_type((product.metadata->'specs'->'color'))` on DuckDB). The PostgreSQL `AS v(v)` check and
+> the Spark filter accumulator compare names without regard to ASCII case (`AS AGE(AGE)` beside
+> the column `age`; `__result_1__` beside `__RESULT__`). Without declared variable names, only the
+> names the expression uses, the JSON variables and the enclosing iteration variables count for
+> `AS v(v)`, not the tables passed to `WithSchemas`. The Spark `slice(L, 1, 0)` copy that a
+> `filter()` drops again does not count toward the output length limit.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -962,7 +978,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.24.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.24.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.25.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.25.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
