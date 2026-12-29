@@ -197,15 +197,40 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// ISO 8601 string, with warning 1292 for the <c>Z</c>, which strict mode makes an error in
     /// <c>UPDATE</c>, <c>DELETE</c> and <c>INSERT ... SELECT</c>.
     /// </summary>
-    /// <summary><c>FROM_UNIXTIME(n)</c> (conformance SPEC.md, "Timestamps from numbers").</summary>
     /// <summary>
     /// False: MySQL has no interval value (<c>INTERVAL 10 SECOND &gt; INTERVAL 9 SECOND</c> is a
     /// syntax error), and <c>updated_at - created_at</c> is a number made of the digits of each value.
     /// </summary>
     public override bool HasIntervalValues => false;
 
-    public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
-        WriteFunctionOf(w, "FROM_UNIXTIME", writeSeconds);
+    /// <summary>
+    /// <c>TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND</c> (conformance SPEC.md,
+    /// "Timestamps from numbers"): the UTC instant in any session <c>time_zone</c>, and right for
+    /// a negative <c>n</c>, where <c>FROM_UNIXTIME(n)</c> is neither. <c>n</c> is the quantity of
+    /// the <c>INTERVAL</c>, which MySQL reads whole (<c>INTERVAL age * 60 SECOND</c>); it is an
+    /// expression of <c>+</c>, which a move by a duration follows from the left.
+    /// </summary>
+    public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds)
+    {
+        w.Append("TIMESTAMP '1970-01-01 00:00:00' + INTERVAL ");
+        writeSeconds();
+        w.Append(" SECOND");
+    }
+
+    /// <summary>
+    /// Refused: MySQL has no interval value, and <c>CASE ... THEN INTERVAL 1 HOUR ... END</c> is
+    /// a syntax error (conformance SPEC.md, "Durations"). Only a duration literal moves a
+    /// timestamp, through <see cref="DialectBase.WriteTimestampArithmetic"/>.
+    /// </summary>
+    public override void WriteTimestampMoveByValue(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a timestamp moved by a duration that is not a literal is not supported in the mysql dialect");
+
+    /// <summary>True: <c>JSON_ARRAYAGG</c> over no rows is NULL.</summary>
+    public override bool EmptyListComprehensionIsNull => true;
+
+    /// <summary><c>DIV</c>, which truncates; <c>/</c> gives a <c>DECIMAL</c> (SPEC.md, "Integer division").</summary>
+    public override string? IntDivisionOperator => "DIV";
 
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {

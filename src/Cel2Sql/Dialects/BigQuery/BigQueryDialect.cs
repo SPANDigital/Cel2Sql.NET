@@ -140,6 +140,9 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
         WriteFunctionOf(w, "TIMESTAMP_SECONDS", writeSeconds);
 
+    /// <summary>Null: <c>DIV(a, b)</c>, which truncates; <c>/</c> gives a <c>FLOAT64</c> (SPEC.md, "Integer division").</summary>
+    public override string? IntDivisionOperator => null;
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");
@@ -361,6 +364,18 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
                 w.Append(')');
                 break;
         }
+    }
+
+    /// <summary>
+    /// <c>ts + d</c>, the <c>TIMESTAMP + INTERVAL</c> operator, for a duration that is not a
+    /// literal, such as a conditional: <c>TIMESTAMP_ADD</c> takes only <c>INTERVAL n unit</c>
+    /// (conformance SPEC.md, "Durations").
+    /// </summary>
+    public override void WriteTimestampMoveByValue(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)
+    {
+        writeTs();
+        w.Append(' ').Append(op).Append(' ');
+        writeDur();
     }
 
     public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)

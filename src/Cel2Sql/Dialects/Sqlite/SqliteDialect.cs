@@ -563,6 +563,12 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// "Timestamp comparisons on SQLite").
     /// </para>
     /// </summary>
+    /// <summary>
+    /// True: <c>MOD()</c> is a <c>REAL</c> (<c>MOD(-7, 2)</c> is -1.0), which <c>/</c> divides
+    /// exactly, so a remainder in an operand of integer <c>/</c> is cast to <c>INTEGER</c>.
+    /// </summary>
+    public override bool ModuloIsReal => true;
+
     public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)
     {
         w.Append(FractionalTimestampOpen);

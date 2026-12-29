@@ -39,7 +39,7 @@ public class Cel2SqlArrayTest
         yield return Case("concat_three", "\"unique\" in tags + string_list + tags", TestDialects.MySql,
             "JSON_OVERLAPS(JSON_ARRAY('unique'), JSON_MERGE_PRESERVE(JSON_MERGE_PRESERVE(tags, string_list), tags))");
         yield return Case("concat_size", "size(tags + string_list) == 2", TestDialects.MySql,
-            "COALESCE(JSON_LENGTH(JSON_MERGE_PRESERVE(tags, string_list)), 0) = 2");
+            "JSON_LENGTH(JSON_MERGE_PRESERVE(tags, string_list)) = 2");
     }
 
     [Theory]

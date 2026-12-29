@@ -146,6 +146,12 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
         WriteFunctionOf(w, "to_timestamp", writeSeconds);
 
+    /// <summary>
+    /// <c>//</c>, which truncates toward zero, also for negatives, and is exact for a
+    /// <c>BIGINT</c> beyond 2^53; <c>/</c> gives a <c>DOUBLE</c> (SPEC.md, "Integer division").
+    /// </summary>
+    public override string? IntDivisionOperator => "//";
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");

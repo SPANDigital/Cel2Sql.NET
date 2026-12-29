@@ -59,7 +59,7 @@ public class Cel2SqlConformanceV020Test
     [Theory]
     [InlineData(TestDialects.PostgreSql, "to_timestamp(CARDINALITY(string_list))")]
     [InlineData(TestDialects.DuckDb, "to_timestamp(array_length(string_list))")]
-    [InlineData(TestDialects.MySql, "FROM_UNIXTIME(JSON_LENGTH(string_list))")]
+    [InlineData(TestDialects.MySql, "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL JSON_LENGTH(string_list) SECOND")]
     [InlineData(TestDialects.BigQuery, "TIMESTAMP_SECONDS(ARRAY_LENGTH(string_list))")]
     [InlineData(TestDialects.Spark, "CAST(array_size(string_list) AS TIMESTAMP)")]
     public void TimestampOfSize_IsUnixSeconds(string dialect, string expected)
@@ -70,7 +70,7 @@ public class Cel2SqlConformanceV020Test
 
     [Theory]
     [InlineData(TestDialects.PostgreSql, "created_at < to_timestamp(EXTRACT(YEAR FROM updated_at))")]
-    [InlineData(TestDialects.MySql, "created_at < FROM_UNIXTIME(EXTRACT(YEAR FROM updated_at))")]
+    [InlineData(TestDialects.MySql, "created_at < TIMESTAMP '1970-01-01 00:00:00' + INTERVAL EXTRACT(YEAR FROM updated_at) SECOND")]
     [InlineData(TestDialects.Sqlite,
         "julianday(created_at) < julianday(CAST(strftime('%Y', updated_at) AS INTEGER), 'unixepoch')")]
     [InlineData(TestDialects.BigQuery, "created_at < TIMESTAMP_SECONDS(EXTRACT(YEAR FROM updated_at))")]
@@ -119,7 +119,8 @@ public class Cel2SqlConformanceV020Test
             @"duration(""1500us"") > duration(""1ms"")",
             @"updated_at - created_at > duration(""2904h"")",
             @"duration(""10s"") + duration(""1s"") == duration(""9s"") + duration(""2s"")",
-            @"created_at + (duration(""1h"") - duration(""1m"")) < updated_at",
+            // A timestamp moved by a sum of durations is moved by each since suite v0.21.0
+            // (Cel2SqlConformanceV021Test).
         };
         foreach (string cel in cels)
         {
@@ -247,7 +248,7 @@ public class Cel2SqlConformanceV020Test
     public void Spark_ElementBesideAnExpression_IsNullSafeAwayFromTheTop()
     {
         Convert(@"!string_list.exists(x, x == name + ""!"")", TestDialects.Spark)
-            .Should().Be("NOT exists(string_list, x -> x <=> concat(name, '!'))");
+            .Should().Be("NOT exists(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END)");
         // At the top it keeps =.
         Convert(@"string_list.exists(x, x == name + ""!"")", TestDialects.Spark)
             .Should().Be("exists(string_list, x -> x = concat(name, '!'))");
@@ -291,7 +292,7 @@ public class Cel2SqlConformanceV020Test
     [Fact]
     public void Spark_SizeOfAComputedList_HasNoCoalesce() =>
         Convert(@"size(active ? string_list : [""a""]) == 0", TestDialects.Spark)
-            .Should().Be("array_size(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN array('a') END) = 0");
+            .Should().Be("CASE active WHEN TRUE THEN array_size(string_list) WHEN FALSE THEN array_size(array('a')) END = 0");
 
     // --- SQLite: subtracting an interval whose modifier has no sign to flip ---------------
 

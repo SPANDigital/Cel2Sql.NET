@@ -248,6 +248,48 @@ public abstract class DialectBase : IDialect
         w.Append(')');
     }
 
+    /// <summary>Default null: <see cref="WriteModulo"/>. OpenSearch overrides.</summary>
+    public virtual string? ModuloOperator => null;
+
+    /// <summary>Default <c>/</c>, which truncates two integers (PostgreSQL, SQLite, OpenSearch).</summary>
+    public virtual string? IntDivisionOperator => "/";
+
+    /// <summary>Default <c>DIV(lhs, rhs)</c>, used where <see cref="IntDivisionOperator"/> is null (BigQuery).</summary>
+    public virtual void WriteIntDivision(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        w.Append("DIV(");
+        writeLhs();
+        w.Append(", ");
+        writeRhs();
+        w.Append(')');
+    }
+
+    /// <summary>Default false. PostgreSQL overrides.</summary>
+    public virtual bool AccessorsAreNumeric => false;
+
+    /// <summary>Default false. SQLite overrides.</summary>
+    public virtual bool ModuloIsReal => false;
+
+    /// <summary>Default: <see cref="WriteListLength"/>. PostgreSQL overrides.</summary>
+    public virtual void WriteConcatenationLength(StringBuilder w, bool nested, SqlWriter writeExpr) =>
+        WriteListLength(w, writeExpr);
+
+    /// <summary>Default false. MySQL overrides.</summary>
+    public virtual bool EmptyListComprehensionIsNull => false;
+
+    /// <summary>Default <c>CAST(v AS int|uint)</c>, one term. OpenSearch overrides.</summary>
+    public virtual void WriteJsonInt(StringBuilder w, SqlWriter writeValue, bool unsigned)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS ");
+        WriteTypeName(w, unsigned ? "uint" : "int");
+        w.Append(')');
+    }
+
+    /// <summary>Default true: <see cref="WriteJsonInt"/> is a cast. OpenSearch overrides.</summary>
+    public virtual bool JsonIntIsOneTerm => true;
+
     /// <summary>Default list concat: the <c>||</c> operator on arrays. MySQL, whose lists are JSON, overrides.</summary>
     public virtual void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {
@@ -650,6 +692,10 @@ public abstract class DialectBase : IDialect
         w.Append(' ').Append(op).Append(' ');
         writeDur();
     }
+
+    /// <summary>Default: <see cref="WriteTimestampArithmetic"/>. BigQuery and MySQL override.</summary>
+    public virtual void WriteTimestampMoveByValue(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur) =>
+        WriteTimestampArithmetic(w, op, writeTs, writeDur);
 
     /// <summary>Default struct close: <c>)</c>. Shared by all dialects.</summary>
     public virtual void WriteStructClose(StringBuilder w)

@@ -207,13 +207,13 @@ public class Cel2SqlObjectTypeTest
         yield return Case(json, TestDialects.PostgreSql,
             "EXISTS (SELECT 1 FROM json_array_elements_text(product.labels) AS l WHERE l = 'a')");
         yield return Case(filter, TestDialects.PostgreSql,
-            "COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM jsonb_array_elements_text(product.tags) AS t WHERE t IS DISTINCT FROM 'x'), 1), 0) > 0");
+            "CASE WHEN product.tags IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM jsonb_array_elements_text(product.tags) AS t WHERE t IS DISTINCT FROM 'x'), 1), 0) END > 0");
         yield return Case(filter, TestDialects.DuckDb,
-            "COALESCE(array_length(ARRAY(SELECT t FROM UNNEST(CAST(product.tags AS VARCHAR[])) AS _t(t) WHERE t IS DISTINCT FROM 'x')), 0) > 0");
+            "CASE WHEN product.tags IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT t FROM UNNEST(CAST(product.tags AS VARCHAR[])) AS _t(t) WHERE t IS DISTINCT FROM 'x')), 0) END > 0");
         yield return Case(filter, TestDialects.MySql,
-            "COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(t.value) FROM JSON_TABLE(product.tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS t WHERE NOT (t.value <=> 'x'))), 0) > 0");
+            "CASE WHEN product.tags IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(t.value) FROM JSON_TABLE(product.tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS t WHERE NOT (t.value <=> 'x'))), 0) END > 0");
         yield return Case(filter, TestDialects.BigQuery,
-            "ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t IS DISTINCT FROM 'x')) > 0");
+            "CASE WHEN product.tags IS NOT NULL THEN ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t IS DISTINCT FROM 'x')) END > 0");
         yield return Case(filter, TestDialects.Spark,
             "array_size(filter(from_json(product.tags, 'ARRAY<STRING>'), t -> NOT (t <=> 'x'))) > 0");
     }
@@ -299,7 +299,7 @@ public class Cel2SqlObjectTypeTest
         yield return new object[] { "product.items.all(i, i.color == \"red\")",
             "FALSE NOT IN (SELECT CASE WHEN json_type(i->'color') = 'NULL' THEN FALSE ELSE (i->>'color') = 'red' END FROM " + src + ")" };
         yield return new object[] { "size(product.items.filter(i, i.color == \"red\")) > 0",
-            "COALESCE(array_length(ARRAY(SELECT i FROM " + src + " WHERE i->>'color' = 'red')), 0) > 0" };
+            "CASE WHEN product.items IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT i FROM " + src + " WHERE i->>'color' = 'red')), 0) END > 0" };
         yield return new object[] { "product.items.exists(i, i.color == \"red\" && i.size == \"M\")",
             "EXISTS (SELECT 1 FROM " + src + " WHERE (i->>'color') = 'red' AND (i->>'size') = 'M')" };
         yield return new object[] { "product.items.exists(i, \"red\" == i.color)",

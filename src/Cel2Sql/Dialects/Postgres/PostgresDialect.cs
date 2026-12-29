@@ -140,6 +140,33 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
         WriteFunctionOf(w, "to_timestamp", writeSeconds);
 
+    /// <summary>
+    /// True: <c>EXTRACT</c> is a <c>numeric</c> (PostgreSQL 14 and later), which <c>/</c> divides
+    /// exactly, so an accessor in an operand of CEL's <c>/</c> between two ints is cast to
+    /// <c>BIGINT</c>: <c>CAST(EXTRACT(YEAR FROM x) AS BIGINT) / 100</c>.
+    /// </summary>
+    public override bool AccessorsAreNumeric => true;
+
+    /// <summary>
+    /// <c>CARDINALITY(x)</c> of a list of scalars; of a list of lists, which PostgreSQL holds as
+    /// a multidimensional array whose <c>CARDINALITY</c> counts every scalar,
+    /// <c>CASE WHEN x IS NOT NULL THEN COALESCE(ARRAY_LENGTH(x, 1), 0) END</c>: the first
+    /// dimension, 0 for an empty array and NULL for a NULL one.
+    /// </summary>
+    public override void WriteConcatenationLength(StringBuilder w, bool nested, SqlWriter writeExpr)
+    {
+        if (!nested)
+        {
+            WriteSplitLength(w, writeExpr);
+            return;
+        }
+        w.Append("CASE WHEN ");
+        writeExpr();
+        w.Append(" IS NOT NULL THEN COALESCE(ARRAY_LENGTH(");
+        writeExpr();
+        w.Append(", 1), 0) END");
+    }
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");
