@@ -1234,6 +1234,12 @@ internal sealed class Converter
             throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
                 "a comparison of durations is not supported in the " + _dialect.Name.Value() + " dialect");
         }
+        if (fun is IN or OLD_IN && IsDurationType(lhsType))
+        {
+            // A duration in a list is a duration outside timestamp arithmetic (suite v0.21.0).
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "a duration in a list is not supported in the " + _dialect.Name.Value() + " dialect");
+        }
         if (fun == SUBTRACT && IsTimestampType(lhsType) && IsTimestampType(rhsType))
         {
             throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
@@ -1306,7 +1312,11 @@ internal sealed class Converter
                 CelExprNode next;
                 if (TimestampMoveOf(timestamp) is { } split)
                 {
-                    moves.Add(split.Move);
+                    // In reverse, as the list is reversed at the end: x + (d1 + d2) moves by d1, then d2.
+                    for (int i = split.Moves.Count - 1; i >= 0; i--)
+                    {
+                        moves.Add(split.Moves[i]);
+                    }
                     next = split.Base;
                 }
                 else if (IdentityTimestampCastArg(timestamp) is { } arg)
@@ -1377,11 +1387,14 @@ internal sealed class Converter
 
     /// <summary>
     /// Splits <paramref name="expr"/>, where it is a timestamp plus or minus a duration or an
-    /// interval (<c>x + d</c>, <c>x - d</c> or <c>d + x</c>), into <c>x</c> and the move by
-    /// <c>d</c>; null for anything else. The duration is a child of <paramref name="expr"/>, and
-    /// is visited at the depth of <paramref name="expr"/>, the depth when this is called.
+    /// interval (<c>x + d</c>, <c>x - d</c> or <c>d + x</c>), into <c>x</c> and the moves by
+    /// <c>d</c>: one, or one for each duration of a sum or difference of durations, in turn
+    /// (<see cref="DurationSteps"/>); null for anything else. The duration is a child of
+    /// <paramref name="expr"/>, and is visited at the depth of <paramref name="expr"/> (a duration
+    /// of a sum, at the depth of its sum), the depth when this is called; an operator expression,
+    /// such as a conditional, is in parentheses: SQLite's <c>julianday(x, (CASE ... END))</c>.
     /// </summary>
-    private (CelExprNode Base, TimestampMove Move)? TimestampMoveOf(CelExprNode expr)
+    private (CelExprNode Base, List<TimestampMove> Moves)? TimestampMoveOf(CelExprNode expr)
     {
         if (expr.Kind != CelExprKind.Call)
         {
@@ -1412,7 +1425,16 @@ internal sealed class Converter
             return null;
         }
         int at = _depth;
-        return (timestamp, new TimestampMove(fun == ADD ? "+" : "-", () => AtDepth(at, () => VisitMaybeNested(expr, move))));
+        string op = fun == ADD ? "+" : "-";
+        if (!IsDurationType(GetType(move)))
+        {
+            return (timestamp, new List<TimestampMove> { new(op, () => AtDepth(at, () => VisitMaybeNested(expr, move))) });
+        }
+        // A sum or difference of durations: a move by each in turn (CallTimestampOperation).
+        var steps = new List<DurationStep>();
+        DurationSteps(move, op, at, steps);
+        return (timestamp, steps.ConvertAll(step =>
+            new TimestampMove(step.Op, () => AtDepth(step.Depth, () => VisitGrouped(step.Duration)))));
     }
 
     /// <summary>
@@ -4575,12 +4597,86 @@ internal sealed class Converter
         _dialect.WriteDateIntervalArithmetic(_str, op, dateType, () => Visit(value), () => Visit(interval));
     }
 
-    /// <summary>Converts timestamp +/- duration to dialect timestamp arithmetic.</summary>
+    /// <summary>
+    /// Converts timestamp +/- duration to dialect timestamp arithmetic. A sum or difference of
+    /// durations moves the timestamp by each in turn, with the sign each has in the whole
+    /// (<see cref="DurationSteps"/>; conformance SPEC.md, "Durations"): <c>x - (d1 + d2)</c> is
+    /// <c>x - d1 - d2</c>, and the calls nest where the dialect writes a function,
+    /// <c>TIMESTAMP_SUB(TIMESTAMP_SUB(x, d1), d2)</c>. A duration literal is a move by
+    /// <see cref="IDialect.WriteTimestampArithmetic"/>; any other duration, such as a
+    /// conditional, by <see cref="IDialect.WriteTimestampMoveByValue"/>, in parentheses if it is
+    /// an operator expression.
+    /// </summary>
     private void CallTimestampOperation(CelExprNode timestamp, CelExprNode duration, string op)
     {
-        _dialect.WriteTimestampArithmetic(_str, op,
-                () => Visit(timestamp),
-                () => Visit(duration));
+        var steps = new List<DurationStep>();
+        DurationSteps(duration, op, _depth, steps);
+        SqlWriter moved = () => Visit(timestamp);
+        foreach (DurationStep step in steps)
+        {
+            SqlWriter writeBase = moved;
+            SqlWriter writeDuration = () => AtDepth(step.Depth, () => VisitGrouped(step.Duration));
+            moved = IsDurationLiteral(step.Duration)
+                ? () => _dialect.WriteTimestampArithmetic(_str, step.Op, writeBase, writeDuration)
+                : () => _dialect.WriteTimestampMoveByValue(_str, step.Op, writeBase, writeDuration);
+        }
+        moved();
+    }
+
+    /// <summary>
+    /// A duration a timestamp is moved by, with its sign in the whole, visited at
+    /// <see cref="Depth"/> (the depth of its parent node, which <see cref="Visit"/> counts one
+    /// more than).
+    /// </summary>
+    private readonly record struct DurationStep(string Op, CelExprNode Duration, int Depth);
+
+    /// <summary>
+    /// Adds to <paramref name="output"/> the durations that <paramref name="duration"/>, at the
+    /// depth <paramref name="at"/> of its parent, moves a timestamp by with <paramref name="op"/>:
+    /// a sum or difference of two durations gives those of each operand in turn, the right
+    /// operand of a difference with the other sign; anything else is one step. Each sum entered
+    /// counts one level toward the depth limit and runs the checks of <see cref="Visit"/>
+    /// (<see cref="CheckLimits"/>), as visiting it would, so the recursion is bounded.
+    /// </summary>
+    private void DurationSteps(CelExprNode duration, string op, int at, List<DurationStep> output)
+    {
+        if (!IsDurationSum(duration))
+        {
+            output.Add(new DurationStep(op, duration, at));
+            return;
+        }
+        AtDepth(at + 1, CheckLimits);
+        CelCallNode call = duration.Call();
+        DurationSteps(call.Args[0], op, at + 1, output);
+        string rhsOp = call.Function == SUBTRACT ? (op == "+" ? "-" : "+") : op;
+        DurationSteps(call.Args[1], rhsOp, at + 1, output);
+    }
+
+    /// <summary>Whether <paramref name="expr"/> is <c>d1 + d2</c> or <c>d1 - d2</c> of two durations.</summary>
+    private bool IsDurationSum(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Call && expr.Call().Target == null && expr.Call().Args.Count == 2
+        && expr.Call().Function is ADD or SUBTRACT
+        && IsDurationType(GetType(expr.Call().Args[0])) && IsDurationType(GetType(expr.Call().Args[1]));
+
+    /// <summary>Whether <paramref name="expr"/> is <c>duration(s)</c> of a string literal.</summary>
+    private static bool IsDurationLiteral(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Call && expr.Call().Function == "duration" && expr.Call().Target == null
+        && expr.Call().Args.Count == 1 && IsStringLiteral(expr.Call().Args[0]);
+
+    /// <summary>Visits <paramref name="expr"/>, in parentheses if it is an operator expression (a group of its own).</summary>
+    private void VisitGrouped(CelExprNode expr)
+    {
+        if (!IsComplexOperator(expr))
+        {
+            Visit(expr);
+            return;
+        }
+        _str.Append('(');
+        long savedGroupStart = _groupStartId;
+        _groupStartId = expr.Id;
+        Visit(expr);
+        _groupStartId = savedGroupStart;
+        _str.Append(')');
     }
 
     /// <summary>Converts getFullYear(), getMonth(), etc. to EXTRACT(PART FROM expr).</summary>

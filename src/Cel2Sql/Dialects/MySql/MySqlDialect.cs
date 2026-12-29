@@ -217,6 +217,15 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(" SECOND");
     }
 
+    /// <summary>
+    /// Refused: MySQL has no interval value, and <c>CASE ... THEN INTERVAL 1 HOUR ... END</c> is
+    /// a syntax error (conformance SPEC.md, "Durations"). Only a duration literal moves a
+    /// timestamp, through <see cref="DialectBase.WriteTimestampArithmetic"/>.
+    /// </summary>
+    public override void WriteTimestampMoveByValue(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a timestamp moved by a duration that is not a literal is not supported in the mysql dialect");
+
     /// <summary><c>DIV</c>, which truncates; <c>/</c> gives a <c>DECIMAL</c> (SPEC.md, "Integer division").</summary>
     public override string? IntDivisionOperator => "DIV";
 

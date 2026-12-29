@@ -683,6 +683,10 @@ public abstract class DialectBase : IDialect
         writeDur();
     }
 
+    /// <summary>Default: <see cref="WriteTimestampArithmetic"/>. BigQuery and MySQL override.</summary>
+    public virtual void WriteTimestampMoveByValue(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur) =>
+        WriteTimestampArithmetic(w, op, writeTs, writeDur);
+
     /// <summary>Default struct close: <c>)</c>. Shared by all dialects.</summary>
     public virtual void WriteStructClose(StringBuilder w)
     {

@@ -119,7 +119,8 @@ public class Cel2SqlConformanceV020Test
             @"duration(""1500us"") > duration(""1ms"")",
             @"updated_at - created_at > duration(""2904h"")",
             @"duration(""10s"") + duration(""1s"") == duration(""9s"") + duration(""2s"")",
-            @"created_at + (duration(""1h"") - duration(""1m"")) < updated_at",
+            // A timestamp moved by a sum of durations is moved by each since suite v0.21.0
+            // (Cel2SqlConformanceV021Test).
         };
         foreach (string cel in cels)
         {

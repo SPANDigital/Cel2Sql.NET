@@ -480,6 +480,17 @@ public interface IDialect
     /// <summary>Writes timestamp arithmetic.</summary>
     void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur);
 
+    /// <summary>
+    /// Writes a timestamp moved by a duration that is not a literal, such as a conditional of
+    /// durations, <c>created_at + (CASE ... END)</c> (conformance SPEC.md, "Durations");
+    /// <paramref name="writeDur"/> writes it in parentheses if it is an operator expression. The
+    /// default is <see cref="WriteTimestampArithmetic"/>. BigQuery writes the
+    /// <c>TIMESTAMP + INTERVAL</c> operator, since <c>TIMESTAMP_ADD</c> takes only
+    /// <c>INTERVAL n unit</c>; MySQL, which has no interval value
+    /// (<c>CASE ... THEN INTERVAL 1 HOUR</c> is a syntax error), refuses it.
+    /// </summary>
+    void WriteTimestampMoveByValue(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur);
+
     // --- String Functions ---
 
     /// <summary>Writes a string contains expression.</summary>

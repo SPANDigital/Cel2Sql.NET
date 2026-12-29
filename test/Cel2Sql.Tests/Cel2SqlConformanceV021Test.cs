@@ -24,6 +24,7 @@ public class Cel2SqlConformanceV021Test
         .AddVariable("d", CelVarType.Map(CelVarType.String, CelVarType.Dyn))
         .AddVariable("tags", CelVarType.List(CelVarType.String))
         .AddVariable("string_list", CelVarType.List(CelVarType.String))
+        .AddVariable("updated_at", CelVarType.Timestamp)
         .Build();
 
     private const string OpenSearch = "OpenSearch";
@@ -203,5 +204,58 @@ public class Cel2SqlConformanceV021Test
         Action convert = () => Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(4));
         convert.Should().Throw<ConversionException>();
         Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(20)).Should().StartWith("CASE age > 1");
+    }
+
+    // --- Timestamps moved by sums of durations and by conditional durations ----------------
+
+    [Theory]
+    [InlineData(TestDialects.MySql, "created_at + INTERVAL 1 HOUR - INTERVAL 1 MINUTE < updated_at")]
+    [InlineData(TestDialects.Sqlite, "julianday(created_at, '+1 hours', '-1 minutes') < julianday(updated_at)")]
+    [InlineData(OpenSearch, "DATE_SUB(DATE_ADD(created_at, INTERVAL 1 HOUR), INTERVAL 1 MINUTE) < updated_at")]
+    [InlineData(TestDialects.BigQuery, "TIMESTAMP_SUB(TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR), INTERVAL 1 MINUTE) < updated_at")]
+    [InlineData(TestDialects.PostgreSql, "created_at + INTERVAL '1 HOUR' - INTERVAL '1 MINUTE' < updated_at")]
+    public void TimestampMovedByADifferenceOfDurations(string dialect, string want) =>
+        Convert("created_at + (duration(\"1h\") - duration(\"1m\")) < updated_at", dialect).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "created_at - INTERVAL '1 HOUR' + INTERVAL '1 MINUTE' - INTERVAL '1 SECOND' < updated_at")]
+    [InlineData(TestDialects.Sqlite, "julianday(created_at, '-1 hours', '+1 minutes', '-1 seconds') < julianday(updated_at)")]
+    public void SignsOfANestedDifferenceAreThoseInTheWhole(string dialect, string want) =>
+        Convert("created_at - (duration(\"1h\") - (duration(\"1m\") - duration(\"1s\"))) < updated_at", dialect)
+            .Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.Sqlite, "strftime('%Y-%m-%d %H:%M:%f', strftime('%Y-%m-%d %H:%M:%f', created_at, '+1 hours'), '+1 minutes')")]
+    [InlineData(TestDialects.BigQuery, "TIMESTAMP_ADD(TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR), INTERVAL 1 MINUTE)")]
+    public void TimestampMovedByASumOutsideAComparison(string dialect, string want) =>
+        Convert("(created_at + (duration(\"1h\") + duration(\"1m\"))).getHours() == 1", dialect).Should().Contain(want);
+
+    [Fact]
+    public void ConditionalDurationIsRefusedOnMySql()
+    {
+        CelAst ast = Env.Compile("created_at + (age > 30 ? duration(\"1h\") : duration(\"2h\")) < updated_at");
+        Action convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.MySql)));
+        convert.Should().Throw<ConversionException>().Which.UserMessage.Should().Be(ErrorMessages.UnsupportedDialectFeature);
+    }
+
+    [Theory]
+    [InlineData("duration(\"1h\") in [duration(\"60m\")]", TestDialects.MySql)]
+    [InlineData("duration(\"1h\") in [duration(\"60m\")]", TestDialects.Sqlite)]
+    [InlineData("duration(\"1h\") in [duration(\"60m\")]", OpenSearch)]
+    public void DurationInAListIsRefusedWithoutIntervalValues(string cel, string dialect)
+    {
+        CelAst ast = Env.Compile(cel);
+        Action convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(D(dialect)));
+        convert.Should().Throw<ConversionException>().Which.UserMessage.Should().Be(ErrorMessages.UnsupportedDialectFeature);
+    }
+
+    [Fact]
+    public void LongSumOfDurationsCountsTowardTheDepthLimit()
+    {
+        string sum = string.Join(" + ", Enumerable.Repeat("duration(\"1s\")", 60));
+        CelAst ast = Env.Compile("created_at + (" + sum + ") < updated_at");
+        Action convert = () => Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(30));
+        convert.Should().Throw<ConversionException>();
+        Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(200)).Should().Contain("+ INTERVAL '1 SECOND' <");
     }
 }
