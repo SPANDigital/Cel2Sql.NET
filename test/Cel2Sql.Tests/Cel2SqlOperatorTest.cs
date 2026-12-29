@@ -34,14 +34,26 @@ public class Cel2SqlOperatorTest
             ("subtraction_on_the_right", "10 - (5 - 2) == 7", "10 - (5 - 2) = 7"),
             ("subtraction", "10 - 5 == 5", "10 - 5 = 5"),
             ("multiplication", "3 * 4 == 12", "3 * 4 = 12"),
-            ("division", "10 / 2 == 5", "10 / 2 = 5"),
         };
         foreach (var (name, cel, sql) in uniform)
             foreach (var dialect in TestDialects.FiveSqlDialects)
                 yield return new object[] { name, cel, dialect, sql };
 
-        // Modulo: MOD() on every dialect, as the conformance suite expects (operators/modulo).
-        // The arguments of MOD() keep the parentheses an infix % would need.
+        // Integer division truncates toward zero (conformance SPEC.md, "Integer division").
+        var divisionByDialect = new (string Dialect, string Sql)[]
+        {
+            (TestDialects.PostgreSql, "10 / 2 = 5"),
+            (TestDialects.MySql, "10 DIV 2 = 5"),
+            (TestDialects.Sqlite, "10 / 2 = 5"),
+            (TestDialects.DuckDb, "10 // 2 = 5"),
+            (TestDialects.BigQuery, "DIV(10, 2) = 5"),
+            (TestDialects.Spark, "10 div 2 = 5"),
+        };
+        foreach (var (dialect, sql) in divisionByDialect)
+            yield return new object[] { "division", "10 / 2 == 5", dialect, sql };
+
+        // Modulo: MOD() on every dialect but OpenSearch (conformance SPEC.md, "Integer
+        // division"). The arguments of MOD() are whole expressions, without parentheses.
         var moduloByDialect = new (string Dialect, string Cel, string Sql)[]
         {
             (TestDialects.PostgreSql, "5 % 3 == 2", "MOD(5, 3) = 2"),
@@ -50,8 +62,8 @@ public class Cel2SqlOperatorTest
             (TestDialects.DuckDb, "5 % 3 == 2", "MOD(5, 3) = 2"),
             (TestDialects.Spark, "5 % 3 == 2", "MOD(5, 3) = 2"),
             (TestDialects.BigQuery, "5 % 3 == 2", "MOD(5, 3) = 2"),
-            (TestDialects.PostgreSql, "(7 + 1) % 3 == 2", "MOD((7 + 1), 3) = 2"),
-            (TestDialects.BigQuery, "(7 + 1) % 3 == 2", "MOD((7 + 1), 3) = 2"),
+            (TestDialects.PostgreSql, "(7 + 1) % 3 == 2", "MOD(7 + 1, 3) = 2"),
+            (TestDialects.BigQuery, "(7 + 1) % 3 == 2", "MOD(7 + 1, 3) = 2"),
             (TestDialects.MySql, "10 % 4 % 3 == 2", "MOD(MOD(10, 4), 3) = 2"),
             (TestDialects.BigQuery, "10 % 4 % 3 == 2", "MOD(MOD(10, 4), 3) = 2"),
             (TestDialects.DuckDb, "1 + 7 % 3 == 2", "1 + MOD(7, 3) = 2"),

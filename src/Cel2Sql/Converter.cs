@@ -182,6 +182,15 @@ internal sealed class Converter
     // dialect compares a value computed from each side (IDialect.ComparesTimestampOperands).
     // Visit writes such an operand through WriteTimestampComparisonOperand.
     private readonly HashSet<long> _timestampComparisonOperands = new();
+    // True while an operand of integer / or %, or the argument of timestamp() of an int, is
+    // written: a JSON int (or a dyn JSON value beside an int) in the arithmetic that forms it is
+    // cast to the dialect's integer type (IDialect.WriteJsonInt; conformance SPEC.md, "JSON
+    // numbers"). Visit clears it below anything but arithmetic and a conditional's branches.
+    private bool _jsonIntCast;
+    // True while an operand of / between ints is written on a dialect whose timestamp accessors
+    // are numeric (IDialect.AccessorsAreNumeric): Visit casts an accessor in the arithmetic that
+    // forms it to the integer type, so that / truncates. Cleared as _jsonIntCast is.
+    private bool _intDivisionOperand;
 
     // Parenthesising JSON accesses for dialects that need it
     // (IDialect.JsonAccessNeedsParentheses; see WriteJsonAccess).
@@ -559,10 +568,31 @@ internal sealed class Converter
     private void Visit(CelExprNode expr)
     {
         _depth++;
+        bool savedJsonIntCast = _jsonIntCast;
+        bool savedIntDivisionOperand = _intDivisionOperand;
         try
         {
             CheckLimits();
             TakeContextFlags();
+            if (_jsonIntCast || _intDivisionOperand)
+            {
+                if (_intDivisionOperand && IsTimeAccessor(expr))
+                {
+                    WriteIntegerAccessor(expr);
+                    return;
+                }
+                // The casts apply in the arithmetic that forms the operand or argument (and the
+                // branches of a conditional in it), not in a function, comprehension or
+                // condition below it. A JSON int keeps the flag for WriteJsonValue.
+                if (!PropagatesIntegerContext(expr))
+                {
+                    _intDivisionOperand = false;
+                    if (!IsJsonIntAccess(expr))
+                    {
+                        _jsonIntCast = false;
+                    }
+                }
+            }
             if (_timestampComparisonOperands.Contains(expr.Id))
             {
                 WriteTimestampComparisonOperand(expr);
@@ -572,6 +602,8 @@ internal sealed class Converter
         }
         finally
         {
+            _jsonIntCast = savedJsonIntCast;
+            _intDivisionOperand = savedIntDivisionOperand;
             _depth--;
         }
     }
@@ -1418,7 +1450,7 @@ internal sealed class Converter
             }
             if (argType.Kind == CelTypeKind.Int)
             {
-                return new TimestampOperand(write, null, moves, WriteSeconds: () => Visit(arg));
+                return new TimestampOperand(write, null, moves, WriteSeconds: () => VisitUnixSeconds(arg));
             }
         }
         return new TimestampOperand(write, null, moves);
@@ -1505,9 +1537,9 @@ internal sealed class Converter
             }
         }
 
-        if (fun == MODULO)
+        if (fun == MODULO || (fun == DIVIDE && IsIntDivision(expr, lhs, rhs)))
         {
-            _dialect.WriteModulo(_str, () => VisitArithmeticOperand(expr, lhs, rhs), () => VisitArithmeticOperand(expr, rhs, lhs));
+            WriteIntDivision(expr, lhs, rhs, fun == MODULO);
             return;
         }
 
@@ -1548,6 +1580,12 @@ internal sealed class Converter
             VisitMaybeNested(parent, operand);
             return;
         }
+        if (_jsonIntCast && IsIntegerType(GetType(other)))
+        {
+            // Beside an int in integer division or timestamp(): CEL requires an int there.
+            WriteDynJsonAsInt(operand, IsMultiplicativeOrNegate(parent) && !_dialect.JsonIntIsOneTerm);
+            return;
+        }
         bool tight = IsMultiplicativeOrNegate(parent);
         if (tight) _str.Append('(');
         WriteAsJsonNumber(operand);
@@ -1562,6 +1600,209 @@ internal sealed class Converter
     /// </summary>
     private bool IsDynJsonNumber(CelExprNode json, CelExprNode other) =>
         IsJsonValueAccess(json) && !IsJsonNumber(json) && IsNumericType(GetType(other));
+
+    // ========================================================================
+    // Integer division and modulo (conformance SPEC.md, "Integer division")
+    // ========================================================================
+
+    /// <summary>Whether <paramref name="type"/> is <c>int</c> or <c>uint</c>.</summary>
+    private static bool IsIntegerType(CelTypeRef? type) =>
+        type != null && (type.Kind == CelTypeKind.Int || type.Kind == CelTypeKind.Uint);
+
+    /// <summary>
+    /// Whether the <c>/</c> call <paramref name="expr"/> divides ints: its checked type, or that
+    /// of an operand, is <c>int</c> or <c>uint</c>. CEL has no arithmetic between an int and a
+    /// double, so an int operand makes it integer division whatever the other's type (a
+    /// <c>dyn</c> value).
+    /// </summary>
+    private bool IsIntDivision(CelExprNode expr, CelExprNode lhs, CelExprNode rhs) =>
+        IsIntegerType(GetType(expr)) || IsIntegerType(GetType(lhs)) || IsIntegerType(GetType(rhs));
+
+    /// <summary>
+    /// Writes CEL's <c>/</c> between two ints, or <c>%</c>, in the dialect's form that truncates
+    /// toward zero: an infix operator (<see cref="IDialect.IntDivisionOperator"/>,
+    /// <see cref="IDialect.ModuloOperator"/>), whose operands are parenthesized as for <c>/</c>,
+    /// or a function (<see cref="IDialect.WriteIntDivision"/>, <see cref="IDialect.WriteModulo"/>),
+    /// whose operands are arguments. A divisor that is the literal 0 fails, as CEL does on every
+    /// row; any divisor but an int literal is <c>NULLIF(d, 0)</c>, NULL where CEL fails. A JSON
+    /// int in either operand, at any depth of its arithmetic, is cast to the dialect's integer
+    /// type (<see cref="_jsonIntCast"/>), and for <c>/</c> on a dialect whose accessors are
+    /// numeric, so is an accessor (<see cref="_intDivisionOperand"/>).
+    /// </summary>
+    private void WriteIntDivision(CelExprNode expr, CelExprNode lhs, CelExprNode rhs, bool modulo)
+    {
+        long? divisor = IntLiteralValue(rhs);
+        if (divisor == 0)
+        {
+            throw ConversionException.Of(ErrorMessages.InvalidArguments,
+                "division by zero: the divisor of " + (modulo ? "%" : "/") + " is the literal 0");
+        }
+        string? op = modulo ? _dialect.ModuloOperator : _dialect.IntDivisionOperator;
+        bool savedJsonIntCast = _jsonIntCast;
+        bool savedIntDivisionOperand = _intDivisionOperand;
+        _jsonIntCast = true;
+        _intDivisionOperand = !modulo && _dialect.AccessorsAreNumeric;
+        try
+        {
+            SqlWriter writeDivisor = divisor != null
+                ? () => WriteIntDivisionOperand(expr, rhs, lhs, argument: op == null)
+                : () =>
+                {
+                    _str.Append("NULLIF(");
+                    WriteIntDivisionOperand(expr, rhs, lhs, argument: true);
+                    _str.Append(", 0)");
+                };
+            if (op != null)
+            {
+                WriteIntDivisionOperand(expr, lhs, rhs, argument: false);
+                _str.Append(' ').Append(op).Append(' ');
+                writeDivisor();
+            }
+            else if (modulo)
+            {
+                _dialect.WriteModulo(_str, () => WriteIntDivisionOperand(expr, lhs, rhs, argument: true), writeDivisor);
+            }
+            else
+            {
+                _dialect.WriteIntDivision(_str, () => WriteIntDivisionOperand(expr, lhs, rhs, argument: true), writeDivisor);
+            }
+        }
+        finally
+        {
+            _jsonIntCast = savedJsonIntCast;
+            _intDivisionOperand = savedIntDivisionOperand;
+        }
+    }
+
+    /// <summary>
+    /// Writes an operand of integer <c>/</c> or <c>%</c>: as a function argument
+    /// (<paramref name="argument"/>: <c>DIV(a, b)</c>, <c>MOD(a, b)</c>, <c>NULLIF(d, 0)</c>) a
+    /// whole expression without parentheses of its own, otherwise as an operand of the infix
+    /// operator, in parentheses where precedence needs them (an accessor written with an
+    /// operator too, <c>(CAST(strftime('%m', x) AS INTEGER) - 1) / 2</c>). A dyn JSON value
+    /// beside the int is cast to the integer type, as a JSON int is.
+    /// </summary>
+    private void WriteIntDivisionOperand(CelExprNode expr, CelExprNode operand, CelExprNode other, bool argument)
+    {
+        if (!argument)
+        {
+            VisitArithmeticOperand(expr, operand, other);
+            return;
+        }
+        if (IsDynJsonNumber(operand, other))
+        {
+            WriteDynJsonAsInt(operand, parenthesized: false);
+            return;
+        }
+        Visit(operand);
+    }
+
+    /// <summary>
+    /// Writes a dyn JSON value, an operand beside an int in integer division or in the argument
+    /// of <c>timestamp()</c>, as the dialect's integer type (<see cref="IDialect.WriteJsonInt"/>),
+    /// in parentheses if <paramref name="parenthesized"/>. Inside the form the access begins a
+    /// group of its own: the comparison-operand marking is cleared.
+    /// </summary>
+    private void WriteDynJsonAsInt(CelExprNode json, bool parenthesized)
+    {
+        long savedId = _comparisonOperandId;
+        _comparisonOperandId = -1;
+        try
+        {
+            if (parenthesized) _str.Append('(');
+            _dialect.WriteJsonInt(_str, () => Visit(json), unsigned: false);
+            if (parenthesized) _str.Append(')');
+        }
+        finally
+        {
+            _comparisonOperandId = savedId;
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="arg"/>, the int argument of <c>timestamp(n)</c>, as a whole
+    /// expression. A JSON int anywhere in its arithmetic, such as a value of a
+    /// <c>map&lt;string,int&gt;</c> variable, is cast to the dialect's integer type
+    /// (<see cref="_jsonIntCast"/>), <c>CAST(string_int_map-&gt;&gt;'one' AS BIGINT)</c>:
+    /// BigQuery's <c>TIMESTAMP_SECONDS</c> takes an <c>INT64</c> only (conformance SPEC.md,
+    /// "JSON numbers").
+    /// </summary>
+    private void VisitUnixSeconds(CelExprNode arg)
+    {
+        bool saved = _jsonIntCast;
+        _jsonIntCast = true;
+        try
+        {
+            Visit(arg);
+        }
+        finally
+        {
+            _jsonIntCast = saved;
+        }
+    }
+
+    /// <summary>The value of <paramref name="expr"/> if it is an int or uint literal, or unary minus of one; null otherwise.</summary>
+    private static long? IntLiteralValue(CelExprNode expr)
+    {
+        long sign = 1;
+        CelExprNode e = expr;
+        if (e.Kind == CelExprKind.Call && e.Call().Function == NEGATE && e.Call().Args.Count == 1)
+        {
+            sign = -1;
+            e = e.Call().Args[0];
+        }
+        if (e.Kind != CelExprKind.Constant) return null;
+        return e.Constant().Kind switch
+        {
+            CelConstantKind.Int64Value => sign * e.Constant().Int64Value,
+            CelConstantKind.Uint64Value => sign * unchecked((long)e.Constant().Uint64Value),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="expr"/> carries the context of an operand of integer division or
+    /// of the argument of <c>timestamp()</c> to its operands: arithmetic, and a conditional,
+    /// whose branches are the value (<see cref="VisitCallConditional"/> clears the context for
+    /// its condition).
+    /// </summary>
+    private static bool PropagatesIntegerContext(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Call
+        && expr.Call().Function is ADD or SUBTRACT or MULTIPLY or DIVIDE or MODULO or NEGATE or CONDITIONAL;
+
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a JSON value whose CEL type is <c>int</c> or
+    /// <c>uint</c>, such as a value of a <c>map&lt;string,int&gt;</c> variable.
+    /// </summary>
+    private bool IsJsonIntAccess(CelExprNode expr) => IsJsonValueAccess(expr) && IsIntegerType(GetType(expr));
+
+    /// <summary>Whether <paramref name="expr"/> is a timestamp (or SQL date type) accessor, <c>x.getFullYear()</c>.</summary>
+    private static bool IsTimeAccessor(CelExprNode expr)
+    {
+        if (expr.Kind != CelExprKind.Call || expr.Call().Target == null) return false;
+        return expr.Call().Function is TIME_GET_FULL_YEAR or TIME_GET_MONTH or TIME_GET_DATE or TIME_GET_HOURS
+            or TIME_GET_MINUTES or TIME_GET_SECONDS or TIME_GET_MILLISECONDS or TIME_GET_DAY_OF_YEAR
+            or TIME_GET_DAY_OF_MONTH or TIME_GET_DAY_OF_WEEK;
+    }
+
+    /// <summary>
+    /// Writes the accessor <paramref name="expr"/>, which <see cref="Visit"/> has entered, in an
+    /// operand of <c>/</c> between ints on a dialect whose accessors are numeric, cast to the
+    /// dialect's integer type, so that the division truncates: PostgreSQL's <c>EXTRACT</c> is a
+    /// <c>numeric</c>, and <c>EXTRACT(YEAR FROM x) / 100</c> is 20.24 for 2024. The cast is one
+    /// term, so an accessor written with an operator (<c>EXTRACT(MONTH FROM x) - 1</c>) needs no
+    /// parentheses of its own.
+    /// </summary>
+    private void WriteIntegerAccessor(CelExprNode expr)
+    {
+        _intDivisionOperand = false;
+        _jsonIntCast = false;
+        _str.Append("CAST(");
+        VisitKind(expr);
+        _str.Append(" AS ");
+        _dialect.WriteTypeName(_str, "int");
+        _str.Append(')');
+    }
 
     // ========================================================================
     // Equality Operators (==, !=) with IS NULL / IS TRUE / IS FALSE handling
@@ -1764,8 +2005,17 @@ internal sealed class Converter
         {
             long savedId = _comparisonOperandId;
             _comparisonOperandId = -1;
+            CelTypeRef? type = GetType(expr);
             try
             {
+                if (_jsonIntCast && IsIntegerType(type))
+                {
+                    // In integer division or timestamp(): the dialect's integer type, unsigned
+                    // for a uint (conformance SPEC.md, "JSON numbers").
+                    _jsonIntCast = false;
+                    _dialect.WriteJsonInt(_str, () => WriteJsonAccess(expr, write), type!.Kind == CelTypeKind.Uint);
+                    return;
+                }
                 _dialect.WriteJsonNumber(_str, () => WriteJsonAccess(expr, write));
             }
             finally
@@ -1937,7 +2187,13 @@ internal sealed class Converter
         CelExprNode falseExpr = call.Args[2];
 
         _str.Append("CASE ");
+        bool savedJsonIntCast = _jsonIntCast;
+        bool savedIntDivisionOperand = _intDivisionOperand;
+        _jsonIntCast = false;
+        _intDivisionOperand = false;
         VisitPredicate(condition);
+        _jsonIntCast = savedJsonIntCast;
+        _intDivisionOperand = savedIntDivisionOperand;
         _str.Append(" WHEN TRUE THEN ");
         WriteConditionalBranch(trueExpr, falseExpr);
         _str.Append(" WHEN FALSE THEN ");
@@ -4139,7 +4395,7 @@ internal sealed class Converter
         // "Timestamps from numbers"), not the cast of a string.
         if (GetType(arg)?.Kind == CelTypeKind.Int)
         {
-            _dialect.WriteTimestampFromSeconds(_str, () => Visit(arg));
+            _dialect.WriteTimestampFromSeconds(_str, () => VisitUnixSeconds(arg));
             return;
         }
         _dialect.WriteTimestampCast(_str, () => Visit(arg));
@@ -5945,8 +6201,10 @@ internal sealed class Converter
     private void VisitMaybeNested(CelExprNode parent, CelExprNode child)
     {
         bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
-            || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child))
-            || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child))
+            || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child)
+                && !_intDivisionOperand)
+            || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child)
+                && !(_jsonIntCast && IsIntegerType(GetType(child)) && _dialect.JsonIntIsOneTerm))
             || IsCompoundUnaryMinusIn(parent, child)
             || IsBareComparisonComprehensionIn(parent, child);
         if (!needsParens)

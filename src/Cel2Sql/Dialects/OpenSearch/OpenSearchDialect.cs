@@ -297,6 +297,19 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><see cref="WriteJsonNumber"/>: a <c>map&lt;string,int&gt;</c> value is a <c>long</c> already (SPEC.md, "JSON numbers").</summary>
+    public override void WriteJsonInt(StringBuilder w, SqlWriter writeValue, bool unsigned) =>
+        WriteJsonNumber(w, writeValue);
+
+    /// <summary>False: <see cref="WriteJsonInt"/> keeps the parentheses of <c>(x.k)</c>, <c>((x.k)) / 2</c>.</summary>
+    public override bool JsonIntIsOneTerm => false;
+
+    /// <summary>
+    /// <c>%</c>, which has the sign of the dividend, where <c>MOD(-10, 7)</c> is 4 (SPEC.md,
+    /// "Integer division").
+    /// </summary>
+    public override string? ModuloOperator => "%";
+
     public override void WriteTypeName(StringBuilder w, string celTypeName)
     {
         switch (celTypeName)

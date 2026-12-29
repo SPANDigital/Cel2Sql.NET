@@ -39,11 +39,44 @@ public interface IDialect
     void WriteStringConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
 
     /// <summary>
-    /// Writes the remainder of an integer division, CEL's <c>%</c>: <c>MOD(lhs, rhs)</c> on every
-    /// dialect (<see cref="DialectBase"/>). The writers put an operand in parentheses where an
-    /// infix <c>%</c> would need them.
+    /// Writes the remainder of an integer division, CEL's <c>%</c>, as a function, where
+    /// <see cref="ModuloOperator"/> is null: <c>MOD(lhs, rhs)</c> (<see cref="DialectBase"/>).
+    /// The operands are written as arguments, without parentheses of their own.
     /// </summary>
     void WriteModulo(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
+
+    /// <summary>
+    /// The infix operator of CEL's <c>%</c>, or null to write it with <see cref="WriteModulo"/>
+    /// (conformance SPEC.md, "Integer division"). <c>MOD()</c> has the sign of the dividend on
+    /// every dialect but OpenSearch, whose <c>MOD(-10, 7)</c> is 4 and which answers <c>%</c>.
+    /// The operator binds as tightly as <c>*</c>, and its operands are parenthesized as for
+    /// <c>/</c>.
+    /// </summary>
+    string? ModuloOperator { get; }
+
+    /// <summary>
+    /// The infix operator of CEL's <c>/</c> between two ints, which truncates toward zero, or
+    /// null to write it with <see cref="WriteIntDivision"/> (conformance SPEC.md, "Integer
+    /// division"): <c>/</c> on PostgreSQL, SQLite and OpenSearch, <c>DIV</c> on MySQL,
+    /// <c>//</c> on DuckDB and <c>div</c> on Spark, each binding as tightly as <c>*</c>;
+    /// BigQuery answers null. A division of doubles is always <c>/</c>.
+    /// </summary>
+    string? IntDivisionOperator { get; }
+
+    /// <summary>
+    /// Writes CEL's <c>/</c> between two ints as a function, where
+    /// <see cref="IntDivisionOperator"/> is null: <c>DIV(lhs, rhs)</c> (BigQuery). The operands
+    /// are written as arguments, without parentheses of their own.
+    /// </summary>
+    void WriteIntDivision(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs);
+
+    /// <summary>
+    /// Whether the timestamp accessors (<see cref="WriteExtract"/>) give a type that <c>/</c>
+    /// does not truncate, so that an accessor in an operand of CEL's <c>/</c> between two ints
+    /// is cast to the dialect's integer type: PostgreSQL's <c>EXTRACT</c> is a <c>numeric</c>
+    /// (14 and later), and <c>EXTRACT(YEAR FROM x) / 100</c> is 20.24 for 2024.
+    /// </summary>
+    bool AccessorsAreNumeric { get; }
 
     /// <summary>
     /// Writes a regex match against a literal pattern, already converted by
@@ -124,6 +157,25 @@ public interface IDialect
     /// <c>CAST(v AS FLOAT64)</c> on BigQuery, <c>(v) + 0</c> on MySQL, SQLite and Spark.
     /// </summary>
     void WriteJsonNumber(StringBuilder w, SqlWriter writeValue);
+
+    /// <summary>
+    /// Writes a JSON value whose CEL type is <c>int</c> or <c>uint</c>, such as a value of a
+    /// <c>map&lt;string,int&gt;</c> variable, as the dialect's integer type where an integer is
+    /// needed: in an operand of integer <c>/</c> or <c>%</c>, or in the argument of
+    /// <c>timestamp()</c>, at any depth of the arithmetic that forms it (conformance SPEC.md,
+    /// "JSON numbers"). The default is <c>CAST(v AS t)</c> with <see cref="WriteTypeName"/> of
+    /// <c>int</c>, or of <c>uint</c> when <paramref name="unsigned"/> (MySQL <c>UNSIGNED</c>,
+    /// DuckDB <c>UBIGINT</c>), so that a uint above the largest signed integer keeps its value.
+    /// OpenSearch, whose value is a <c>long</c> already, writes <see cref="WriteJsonNumber"/>.
+    /// </summary>
+    void WriteJsonInt(StringBuilder w, SqlWriter writeValue, bool unsigned);
+
+    /// <summary>
+    /// Whether <see cref="WriteJsonInt"/> writes one term, which takes no parentheses of its own
+    /// as an operand of <c>*</c>, <c>/</c> or <c>%</c>. True for a cast; OpenSearch answers
+    /// false and keeps the parentheses of its number form, <c>((x.k)) / 2</c>.
+    /// </summary>
+    bool JsonIntIsOneTerm { get; }
 
     /// <summary>Writes a type name for CAST expressions.</summary>
     void WriteTypeName(StringBuilder w, string celTypeName);

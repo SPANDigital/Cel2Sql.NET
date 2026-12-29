@@ -152,6 +152,9 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><c>div</c>, which truncates with and without ANSI mode; <c>/</c> gives a <c>DOUBLE</c> (SPEC.md, "Integer division").</summary>
+    public override string? IntDivisionOperator => "div";
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");

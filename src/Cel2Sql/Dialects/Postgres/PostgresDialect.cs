@@ -140,6 +140,13 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     public override void WriteTimestampFromSeconds(StringBuilder w, SqlWriter writeSeconds) =>
         WriteFunctionOf(w, "to_timestamp", writeSeconds);
 
+    /// <summary>
+    /// True: <c>EXTRACT</c> is a <c>numeric</c> (PostgreSQL 14 and later), which <c>/</c> divides
+    /// exactly, so an accessor in an operand of CEL's <c>/</c> between two ints is cast to
+    /// <c>BIGINT</c>: <c>CAST(EXTRACT(YEAR FROM x) AS BIGINT) / 100</c>.
+    /// </summary>
+    public override bool AccessorsAreNumeric => true;
+
     public override void WriteTimestampCast(StringBuilder w, SqlWriter writeExpr)
     {
         w.Append("CAST(");

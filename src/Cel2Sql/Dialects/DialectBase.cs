@@ -248,6 +248,38 @@ public abstract class DialectBase : IDialect
         w.Append(')');
     }
 
+    /// <summary>Default null: <see cref="WriteModulo"/>. OpenSearch overrides.</summary>
+    public virtual string? ModuloOperator => null;
+
+    /// <summary>Default <c>/</c>, which truncates two integers (PostgreSQL, SQLite, OpenSearch).</summary>
+    public virtual string? IntDivisionOperator => "/";
+
+    /// <summary>Default <c>DIV(lhs, rhs)</c>, used where <see cref="IntDivisionOperator"/> is null (BigQuery).</summary>
+    public virtual void WriteIntDivision(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
+    {
+        w.Append("DIV(");
+        writeLhs();
+        w.Append(", ");
+        writeRhs();
+        w.Append(')');
+    }
+
+    /// <summary>Default false. PostgreSQL overrides.</summary>
+    public virtual bool AccessorsAreNumeric => false;
+
+    /// <summary>Default <c>CAST(v AS int|uint)</c>, one term. OpenSearch overrides.</summary>
+    public virtual void WriteJsonInt(StringBuilder w, SqlWriter writeValue, bool unsigned)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS ");
+        WriteTypeName(w, unsigned ? "uint" : "int");
+        w.Append(')');
+    }
+
+    /// <summary>Default true: <see cref="WriteJsonInt"/> is a cast. OpenSearch overrides.</summary>
+    public virtual bool JsonIntIsOneTerm => true;
+
     /// <summary>Default list concat: the <c>||</c> operator on arrays. MySQL, whose lists are JSON, overrides.</summary>
     public virtual void WriteListConcat(StringBuilder w, SqlWriter writeLhs, SqlWriter writeRhs)
     {

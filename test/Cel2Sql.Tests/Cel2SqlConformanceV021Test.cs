@@ -1,0 +1,179 @@
+using AwesomeAssertions;
+using Cel2Sql.Cel;
+using Cel2Sql.Errors;
+using Xunit;
+
+namespace Cel2Sql.Tests;
+
+/// <summary>
+/// Rules of conformance suite v0.21.0 beyond its cases, and the review findings of other ports:
+/// integer division of a JSON uint (cast to the unsigned type), of an accessor written with an
+/// operator (kept in parentheses) and of an accessor whose SQL type is numeric (cast, so that
+/// <c>/</c> truncates), JSON values in the branches of a conditional, and dyn JSON values beside
+/// an int.
+/// </summary>
+public class Cel2SqlConformanceV021Test
+{
+    private static readonly CelEnvironment Env = CelEnvironment.NewBuilder()
+        .AddVariable("age", CelVarType.Int)
+        .AddVariable("height", CelVarType.Double)
+        .AddVariable("name", CelVarType.String)
+        .AddVariable("created_at", CelVarType.Timestamp)
+        .AddVariable("m", CelVarType.Map(CelVarType.String, CelVarType.Int))
+        .AddVariable("u", CelVarType.Map(CelVarType.String, CelVarType.Uint))
+        .AddVariable("d", CelVarType.Map(CelVarType.String, CelVarType.Dyn))
+        .Build();
+
+    private const string OpenSearch = "OpenSearch";
+
+    private static Dialects.IDialect D(string dialect) =>
+        dialect == OpenSearch ? new Dialects.OpenSearch.OpenSearchDialect() : TestDialects.Get(dialect);
+
+    private static string Convert(string cel, string dialect)
+    {
+        CelAst ast = Env.Compile(cel);
+        Action<ConvertOptions> options = o => o.WithDialect(D(dialect)).WithJsonVariables("m", "u", "d");
+        string sql = Cel2SqlConverter.Convert(ast, options);
+        Cel2SqlConverter.ConvertParameterized(ast, options);
+        return sql;
+    }
+
+    // --- A JSON uint is cast to the dialect's unsigned type --------------------------------
+
+    [Theory]
+    [InlineData(TestDialects.MySql, "CAST(u->>'$.k' AS UNSIGNED) DIV 2 = 4611686018427387904")]
+    [InlineData(TestDialects.DuckDb, "CAST(u->>'k' AS UBIGINT) // 2 = 4611686018427387904")]
+    [InlineData(TestDialects.Sqlite, "CAST(json_extract(u, '$.k') AS INTEGER) / 2 = 4611686018427387904")]
+    [InlineData(TestDialects.BigQuery, "DIV(CAST(JSON_VALUE(u, '$.k') AS INT64), 2) = 4611686018427387904")]
+    [InlineData(OpenSearch, "((u.k)) / 2 = 4611686018427387904")]
+    public void JsonUintInDivisionIsCastToTheUnsignedType(string dialect, string want) =>
+        Convert("u.k / 2u == 4611686018427387904u", dialect).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.MySql, "MOD(CAST(u->>'$.k' AS UNSIGNED), 10) = 8")]
+    [InlineData(TestDialects.DuckDb, "MOD(CAST(u->>'k' AS UBIGINT), 10) = 8")]
+    public void JsonUintInModuloIsCastToTheUnsignedType(string dialect, string want) =>
+        Convert("u.k % 10u == 8u", dialect).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.MySql, "CAST(m->>'$.k' AS SIGNED) DIV 2 = 1")]
+    [InlineData(TestDialects.DuckDb, "CAST(m->>'k' AS BIGINT) // 2 = 1")]
+    public void JsonIntInDivisionKeepsTheSignedType(string dialect, string want) =>
+        Convert("m.k / 2 == 1", dialect).Should().Be(want);
+
+    // --- An accessor written with an operator keeps its grouping in / ----------------------
+
+    [Theory]
+    [InlineData(TestDialects.Sqlite, "(CAST(strftime('%m', created_at) AS INTEGER) - 1) / 2 = 0")]
+    [InlineData(TestDialects.MySql, "(EXTRACT(MONTH FROM created_at) - 1) DIV 2 = 0")]
+    [InlineData(TestDialects.DuckDb, "(EXTRACT(MONTH FROM created_at) - 1) // 2 = 0")]
+    [InlineData(TestDialects.Spark, "(EXTRACT(MONTH FROM created_at) - 1) div 2 = 0")]
+    [InlineData(TestDialects.BigQuery, "DIV(EXTRACT(MONTH FROM created_at) - 1, 2) = 0")]
+    [InlineData(OpenSearch, "(EXTRACT(MONTH FROM created_at) - 1) / 2 = 0")]
+    [InlineData(TestDialects.PostgreSql, "CAST(EXTRACT(MONTH FROM created_at) - 1 AS BIGINT) / 2 = 0")]
+    public void AccessorWithAnOperatorKeepsItsGroupingAsADividend(string dialect, string want) =>
+        Convert("created_at.getMonth() / 2 == 0", dialect).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.Sqlite, "12 / NULLIF(CAST(strftime('%m', created_at) AS INTEGER) - 1, 0) = 1")]
+    [InlineData(TestDialects.PostgreSql, "12 / NULLIF(CAST(EXTRACT(MONTH FROM created_at) - 1 AS BIGINT), 0) = 1")]
+    [InlineData(OpenSearch, "12 / NULLIF(DAYOFWEEK(created_at) - 1, 0) = 1")]
+    public void AccessorWithAnOperatorAsADivisor(string dialect, string want) =>
+        Convert(dialect == OpenSearch ? "12 / created_at.getDayOfWeek() == 1" : "12 / created_at.getMonth() == 1", dialect)
+            .Should().Be(want);
+
+    [Theory]
+    [InlineData(OpenSearch, "(DAYOFWEEK(created_at) - 1) % 2 = 0")]
+    [InlineData(TestDialects.MySql, "(DAYOFWEEK(created_at) - 1) DIV 2 = 0")]
+    public void DayOfWeekWithAnOperatorKeepsItsGrouping(string dialect, string want) =>
+        Convert(dialect == OpenSearch ? "created_at.getDayOfWeek() % 2 == 0" : "created_at.getDayOfWeek() / 2 == 0", dialect)
+            .Should().Be(want);
+
+    // --- / truncates when the SQL type of an operand is numeric (PostgreSQL EXTRACT) ------
+
+    [Theory]
+    [InlineData("created_at.getFullYear() / 100 == 20", "CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100 = 20")]
+    [InlineData("(created_at.getFullYear() + 1) / 100 == 20", "(CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) + 1) / 100 = 20")]
+    [InlineData("-created_at.getHours() / 2 == 0", "-CAST(EXTRACT(HOUR FROM created_at) AS BIGINT) / 2 = 0")]
+    [InlineData("(age > 1 ? created_at.getFullYear() : 0) / 100 == 20",
+        "(CASE age > 1 WHEN TRUE THEN CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) WHEN FALSE THEN 0 END) / 100 = 20")]
+    [InlineData("age / created_at.getDayOfMonth() == 1", "age / NULLIF(CAST(EXTRACT(DAY FROM created_at) - 1 AS BIGINT), 0) = 1")]
+    [InlineData("created_at.getMilliseconds() / 10 == 1",
+        "CAST(FLOOR(EXTRACT(MILLISECONDS FROM created_at)) % 1000 AS BIGINT) / 10 = 1")]
+    public void PostgresAccessorInDivisionIsCastSoThatItTruncates(string cel, string want) =>
+        Convert(cel, TestDialects.PostgreSql).Should().Be(want);
+
+    [Theory]
+    [InlineData("created_at.getFullYear() % 100 == 24", "MOD(EXTRACT(YEAR FROM created_at), 100) = 24")]
+    [InlineData("created_at.getFullYear() * 2 == 4048", "EXTRACT(YEAR FROM created_at) * 2 = 4048")]
+    [InlineData("created_at.getFullYear() == 2024", "EXTRACT(YEAR FROM created_at) = 2024")]
+    [InlineData("size(string(created_at.getFullYear())) / 2 == 2",
+        "LENGTH(CAST(EXTRACT(YEAR FROM created_at) AS TEXT)) / 2 = 2")]
+    public void PostgresAccessorOutsideTheArithmeticOfADivisionIsNotCast(string cel, string want) =>
+        Convert(cel, TestDialects.PostgreSql).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.DuckDb, "EXTRACT(YEAR FROM created_at) // 100 = 20")]
+    [InlineData(TestDialects.MySql, "EXTRACT(YEAR FROM created_at) DIV 100 = 20")]
+    [InlineData(TestDialects.BigQuery, "DIV(EXTRACT(YEAR FROM created_at), 100) = 20")]
+    public void AccessorsThatAreIntegersAreNotCast(string dialect, string want) =>
+        Convert("created_at.getFullYear() / 100 == 20", dialect).Should().Be(want);
+
+    // --- JSON values in integer division ---------------------------------------------------
+
+    [Theory]
+    [InlineData("(age > 1 ? m.k : 0) / 2 == 1",
+        "(CASE age > 1 WHEN TRUE THEN CAST(m->>'k' AS BIGINT) WHEN FALSE THEN 0 END) / 2 = 1")]
+    [InlineData("(m.k > 1 ? age : 0) / 2 == 1",
+        "(CASE (m->>'k')::numeric > 1 WHEN TRUE THEN age WHEN FALSE THEN 0 END) / 2 = 1")]
+    [InlineData("d.n / 2 == 1", "CAST(d->>'n' AS BIGINT) / 2 = 1")]
+    [InlineData("(d.n - 4) / 2 == 1", "(CAST(d->>'n' AS BIGINT) - 4) / 2 = 1")]
+    [InlineData("age / d.n == 1", "age / NULLIF(CAST(d->>'n' AS BIGINT), 0) = 1")]
+    [InlineData("m.k * 2 == 2", "((m->>'k')::numeric) * 2 = 2")]
+    [InlineData("d.n / 2.0 == 1.0", "((d->>'n')::numeric) / 2.0 = 1.0")]
+    public void PostgresJsonValuesInIntegerDivision(string cel, string want) =>
+        Convert(cel, TestDialects.PostgreSql).Should().Be(want);
+
+    [Theory]
+    [InlineData(TestDialects.DuckDb, "CAST(d->>'n' AS BIGINT) // 2 = 1")]
+    [InlineData(TestDialects.Spark, "CAST(get_json_object(d, '$.n') AS BIGINT) div 2 = 1")]
+    [InlineData(TestDialects.BigQuery, "DIV(CAST(JSON_VALUE(d, '$.n') AS INT64), 2) = 1")]
+    public void DynJsonValueBesideAnIntIsCastToTheIntegerType(string dialect, string want) =>
+        Convert("d.n / 2 == 1", dialect).Should().Be(want);
+
+    // --- Division by zero, doubles ---------------------------------------------------------
+
+    [Theory]
+    [InlineData("age / 0 == 0")]
+    [InlineData("age % 0 == 0")]
+    [InlineData("age / -0 == 0")]
+    [InlineData("u.k / 0u == 0u")]
+    public void LiteralZeroDivisorIsRefused(string cel)
+    {
+        CelAst ast = Env.Compile(cel);
+        Action<ConvertOptions> options = o => o.WithJsonVariables("m", "u", "d");
+        foreach (Action convert in new Action[]
+                 {
+                     () => Cel2SqlConverter.Convert(ast, options),
+                     () => Cel2SqlConverter.ConvertParameterized(ast, options),
+                 })
+        {
+            convert.Should().Throw<ConversionException>().Which.UserMessage.Should().Be(ErrorMessages.InvalidArguments);
+        }
+    }
+
+    [Theory]
+    [InlineData(TestDialects.MySql, "height / 2.0 = 1.0")]
+    [InlineData(TestDialects.BigQuery, "height / 2.0 = 1.0")]
+    public void DoubleDivisionIsUnchanged(string dialect, string want) =>
+        Convert("height / 2.0 == 1.0", dialect).Should().Be(want);
+
+    [Fact]
+    public void ParameterizedDivisorIsBoundWithoutNullif()
+    {
+        ConvertResult r = Cel2SqlConverter.ConvertParameterized(Env.Compile("age / 7 == 4"),
+            o => o.WithDialect(TestDialects.Get(TestDialects.MySql)));
+        r.Sql.Should().Be("age DIV ? = ?");
+        r.Parameters.Should().Equal(7L, 4L);
+    }
+}
