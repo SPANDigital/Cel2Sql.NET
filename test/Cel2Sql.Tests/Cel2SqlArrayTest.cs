@@ -113,7 +113,7 @@ public class Cel2SqlArrayTest
     [Theory]
     [InlineData("string_list[age] == \"a\"", "string_list[age + 1] = 'a'")]
     [InlineData("[1, 2, 3][0] == 1", "(ARRAY[1, 2, 3])[1] = 1")]
-    [InlineData("(string_list + [\"z\"])[0] == \"a\"", "(string_list || ARRAY['z'])[1] = 'a'")]
+    [InlineData("(string_list + [\"z\"])[0] == \"a\"", "(CASE WHEN string_list IS NOT NULL THEN string_list || ARRAY['z'] END)[1] = 'a'")]
     public void PostgresParenthesizesOnlyWhatIsNotAColumn(string cel, string expectedSql)
     {
         var ast = CelTestEnv.Compile(cel);
@@ -134,7 +134,7 @@ public class Cel2SqlArrayTest
     [Theory]
     [InlineData(TestDialects.DuckDb, "(string_list || ['z'])[1] = 'a'")]
     [InlineData(TestDialects.BigQuery, "(string_list || ['z'])[OFFSET(0)] = 'a'")]
-    [InlineData(TestDialects.Spark, "(string_list || array('z'))[0] = 'a'")]
+    [InlineData(TestDialects.Spark, "get((string_list || array('z')), 0) = 'a'")]
     public void IndexedOperatorExpressionIsParenthesized(string dialectName, string expectedSql)
     {
         var ast = CelTestEnv.Compile("(string_list + [\"z\"])[0] == \"a\"");

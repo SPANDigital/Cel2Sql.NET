@@ -564,10 +564,11 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// </para>
     /// </summary>
     /// <summary>
-    /// True: <c>MOD()</c> is a <c>REAL</c> (<c>MOD(-7, 2)</c> is -1.0), which <c>/</c> divides
-    /// exactly, so a remainder in an operand of integer <c>/</c> is cast to <c>INTEGER</c>.
+    /// <c>%</c>: SQLite's <c>MOD()</c> is a <c>REAL</c>, which reads its operands as doubles, so
+    /// <c>MOD(9007199254741025, 4)</c> is 0.0; <c>%</c> takes two <c>INTEGER</c>s and has the
+    /// sign of the dividend (conformance SPEC.md, "Integer division").
     /// </summary>
-    public override bool ModuloIsReal => true;
+    public override string? ModuloOperator => "%";
 
     public override void WriteTimestampArithmetic(StringBuilder w, string op, SqlWriter writeTs, SqlWriter writeDur)
     {
@@ -905,4 +906,22 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         string sanitized = column.Replace(".", "_").Replace(" ", "_").Replace("-", "_");
         return sanitized.Length > 50 ? sanitized.Substring(0, 50) : sanitized;
     }
+
+    /// <summary><c>json_extract(doc, '$.labels[0]')</c>: one path, the index in it.</summary>
+    public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("json_extract(");
+        writeBase();
+        w.Append(", '$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append('[').Append(index).Append("]')");
+    }
+
+    /// <summary>Refused: <c>json_extract</c> gives a <c>REAL</c> for an integer above 2^63 - 1.</summary>
+    public override void WriteJsonUint(StringBuilder w, SqlWriter writeValue) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a JSON uint is not supported by the sqlite dialect, whose json_extract gives a REAL above 2^63 - 1");
 }

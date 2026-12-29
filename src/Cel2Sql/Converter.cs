@@ -172,6 +172,12 @@ internal sealed class Converter
     private readonly IReadOnlySet<string> _jsonVariables;
     private readonly IReadOnlyDictionary<string, string> _columnAliases;
     private readonly List<object?> _parameters = new();
+    // The ids of the list concatenations that are operands of a concatenation guarded by its NULL
+    // test (IDialect.ConcatenationTakesNullAsEmpty), which tests their operands already.
+    private readonly HashSet<long> _guardedConcatOperands = new();
+    // How many Spark failure tests F(e) have been written (ElementFailureTest), so that a filter()
+    // can tell whether its predicate has one.
+    private int _failureTestsWritten;
     private int _depth = 0;
     private int _comprehensionDepth = 0;
     private int _paramCount;
@@ -187,10 +193,11 @@ internal sealed class Converter
     // cast to the dialect's integer type (IDialect.WriteJsonInt; conformance SPEC.md, "JSON
     // numbers"). Visit clears it below anything but arithmetic and a conditional's branches.
     private bool _jsonIntCast;
-    // True while an operand of / between ints is written on a dialect whose timestamp accessors
-    // are numeric (IDialect.AccessorsAreNumeric): Visit casts an accessor in the arithmetic that
-    // forms it to the integer type, so that / truncates. Cleared as _jsonIntCast is.
+    // True while an operand of / or % between ints is written (_intDivisionIsModulo says which):
+    // Visit casts an accessor in the arithmetic that forms it to the integer type where its SQL
+    // type is not one (CastsAccessorInIntDivision), so that / truncates. Cleared as _jsonIntCast is.
     private bool _intDivisionOperand;
+    private bool _intDivisionIsModulo;
 
     // Parenthesising JSON accesses for dialects that need it
     // (IDialect.JsonAccessNeedsParentheses; see WriteJsonAccess).
@@ -576,9 +583,7 @@ internal sealed class Converter
             TakeContextFlags();
             if (_jsonIntCast || _intDivisionOperand)
             {
-                if (_intDivisionOperand
-                    && ((_dialect.AccessorsAreNumeric && IsTimeAccessor(expr))
-                        || (_dialect.ModuloIsReal && expr.Kind == CelExprKind.Call && expr.Call().Function == MODULO)))
+                if (CastsAccessorInIntDivision(expr))
                 {
                     WriteIntegerAccessor(expr);
                     return;
@@ -594,6 +599,12 @@ internal sealed class Converter
                         _jsonIntCast = false;
                     }
                 }
+            }
+            if (!_dialect.SupportsListsOfLists && GetType(expr) is { Kind: CelTypeKind.List } listType
+                && IsListType(listType.ElemType))
+            {
+                // BigQuery has no array of arrays (conformance SPEC.md, "Lists of lists").
+                throw UnsupportedFeature("a list of lists is not supported by the " + _dialect.Name.Value() + " dialect");
             }
             if (_timestampComparisonOperands.Contains(expr.Id))
             {
@@ -821,14 +832,15 @@ internal sealed class Converter
             }
             case CelConstantKind.Uint64Value:
             {
-                long val = (long)c.Uint64Value;
+                ulong val = c.Uint64Value;
                 if (_parameterize)
                 {
-                    WriteParam(val);
+                    // A uint above the largest long is bound as a ulong, not wrapped around.
+                    WriteParam(val <= long.MaxValue ? (object)(long)val : val);
                 }
                 else
                 {
-                    _str.Append(val);
+                    _dialect.WriteUintLiteral(_str, val);
                 }
                 break;
             }
@@ -1661,11 +1673,20 @@ internal sealed class Converter
             throw ConversionException.Of(ErrorMessages.InvalidArguments,
                 "division by zero: the divisor of " + (modulo ? "%" : "/") + " is the literal 0");
         }
-        string? op = modulo ? _dialect.ModuloOperator : _dialect.IntDivisionOperator;
+        bool jsonUint = IsJsonUint(lhs) || IsJsonUint(rhs);
+        if (jsonUint && !modulo && !_dialect.SupportsJsonUintDivision)
+        {
+            throw UnsupportedFeature("the division of a JSON uint is not supported by the " + _dialect.Name.Value()
+                + " dialect, whose integer quotient of an exact type wraps around");
+        }
+        string? op = modulo ? _dialect.ModuloOperator
+            : jsonUint ? _dialect.JsonUintDivisionOperator : _dialect.IntDivisionOperator;
         bool savedJsonIntCast = _jsonIntCast;
         bool savedIntDivisionOperand = _intDivisionOperand;
+        bool savedIntDivisionIsModulo = _intDivisionIsModulo;
         _jsonIntCast = true;
-        _intDivisionOperand = !modulo && (_dialect.AccessorsAreNumeric || _dialect.ModuloIsReal);
+        _intDivisionOperand = true;
+        _intDivisionIsModulo = modulo;
         try
         {
             SqlWriter writeDivisor = divisor != null
@@ -1695,7 +1716,30 @@ internal sealed class Converter
         {
             _jsonIntCast = savedJsonIntCast;
             _intDivisionOperand = savedIntDivisionOperand;
+            _intDivisionIsModulo = savedIntDivisionIsModulo;
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="expr"/>, in an operand of integer <c>/</c> or <c>%</c>
+    /// (<see cref="_intDivisionOperand"/>), is an accessor whose SQL type is not an integer, so
+    /// that it is cast to the integer type (<see cref="WriteIntegerAccessor"/>): a timestamp
+    /// accessor in <c>/</c> where <see cref="IDialect.AccessorsAreNumeric"/> (PostgreSQL's
+    /// <c>EXTRACT</c> is a <c>numeric</c>), and a duration total in either where
+    /// <see cref="IDialect.DurationTotalIsInteger"/> is false (the <c>TRUNC(EXTRACT(EPOCH ...))</c>
+    /// of PostgreSQL and DuckDB is a <c>numeric</c> or a <c>DOUBLE</c>, whose <c>//</c> floors).
+    /// </summary>
+    private bool CastsAccessorInIntDivision(CelExprNode expr)
+    {
+        if (!_intDivisionOperand || !IsTimeAccessor(expr))
+        {
+            return false;
+        }
+        if (IsDurationType(GetType(expr.Call().Target)))
+        {
+            return !_dialect.DurationTotalIsInteger && _dialect.HasIntervalValues;
+        }
+        return !_intDivisionIsModulo && _dialect.AccessorsAreNumeric;
     }
 
     /// <summary>
@@ -1800,6 +1844,14 @@ internal sealed class Converter
     /// </summary>
     private bool IsJsonIntAccess(CelExprNode expr) => IsJsonValueAccess(expr) && IsIntegerType(GetType(expr));
 
+    /// <summary>
+    /// Whether <paramref name="expr"/> is a JSON value whose CEL type is <c>uint</c>, such as a
+    /// value of a <c>map&lt;string,uint&gt;</c> variable: it may exceed the largest signed 64-bit
+    /// integer, and is cast to an exact type wherever it is (<see cref="IDialect.WriteJsonUint"/>;
+    /// conformance SPEC.md, "JSON uints").
+    /// </summary>
+    private bool IsJsonUint(CelExprNode expr) => IsJsonValueAccess(expr) && GetType(expr)?.Kind == CelTypeKind.Uint;
+
     /// <summary>Whether <paramref name="expr"/> is a timestamp (or SQL date type) accessor, <c>x.getFullYear()</c>.</summary>
     private static bool IsTimeAccessor(CelExprNode expr)
     {
@@ -1897,6 +1949,7 @@ internal sealed class Converter
             Action? test = ElementFailureTest(expr, lhs, rhs);
             if (test != null)
             {
+                _failureTestsWritten++;
                 _str.Append("CASE WHEN ");
                 test();
                 _str.Append(" THEN ");
@@ -2048,6 +2101,14 @@ internal sealed class Converter
             CelTypeRef? type = GetType(expr);
             try
             {
+                if (type!.Kind == CelTypeKind.Uint)
+                {
+                    // A JSON uint is cast to an exact type wherever it is, one term
+                    // (conformance SPEC.md, "JSON uints").
+                    _jsonIntCast = false;
+                    _dialect.WriteJsonUint(_str, () => WriteJsonAccess(expr, write));
+                    return;
+                }
                 if (_jsonIntCast && IsIntegerType(type))
                 {
                     // In integer division or timestamp(): the dialect's integer type, unsigned
@@ -2168,9 +2229,7 @@ internal sealed class Converter
         // List concatenation: || on arrays, JSON_MERGE_PRESERVE on MySQL
         if (IsListType(lhsType) && IsListType(rhsType))
         {
-            _dialect.WriteListConcat(_str,
-                    () => VisitListConcatOperand(expr, lhs),
-                    () => VisitListConcatOperand(expr, rhs));
+            WriteListConcat(expr, lhs, rhs);
             return;
         }
 
@@ -2179,35 +2238,312 @@ internal sealed class Converter
     }
 
     /// <summary>
-    /// Visits an operand of list concatenation. Where an empty <c>map()</c>/<c>filter()</c>
-    /// result is NULL (<see cref="IDialect.EmptyListComprehensionIsNull"/>, MySQL's
-    /// <c>JSON_ARRAYAGG</c>), it is <c>COALESCE(..., &lt;empty list&gt;)</c>, so that the
-    /// concatenation is not NULL; where its source list may be NULL, where CEL fails, it stays
-    /// NULL there: <c>CASE WHEN &lt;source&gt; IS NOT NULL THEN COALESCE(...) END</c>.
+    /// Writes the list concatenation <c>lhs + rhs</c> (conformance SPEC.md, "NULL lists in a
+    /// concatenation"). An empty literal operand is left out, <c>l + []</c> being <c>l</c>. Where
+    /// <see cref="IDialect.ConcatenationTakesNullAsEmpty"/> (PostgreSQL, whose <c>||</c> takes a
+    /// NULL array as an empty one) it is <c>CASE WHEN T(a) AND T(b) THEN a || b END</c>, <c>T</c>
+    /// the NULL test of <see cref="NullTest"/>, unless neither operand has one or a guarded
+    /// concatenation around it tests its operands already (<see cref="_guardedConcatOperands"/>).
+    /// </summary>
+    private void WriteListConcat(CelExprNode expr, CelExprNode lhs, CelExprNode rhs)
+    {
+        if (IsEmptyList(rhs))
+        {
+            VisitMaybeNested(expr, lhs);
+            return;
+        }
+        if (IsEmptyList(lhs))
+        {
+            VisitMaybeNested(expr, rhs);
+            return;
+        }
+        Action? test = _dialect.ConcatenationTakesNullAsEmpty && !_guardedConcatOperands.Contains(expr.Id)
+            ? NullTest(expr) : null;
+        void WriteConcat() => _dialect.WriteListConcat(_str,
+            () => VisitListConcatOperand(expr, lhs),
+            () => VisitListConcatOperand(expr, rhs));
+        if (test == null)
+        {
+            WriteConcat();
+            return;
+        }
+        // The operands' own concatenations (an empty literal operand of theirs left out) are
+        // covered by this test while it is written; a node written again elsewhere (a split of a
+        // join writes its string more than once) is guarded again there.
+        var covered = new List<long>();
+        foreach (CelExprNode operand in new[] { WithoutEmptyListOperands(lhs), WithoutEmptyListOperands(rhs) })
+        {
+            if (operand.Kind == CelExprKind.Call && operand.Call().Function == ADD && _guardedConcatOperands.Add(operand.Id))
+            {
+                covered.Add(operand.Id);
+            }
+        }
+        try
+        {
+            _str.Append("CASE WHEN ");
+            test();
+            _str.Append(" THEN ");
+            WriteConcat();
+            _str.Append(" END");
+        }
+        finally
+        {
+            foreach (long id in covered)
+            {
+                _guardedConcatOperands.Remove(id);
+            }
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="expr"/> with every empty literal operand of list concatenation left out, as
+    /// <see cref="WriteListConcat"/> leaves it out: <c>l + []</c> is <c>l</c>, <c>[] + []</c> is
+    /// <c>[]</c>.
+    /// </summary>
+    private CelExprNode WithoutEmptyListOperands(CelExprNode expr)
+    {
+        CelExprNode cur = expr;
+        while (cur.Kind == CelExprKind.Call && cur.Call().Function == ADD && cur.Call().Args.Count == 2
+            && IsListType(GetType(cur)))
+        {
+            if (IsEmptyList(cur.Call().Args[1]))
+            {
+                cur = cur.Call().Args[0];
+            }
+            else if (IsEmptyList(cur.Call().Args[0]))
+            {
+                cur = cur.Call().Args[1];
+            }
+            else
+            {
+                break;
+            }
+        }
+        return cur;
+    }
+
+    /// <summary>
+    /// Visits an operand of list concatenation. Where
+    /// <see cref="IDialect.GuardsConcatenationAggregates"/> (MySQL, DuckDB), a <c>map()</c> or
+    /// <c>filter()</c> operand, or such a branch of a conditional operand, is guarded in place
+    /// (<see cref="WriteGuardedConcatOperand"/>). Where <see cref="IDialect.ListConcatIsFunction"/>
+    /// (MySQL's <c>JSON_MERGE_PRESERVE</c>) an operand is an argument, written without
+    /// parentheses of its own.
     /// </summary>
     private void VisitListConcatOperand(CelExprNode expr, CelExprNode operand)
     {
-        CelExprNode? source = _dialect.EmptyListComprehensionIsNull ? MapOrFilterSource(operand) : null;
-        if (source == null)
+        // An operand that is itself a concatenation with an empty literal is the other operand
+        // (WithoutEmptyListOperands), so that a built list there is guarded as an operand.
+        operand = WithoutEmptyListOperands(operand);
+        if (_dialect.GuardsConcatenationAggregates && ContainsAggregateBranch(operand))
         {
-            VisitMaybeNested(expr, operand);
+            WriteGuardedConcatOperand(operand);
             return;
         }
-        void Write()
+        if (_dialect.ListConcatIsFunction)
         {
-            _str.Append("COALESCE(");
             Visit(operand);
-            _str.Append(", ");
-            _dialect.WriteArrayLiteralOpen(_str);
-            _dialect.WriteArrayLiteralClose(_str);
-            _str.Append(')');
-        }
-        if (GuardsNullableList(source))
-        {
-            WriteNullableListGuarded(source, Write);
             return;
         }
-        Write();
+        VisitMaybeNested(expr, operand);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="operand"/> is a <c>map()</c>/<c>filter()</c>, or a conditional with
+    /// one as a branch (at any depth of conditionals).
+    /// </summary>
+    private bool ContainsAggregateBranch(CelExprNode operand)
+    {
+        while (true)
+        {
+            operand = WithoutEmptyListOperands(operand);
+            if (MapOrFilterSource(operand) != null)
+            {
+                return true;
+            }
+            if (operand.Kind != CelExprKind.Call || operand.Call().Function != CONDITIONAL)
+            {
+                return false;
+            }
+            if (ContainsAggregateBranch(operand.Call().Args[1]))
+            {
+                return true;
+            }
+            operand = operand.Call().Args[2];
+        }
+    }
+
+    /// <summary>
+    /// Writes a concatenation operand that <see cref="ContainsAggregateBranch"/>: a
+    /// <c>map()</c>/<c>filter()</c> guarded in place, <c>CASE WHEN T(r) THEN &lt;form&gt; END</c>,
+    /// <c>r</c> its source list, as its subquery over a NULL list gives an empty list; where
+    /// <see cref="IDialect.EmptyListComprehensionIsNull"/> (MySQL's <c>JSON_ARRAYAGG</c>) its form
+    /// is <c>COALESCE(&lt;result&gt;, JSON_ARRAY())</c>, so that an empty result is <c>[]</c>. A
+    /// conditional is written with its branches written so, in parentheses unless the
+    /// concatenation is a function; it counts one level toward the depth limit, as visiting it
+    /// would.
+    /// </summary>
+    private void WriteGuardedConcatOperand(CelExprNode operand)
+    {
+        operand = WithoutEmptyListOperands(operand);
+        CelExprNode? source = MapOrFilterSource(operand);
+        if (source != null)
+        {
+            Action? test = NullTest(source);
+            if (test != null)
+            {
+                _str.Append("CASE WHEN ");
+                test();
+                _str.Append(" THEN ");
+            }
+            if (_dialect.EmptyListComprehensionIsNull)
+            {
+                _str.Append("COALESCE(");
+                Visit(operand);
+                _str.Append(", ");
+                _dialect.WriteArrayLiteralOpen(_str);
+                _dialect.WriteArrayLiteralClose(_str);
+                _str.Append(')');
+            }
+            else
+            {
+                Visit(operand);
+            }
+            if (test != null)
+            {
+                _str.Append(" END");
+            }
+            return;
+        }
+        if (operand.Kind != CelExprKind.Call || operand.Call().Function != CONDITIONAL)
+        {
+            Visit(operand);
+            return;
+        }
+        CelCallNode call = operand.Call();
+        bool parens = !_dialect.ListConcatIsFunction;
+        bool value = _dialect.ExistsAsFieldPredicate;
+        _depth++;
+        if (value) _searchValueDepth++;
+        try
+        {
+            CheckLimits();
+            if (parens) _str.Append('(');
+            _str.Append("CASE ");
+            VisitPredicate(call.Args[0]);
+            _str.Append(" WHEN TRUE THEN ");
+            WriteGuardedConcatOperand(call.Args[1]);
+            _str.Append(" WHEN FALSE THEN ");
+            WriteGuardedConcatOperand(call.Args[2]);
+            _str.Append(" END");
+            if (parens) _str.Append(')');
+        }
+        finally
+        {
+            if (value) _searchValueDepth--;
+            _depth--;
+        }
+    }
+
+    /// <summary>
+    /// The NULL test <c>T(l)</c> of the list <paramref name="list"/>, a condition TRUE where it
+    /// is not NULL in CEL and NULL or FALSE where it is, or null where it has none (conformance
+    /// SPEC.md, "NULL lists in a concatenation"): none for a literal; <c>&lt;l&gt; IS NOT NULL</c>
+    /// for a list that may be NULL (<see cref="GuardsNullableList"/>: a list column where the
+    /// dialect's lists may be NULL, a list field of a row-typed variable, a list read from a JSON
+    /// key, a split); <c>T(r)</c> for <c>map()</c> or <c>filter()</c> of <c>r</c>;
+    /// <c>T(a) AND T(b)</c> for <c>a + b</c>, leaving out an operand with none; for
+    /// <c>c ? a : b</c>, <c>c IS NOT NULL</c> when neither branch has a test, otherwise
+    /// <c>CASE c WHEN TRUE THEN T(a) WHEN FALSE THEN T(b) END</c> with <c>TRUE</c> for a branch
+    /// that has none. Each node is read once, so the test is linear in the size of the list's
+    /// expression; a conditional counts one level toward the depth limit when written.
+    /// </summary>
+    private Action? NullTest(CelExprNode list)
+    {
+        if (list.Kind == CelExprKind.List)
+        {
+            return null;
+        }
+        if (MapOrFilterSource(list) is { } source)
+        {
+            return NullTest(source);
+        }
+        if (list.Kind == CelExprKind.Call && list.Call().Function == ADD && list.Call().Args.Count == 2
+            && IsListType(GetType(list)))
+        {
+            Action? a = NullTest(list.Call().Args[0]);
+            Action? b = NullTest(list.Call().Args[1]);
+            if (a == null || b == null)
+            {
+                return a ?? b;
+            }
+            return () =>
+            {
+                a();
+                _str.Append(" AND ");
+                b();
+            };
+        }
+        if (list.Kind == CelExprKind.Call && list.Call().Function == CONDITIONAL)
+        {
+            CelExprNode condition = list.Call().Args[0];
+            Action? a = NullTest(list.Call().Args[1]);
+            Action? b = NullTest(list.Call().Args[2]);
+            return () =>
+            {
+                bool value = _dialect.ExistsAsFieldPredicate;
+                _depth++;
+                if (value) _searchValueDepth++;
+                try
+                {
+                    CheckLimits();
+                    if (a == null && b == null)
+                    {
+                        bool parens = !HasNoFailureTest(condition);
+                        if (parens) _str.Append('(');
+                        VisitPredicate(condition);
+                        if (parens) _str.Append(')');
+                        _str.Append(" IS NOT NULL");
+                        return;
+                    }
+                    _str.Append("CASE ");
+                    VisitPredicate(condition);
+                    _str.Append(" WHEN TRUE THEN ");
+                    if (a == null) _str.Append("TRUE"); else a();
+                    _str.Append(" WHEN FALSE THEN ");
+                    if (b == null) _str.Append("TRUE"); else b();
+                    _str.Append(" END");
+                }
+                finally
+                {
+                    if (value) _searchValueDepth--;
+                    _depth--;
+                }
+            };
+        }
+        if (GuardsNullableList(list))
+        {
+            return () => WriteNullableListTest(list);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Writes <c>&lt;list&gt; IS NOT NULL</c> for a list that <see cref="GuardsNullableList"/>: a
+    /// list read from a JSON key is tested as JSON (<c>product.metadata-&gt;'labels'</c>), as a
+    /// comprehension reads it; any other as it is written.
+    /// </summary>
+    private void WriteNullableListTest(CelExprNode list)
+    {
+        if (IsJsonKeyList(list))
+        {
+            VisitJSONArray(list);
+        }
+        else
+        {
+            Visit(list);
+        }
+        _str.Append(" IS NOT NULL");
     }
 
     /// <summary>Handles the - operator. Dispatches to timestamp arithmetic or regular subtract.</summary>
@@ -2636,6 +2972,22 @@ internal sealed class Converter
         if (index.Kind == CelExprKind.Constant && index.Constant().Kind == CelConstantKind.Int64Value)
         {
             long idx = index.Constant().Int64Value;
+            if (operand.Kind == CelExprKind.Select && !operand.Select().TestOnly && ShouldUseJSONPath(operand))
+            {
+                // An index into a list held in JSON is a step of the path, read as text:
+                // doc->'labels'->>0 (conformance SPEC.md, "JSON lists").
+                var path = new List<string>();
+                CelExprNode b = operand;
+                while (b.Kind == CelExprKind.Select && !b.Select().TestOnly && ShouldUseJSONPath(b))
+                {
+                    _dialect.ValidateFieldName(b.Select().Field);
+                    path.Insert(0, b.Select().Field);
+                    b = b.Select().Operand;
+                }
+                CelExprNode root = b;
+                _dialect.WriteJsonListIndex(_str, () => Visit(root), path, idx);
+                return;
+            }
             _dialect.WriteListIndexConst(_str, () => VisitListIndexOperand(operand), idx);
         }
         else
@@ -3215,15 +3567,27 @@ internal sealed class Converter
     /// variable (<see cref="HasNoFailureTest"/>); for a conditional <c>c ? a : b</c>,
     /// <c>c IS NOT NULL</c> where neither branch has a test, otherwise
     /// <c>CASE c WHEN TRUE THEN F(a) WHEN FALSE THEN F(b) END</c> with <c>TRUE</c> for a branch
-    /// that has none; for anything else <c>e IS NOT NULL</c>. <c>e</c> is written as an operand
-    /// of <paramref name="comparison"/> is, its parameters bound again. The recursion follows
-    /// the branches of conditionals only, each once.
+    /// that has none; for a field of a row that is an element (<see cref="IsFieldOfRowElement"/>),
+    /// <c>r IS NOT NULL</c> of the row it is read from, as CEL fails on a field of a null row but
+    /// a NULL field of a row that is present is CEL's <c>null</c>; for anything else
+    /// <c>e IS NOT NULL</c>. <c>e</c> is written as an operand of <paramref name="comparison"/>
+    /// is, its parameters bound again. The recursion follows the branches of conditionals only,
+    /// each once.
     /// </summary>
     private Action? FailureTest(CelExprNode comparison, CelExprNode e)
     {
         if (HasNoFailureTest(e))
         {
             return null;
+        }
+        if (IsFieldOfRowElement(e))
+        {
+            CelExprNode row = e.Select().Operand;
+            return () =>
+            {
+                Visit(row);
+                _str.Append(" IS NOT NULL");
+            };
         }
         if (e.Kind != CelExprKind.Call || e.Call().Function != CONDITIONAL)
         {
@@ -3271,7 +3635,8 @@ internal sealed class Converter
     /// Whether <paramref name="e"/> needs no failure test (<see cref="FailureTest"/>): it does
     /// not fail in CEL, and its NULL is CEL's <c>null</c>. A literal, a variable of the
     /// environment or an element, or a field of a row-typed variable (<c>product.name</c>) that
-    /// is not a step into JSON.
+    /// is not a step into JSON. A field of a row that is an element of a list of rows is not:
+    /// the row may be NULL (<see cref="IsFieldOfRowElement"/>).
     /// </summary>
     private bool HasNoFailureTest(CelExprNode e)
     {
@@ -3281,16 +3646,37 @@ internal sealed class Converter
             case CelExprKind.Ident:
                 return true;
             case CelExprKind.Select:
-                CelSelectNode sel = e.Select();
-                // A field of a row-typed variable, or of a native row-typed element (not a JSON
-                // object whose fields are JSON access).
-                return !sel.TestOnly && !ShouldUseJSONPath(e) && sel.Operand.Kind == CelExprKind.Ident
-                    && !IsJSONElementVar(sel.Operand.Ident().Name)
-                    && GetType(sel.Operand)?.Kind == CelTypeKind.Struct;
+                return IsFieldOfRow(e) && !_comprehensionVars.Contains(e.Select().Operand.Ident().Name);
             default:
                 return false;
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="e"/> is a field of a native row (not a JSON object whose fields
+    /// are JSON access) named by an identifier: a row-typed variable or an element of a list of
+    /// rows.
+    /// </summary>
+    private bool IsFieldOfRow(CelExprNode e)
+    {
+        if (e.Kind != CelExprKind.Select)
+        {
+            return false;
+        }
+        CelSelectNode sel = e.Select();
+        return !sel.TestOnly && !ShouldUseJSONPath(e) && sel.Operand.Kind == CelExprKind.Ident
+            && !IsJSONElementVar(sel.Operand.Ident().Name)
+            && GetType(sel.Operand)?.Kind == CelTypeKind.Struct;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="e"/> is a field of a row that is the element of a comprehension
+    /// over a list of rows (<c>r.name</c>, <c>r</c> in <c>recs</c>): the row may be NULL, where
+    /// CEL fails, so its failure test is <c>r IS NOT NULL</c> (conformance SPEC.md,
+    /// "Comprehensions on Spark").
+    /// </summary>
+    private bool IsFieldOfRowElement(CelExprNode e) =>
+        IsFieldOfRow(e) && _comprehensionVars.Contains(e.Select().Operand.Ident().Name);
 
     /// <summary>
     /// Where comprehensions are higher-order functions (Spark), whether <paramref name="column"/>,
@@ -3416,56 +3802,56 @@ internal sealed class Converter
     }
 
     /// <summary>
-    /// Whether the size of <c>map()</c>/<c>filter()</c> of <paramref name="source"/> is guarded:
-    /// a list column (<see cref="IsListColumn"/>), or a list-typed column of a row-typed
-    /// variable that is not held in JSON (<c>t.arr</c>), where the dialect's lists may be NULL.
+    /// Whether <paramref name="source"/> may be NULL where CEL fails, so that the size of
+    /// <c>map()</c>/<c>filter()</c> of it is guarded and its NULL test (<see cref="NullTest"/>)
+    /// is <c>&lt;source&gt; IS NOT NULL</c>: a list read from a JSON key, a split, or a list column
+    /// that may be NULL (<see cref="IsNullableListColumn"/>).
     /// </summary>
     private bool GuardsNullableList(CelExprNode source)
     {
-        // A list held in JSON (a JSON key, NULL where the key is missing; a repeated JSON column
-        // of a row-typed variable, product.notes) and a split, whose string may be NULL, may be
-        // NULL on every dialect: BigQuery stores no NULL array, but a JSON value or a string
-        // may be NULL, and UNNEST of NULL gives no rows (suite v0.21.0).
-        if (IsJsonKeyList(source)
+        // A list read from a JSON key, NULL where the key is missing, and a split, whose string
+        // may be NULL, may be NULL on every dialect: BigQuery stores no NULL array, but a JSON
+        // value or a string may be NULL, and UNNEST of NULL gives no rows (suite v0.21.0).
+        return IsJsonKeyList(source)
             || (source.Kind == CelExprKind.Call && source.Call().Function == SPLIT)
-            || (source.Kind == CelExprKind.Select && !source.Select().TestOnly && !ShouldUseJSONPath(source)
-                && IsSchemaJSONValue(source) && IsJSONArrayField(source)))
-        {
-            return true;
-        }
-        if (!_dialect.ListColumnsMayBeNull)
-        {
-            return false;
-        }
-        if (IsListColumn(source))
-        {
-            return true;
-        }
-        if (source.Kind != CelExprKind.Select || source.Select().TestOnly || !IsListType(GetType(source)))
-        {
-            return false;
-        }
-        CelExprNode operand = source.Select().Operand;
-        return operand.Kind == CelExprKind.Ident
-            && !_comprehensionVars.Contains(operand.Ident().Name)
-            && GetType(operand)?.Kind == CelTypeKind.Struct
-            && !ShouldUseJSONPath(source) && !IsSchemaJSONValue(source);
+            || IsNullableListColumn(source);
     }
 
     /// <summary>
-    /// Writes what <paramref name="write"/> writes in <c>CASE WHEN &lt;list&gt; IS NOT NULL THEN
-    /// ... END</c>, the list a source that <see cref="GuardsNullableList"/>: a list read from a
-    /// JSON key is tested as JSON (<c>product.metadata-&gt;'labels'</c>), as a comprehension reads
-    /// it; any other as it is written.
+    /// Whether <paramref name="list"/> is a list column that may be NULL, whatever declares it
+    /// (conformance SPEC.md, "NULL list columns"): a repeated JSON field of a row-typed variable
+    /// (<see cref="IsRepeatedJsonField"/>), which may be NULL on every dialect, BigQuery included;
+    /// or, where the dialect's lists may be NULL (<see cref="IDialect.ListColumnsMayBeNull"/>), a
+    /// list column (<see cref="IsListColumn"/>) or a native list field of a row-typed variable
+    /// (<see cref="IsNativeListField"/>, <c>product.sizes</c>).
     /// </summary>
-    private void WriteNullableListGuarded(CelExprNode list, Action write)
+    private bool IsNullableListColumn(CelExprNode list) =>
+        IsRepeatedJsonField(list)
+        || (_dialect.ListColumnsMayBeNull && (IsListColumn(list) || IsNativeListField(list)));
+
+    /// <summary>
+    /// Whether <paramref name="list"/> is a repeated JSON field of a row-typed variable
+    /// (<c>product.notes</c>, <c>product.items</c>): a JSON column the schema declares repeated.
+    /// </summary>
+    private bool IsRepeatedJsonField(CelExprNode list) =>
+        list.Kind == CelExprKind.Select && !list.Select().TestOnly && !ShouldUseJSONPath(list)
+        && IsSchemaJSONValue(list) && IsJSONArrayField(list);
+
+    /// <summary>
+    /// Whether <paramref name="list"/> is a list-typed field of a row-typed variable that is not
+    /// held in JSON (<c>product.sizes</c>).
+    /// </summary>
+    private bool IsNativeListField(CelExprNode list)
     {
-        if (IsJsonKeyList(list))
+        if (list.Kind != CelExprKind.Select || list.Select().TestOnly || !IsListType(GetType(list)))
         {
-            WriteJsonListGuard(list, true, write);
-            return;
+            return false;
         }
-        WriteListColumnGuarded(list, true, write);
+        CelExprNode operand = list.Select().Operand;
+        return operand.Kind == CelExprKind.Ident
+            && !_comprehensionVars.Contains(operand.Ident().Name)
+            && GetType(operand)?.Kind == CelTypeKind.Struct
+            && !ShouldUseJSONPath(list) && !IsSchemaJSONValue(list);
     }
 
     /// <summary>
@@ -3503,13 +3889,19 @@ internal sealed class Converter
     /// Whether a comprehension or (<paramref name="membership"/>) a membership test over
     /// <paramref name="range"/> is guarded, <c>CASE WHEN &lt;column&gt; IS NOT NULL THEN ... END</c>,
     /// as <paramref name="range"/> is a list column that may be NULL
-    /// (<see cref="IDialect.ListColumnsMayBeNull"/>). A membership test is not guarded where the
+    /// (<see cref="IsNullableListColumn"/>). A membership test is not guarded where the
     /// dialect's membership is NULL for a NULL list already
-    /// (<see cref="IDialect.ListMembershipPropagatesNull"/>).
+    /// (<see cref="IDialect.ListMembershipPropagatesNull"/>; for a repeated JSON field,
+    /// <see cref="IDialect.JsonColumnMembershipNeedsGuard"/>).
     /// </summary>
-    private bool GuardsListColumn(CelExprNode range, bool membership) =>
-        IsListColumn(range) && _dialect.ListColumnsMayBeNull
-        && !(membership && _dialect.ListMembershipPropagatesNull);
+    private bool GuardsListColumn(CelExprNode range, bool membership)
+    {
+        if (IsRepeatedJsonField(range))
+        {
+            return !membership || _dialect.JsonColumnMembershipNeedsGuard;
+        }
+        return IsNullableListColumn(range) && !(membership && _dialect.ListMembershipPropagatesNull);
+    }
 
     /// <summary>
     /// Writes what <paramref name="write"/> writes, in <c>CASE WHEN &lt;column&gt; IS NOT NULL
@@ -3840,8 +4232,11 @@ internal sealed class Converter
     /// <c>COALESCE</c>; <c>size()</c> of <c>map()</c>/<c>filter()</c> of a list that may be NULL
     /// is guarded (<see cref="GuardsNullableList"/>).
     /// </summary>
-    private void WriteSize(CelExprNode target)
+    private void WriteSize(CelExprNode written)
     {
+        // An empty literal operand of a concatenation is left out (SPEC.md, "NULL lists in a
+        // concatenation"): size(l + []) is size(l).
+        CelExprNode target = WithoutEmptyListOperands(written);
         CelTypeRef? targetType = GetType(target);
 
         if (target.Kind == CelExprKind.List && target.List().Elements.Count == 0)
@@ -3893,17 +4288,31 @@ internal sealed class Converter
             // size(null) (conformance SPEC.md, "NULL list columns").
             if (dimension == 1 && IsListColumn(target))
             {
-                _dialect.WriteListLength(_str, () => Visit(target));
+                // A list of lists counts its inner lists (SPEC.md, "Lists of lists").
+                if (IsListType(targetType!.ElemType))
+                {
+                    _dialect.WriteNestedListLength(_str, () => Visit(target));
+                }
+                else
+                {
+                    _dialect.WriteListLength(_str, () => Visit(target));
+                }
                 return;
             }
-            // size() of map()/filter() of a list column that may be NULL: the subquery over a
-            // NULL list gives an empty list, whose length is 0, where CEL fails. So it is
-            // NULL there, CASE WHEN <list> IS NOT NULL THEN <size> END, the source found
-            // through any chain of map()/filter() (conformance SPEC.md, "NULL list columns").
+            // size() of map()/filter() of a list that may be NULL: the subquery over a NULL
+            // list gives an empty list, whose length is 0, where CEL fails. So it is NULL
+            // there, CASE WHEN T(source) THEN <size> END, the source found through any chain of
+            // map()/filter(), T its NULL test (NullTest), which a computed list has too
+            // (conformance SPEC.md, "NULL list columns", "NULL lists in a concatenation").
             CelExprNode? source = MapOrFilterSource(target);
-            if (source != null && GuardsNullableList(source))
+            Action? sourceTest = source == null ? null : NullTest(source);
+            if (sourceTest != null)
             {
-                WriteNullableListGuarded(source, () => _dialect.WriteArrayLength(_str, dimension, () => Visit(target)));
+                _str.Append("CASE WHEN ");
+                sourceTest();
+                _str.Append(" THEN ");
+                _dialect.WriteArrayLength(_str, dimension, () => Visit(target));
+                _str.Append(" END");
                 return;
             }
             if (target.Kind == CelExprKind.Call && target.Call().Function == ADD)
@@ -4861,6 +5270,12 @@ internal sealed class Converter
 
         string part = MapTimeFunctionToPart(fun);
 
+        if (IsDurationType(GetType(target)))
+        {
+            WriteDurationTotal(target, part);
+            return;
+        }
+
         // Check for timezone argument
         if (call.Args.Count != 0)
         {
@@ -4878,6 +5293,25 @@ internal sealed class Converter
         {
             _str.Append(" - 1");
         }
+    }
+
+    /// <summary>
+    /// Writes <c>getHours()</c>, <c>getMinutes()</c>, <c>getSeconds()</c> or
+    /// <c>getMilliseconds()</c> of a duration: the whole number of the unit in it, truncated
+    /// toward zero, by <see cref="IDialect.WriteDurationTotal"/> (conformance SPEC.md, "Duration
+    /// accessors"). It reads a duration as a value, and fails where the dialect has none
+    /// (<see cref="IDialect.HasIntervalValues"/>).
+    /// </summary>
+    private void WriteDurationTotal(CelExprNode duration, string part)
+    {
+        if (!_dialect.HasIntervalValues)
+        {
+            throw UnsupportedFeature("an accessor of a duration is not supported by the "
+                + _dialect.Name.Value() + " dialect, which has no duration value");
+        }
+        bool compound = duration.Kind == CelExprKind.Call && duration.Call().Function != INDEX
+            && IsBinaryOrTernaryOperator(duration.Call().Function);
+        _dialect.WriteDurationTotal(_str, part, () => Visit(duration), compound);
     }
 
     /// <summary>The accessors whose CEL result is one less than the SQL field.</summary>
@@ -4906,6 +5340,10 @@ internal sealed class Converter
             case TIME_GET_DAY_OF_YEAR:
             case TIME_GET_DAY_OF_MONTH:
             case TIME_GET_DAY_OF_WEEK:
+                if (IsDurationType(GetType(call.Target)))
+                {
+                    return _dialect.DurationTotalHasTopLevelOperator;
+                }
                 return IsZeroBasedTimeFunction(call.Function)
                     || _dialect.ExtractHasTopLevelOperator(MapTimeFunctionToPart(call.Function));
             default:
@@ -5966,8 +6404,42 @@ internal sealed class Converter
             case ComprehensionKind.FILTER:
             {
                 CelExprNode predicate = ExtractFilterPredicate(comp.LoopStep);
-                _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar,
-                    () => VisitConditionWithElement(iterVar, predicate));
+                // Only the failure tests of the predicate count, not those of the list, which
+                // a receiver filter() guards itself (l.filter(x, p).filter(y, true)).
+                int predicateTests = 0;
+                void WriteFilter() => _dialect.WriteHigherOrderFunction(_str, "filter", writeList, iterVar, () =>
+                {
+                    int before = _failureTestsWritten;
+                    VisitConditionWithElement(iterVar, predicate);
+                    predicateTests += _failureTestsWritten - before;
+                });
+                // filter() drops an element on which the predicate is NULL, where CEL fails: where
+                // the predicate has a failure test, or reads a field of an element of a list of
+                // objects, the filter is taken only where the predicate is decided on every
+                // element (conformance SPEC.md, "Comprehensions on Spark"). Whether it has a test
+                // is known once it is written, so it is written, and if so written again in the
+                // guard, its parameters bound again.
+                int start = _str.Length;
+                int parameters = _parameters.Count;
+                int paramCount = _paramCount;
+                WriteFilter();
+                if (!JsonElementsOf(comp).HasValue && predicateTests == 0)
+                {
+                    break;
+                }
+                _str.Length = start;
+                _parameters.RemoveRange(parameters, _parameters.Count - parameters);
+                _paramCount = paramCount;
+                _str.Append("CASE WHEN ");
+                _dialect.WriteHigherOrderFunction(_str, "forall", writeList, iterVar, () =>
+                {
+                    _str.Append('(');
+                    VisitConditionWithElement(iterVar, predicate);
+                    _str.Append(") IS NOT NULL");
+                });
+                _str.Append(" THEN ");
+                WriteFilter();
+                _str.Append(" END");
                 break;
             }
             default:
@@ -6562,11 +7034,12 @@ internal sealed class Converter
     {
         bool needsParens = IsComplexOperatorWithRespectTo(parent, child)
             || (IsArithmeticOperator(parent) && IsTimeAccessorWithTopLevelOperator(child)
-                && !(_intDivisionOperand && _dialect.AccessorsAreNumeric))
+                && !CastsAccessorInIntDivision(child))
             || (IsMultiplicativeOrNegate(parent) && IsJsonNumber(child)
                 && !(_jsonIntCast && IsIntegerType(GetType(child)) && _dialect.JsonIntIsOneTerm))
             || IsCompoundUnaryMinusIn(parent, child)
-            || IsBareComparisonComprehensionIn(parent, child);
+            || IsBareComparisonComprehensionIn(parent, child)
+            || IsNegationOperandOfComparison(parent, child);
         if (!needsParens)
         {
             VisitOperand(parent, child);
@@ -6579,6 +7052,16 @@ internal sealed class Converter
         _groupStartId = savedGroupStart;
         _str.Append(')');
     }
+
+    /// <summary>
+    /// Whether <paramref name="child"/> is <c>!x</c>, an operand of the comparison
+    /// <paramref name="parent"/>: it is parenthesized, <c>active = (NOT adult)</c>, as <c>NOT</c>
+    /// binds less tightly than a comparison and <c>active = NOT adult</c> is a syntax error on
+    /// MySQL and Spark; on OpenSearch it is <c>active = (adult = false)</c> (conformance SPEC.md,
+    /// "Negation as an operand").
+    /// </summary>
+    private static bool IsNegationOperandOfComparison(CelExprNode parent, CelExprNode child) =>
+        child.Kind == CelExprKind.Call && child.Call().Function == LOGICAL_NOT && IsComparisonOperator(parent);
 
     /// <summary>
     /// Whether <paramref name="child"/> is an <c>exists_one()</c> that a dialect of higher-order

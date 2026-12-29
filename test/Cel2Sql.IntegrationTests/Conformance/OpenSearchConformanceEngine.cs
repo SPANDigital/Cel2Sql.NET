@@ -28,7 +28,8 @@ namespace Cel2Sql.IntegrationTests.Conformance;
 /// </summary>
 public sealed class OpenSearchConformanceEngine : IConformanceRowsEngine, IAsyncLifetime
 {
-    private const string Image = "opensearchproject/opensearch:3.5.0";
+    private static readonly string Image =
+        "opensearchproject/opensearch:" + Fixtures.EngineVersion.Of("OPENSEARCH", "3.5.0");
     private const ushort Port = 9200;
 
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(60) };

@@ -571,4 +571,23 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         string sanitized = column.Replace(".", "_").Replace(" ", "_").Replace("-", "_");
         return sanitized.Length > 50 ? sanitized.Substring(0, 50) : sanitized;
     }
+
+    /// <summary><c>(doc-&gt;'labels'-&gt;&gt;0)</c>: a chain, so in parentheses (SPEC.md, "JSON access on DuckDB").</summary>
+    public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append('(');
+        base.WriteJsonListIndex(w, writeBase, path, index);
+        w.Append(')');
+    }
+
+    /// <summary><c>CAST(x-&gt;&gt;'k' AS UBIGINT)</c>.</summary>
+    public override void WriteJsonUint(StringBuilder w, SqlWriter writeValue)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS UBIGINT)");
+    }
+
+    /// <summary>True: <c>ARRAY(SELECT ...)</c> over a NULL list is an empty list.</summary>
+    public override bool GuardsConcatenationAggregates => true;
 }

@@ -108,7 +108,7 @@ public class Cel2SqlStringTest
     [InlineData("name.split(\" \", 1)[0] == name", TestDialects.BigQuery,
         "(CASE WHEN name IS NOT NULL THEN [name] END)[OFFSET(0)] = name")]
     [InlineData("name.split(\" \", 1)[0] == name", TestDialects.Spark,
-        "(CASE WHEN name IS NOT NULL THEN array(name) END)[0] = name")]
+        "get((CASE WHEN name IS NOT NULL THEN array(name) END), 0) = name")]
     [InlineData("\"a\" in name.split(\" \", 0)", TestDialects.Spark,
         "array_contains(CASE WHEN name IS NOT NULL THEN CAST(array() AS ARRAY<STRING>) END, 'a')")]
     public void SplitWithLimitOfAtMostOne(string cel, string dialect, string expected) =>
@@ -126,7 +126,7 @@ public class Cel2SqlStringTest
         ConvertResult r = Cel2SqlConverter.ConvertParameterized(
             CelTestEnv.Compile(SplitEnv, "name.split(\" \", 2)[1] == \"test now\""),
             o => o.WithDialect(TestDialects.Get(TestDialects.Spark)));
-        r.Sql.Should().Be("split(name, ?, 2)[1] = ?");
+        r.Sql.Should().Be("get(split(name, ?, 2), 1) = ?");
         r.Parameters.Should().Equal(" ", "test now");
     }
 

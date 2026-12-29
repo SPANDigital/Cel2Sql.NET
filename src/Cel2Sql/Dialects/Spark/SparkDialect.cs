@@ -211,18 +211,26 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary>
+    /// <c>get(L, i)</c>, from Spark 3.4: it counts from 0 and is NULL past the end with and
+    /// without ANSI mode, where <c>L[i]</c> fails the whole query under ANSI mode (conformance
+    /// SPEC.md, "Computed list indexes").
+    /// </summary>
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
+        w.Append("get(");
         writeArray();
-        w.Append('[');
+        w.Append(", ");
         writeIndex();
-        w.Append(']');
+        w.Append(')');
     }
 
+    /// <summary><c>get(L, i)</c>, as <see cref="WriteListIndex"/>.</summary>
     public override void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index)
     {
+        w.Append("get(");
         writeArray();
-        w.Append('[').Append(index).Append(']');
+        w.Append(", ").Append(index).Append(')');
     }
 
     public override void WriteEmptyTypedArray(StringBuilder w, string typeName)
@@ -417,7 +425,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         {
             // Spark dayofweek() returns 1=Sunday..7=Saturday; CEL convention is 0=Sunday..6=Saturday.
             w.Append("(dayofweek(");
-            WriteAtTimeZone(w, writeExpr, writeTz);
+            WriteInZone(w, writeExpr, writeTz);
             w.Append(") - 1)");
             return;
         }
@@ -426,12 +434,31 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
             // Spark's EXTRACT(SECOND ...) keeps the fraction of a second (a DECIMAL(8, 6));
             // second() is the whole second, which is what CEL's getSeconds() returns.
             w.Append("second(");
-            WriteAtTimeZone(w, writeExpr, writeTz);
+            WriteInZone(w, writeExpr, writeTz);
             w.Append(')');
             return;
         }
         w.Append("EXTRACT(").Append(part).Append(" FROM ");
-        WriteAtTimeZone(w, writeExpr, writeTz);
+        WriteInZone(w, writeExpr, writeTz);
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// The timestamp, or with a zone <c>from_utc_timestamp(x, tz)</c>, the wall-clock time in the
+    /// zone: Spark has no <c>AT TIME ZONE</c>, and the form needs a session in UTC (conformance
+    /// SPEC.md, "Timestamp accessors").
+    /// </summary>
+    private static void WriteInZone(StringBuilder w, SqlWriter writeExpr, SqlWriter? writeTz)
+    {
+        if (writeTz == null)
+        {
+            writeExpr();
+            return;
+        }
+        w.Append("from_utc_timestamp(");
+        writeExpr();
+        w.Append(", ");
+        writeTz();
         w.Append(')');
     }
 
@@ -658,4 +685,54 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
             _ => typeName.ToUpperInvariant(),
         };
     }
+
+    /// <summary>
+    /// <c>unix_micros(timestamp_micros(0) + d) div n</c>, <c>n</c> the microseconds in the unit:
+    /// Spark has no length of a day-time interval, and the epoch moved by <c>d</c> gives it in any
+    /// session time zone (conformance SPEC.md, "Duration accessors").
+    /// </summary>
+    public override void WriteDurationTotal(StringBuilder w, string part, SqlWriter writeDuration, bool compound)
+    {
+        w.Append("unix_micros(timestamp_micros(0) + ");
+        if (compound) w.Append('(');
+        writeDuration();
+        if (compound) w.Append(')');
+        w.Append(") div ").Append(DurationPartMicros(part));
+    }
+
+    /// <summary>True: <c>... div n</c>.</summary>
+    public override bool DurationTotalHasTopLevelOperator => true;
+
+    /// <summary><c>get_json_object(doc, '$.labels[0]')</c>: one path, the index in it.</summary>
+    public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
+    {
+        w.Append("get_json_object(");
+        writeBase();
+        w.Append(", '$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append('[').Append(index).Append("]')");
+    }
+
+    /// <summary><c>CAST(get_json_object(x, '$.k') AS DECIMAL(20, 0))</c>, exact for every uint.</summary>
+    public override void WriteJsonUint(StringBuilder w, SqlWriter writeValue)
+    {
+        w.Append("CAST(");
+        writeValue();
+        w.Append(" AS DECIMAL(20, 0))");
+    }
+
+    /// <summary>
+    /// False: <c>div</c> of a <c>DECIMAL</c> is a <c>BIGINT</c>, which wraps around above
+    /// 2^63 - 1 (<c>div 1</c> of 2^64 - 1 is -1), with and without ANSI mode.
+    /// </summary>
+    public override bool SupportsJsonUintDivision => false;
+
+    /// <summary>False: <c>array_contains</c> of a NULL list is NULL.</summary>
+    public override bool JsonColumnMembershipNeedsGuard => false;
+
+    /// <summary>True: <c>div</c> is a <c>BIGINT</c>.</summary>
+    public override bool DurationTotalIsInteger => true;
 }

@@ -48,8 +48,10 @@ public interface IDialect
     /// <summary>
     /// The infix operator of CEL's <c>%</c>, or null to write it with <see cref="WriteModulo"/>
     /// (conformance SPEC.md, "Integer division"). <c>MOD()</c> has the sign of the dividend on
-    /// every dialect but OpenSearch, whose <c>MOD(-10, 7)</c> is 4 and which answers <c>%</c>.
-    /// The operator binds as tightly as <c>*</c>, and its operands are parenthesized as for
+    /// every dialect but OpenSearch, whose <c>MOD(-10, 7)</c> is 4 and which answers <c>%</c>;
+    /// SQLite answers <c>%</c> too, as its <c>MOD()</c> is a <c>REAL</c>, wrong above 2^53
+    /// (<c>MOD(9007199254741025, 4)</c> is 0.0), where <c>%</c> takes two <c>INTEGER</c>s and has
+    /// the sign of the dividend. The operator binds as tightly as <c>*</c>, and its operands are parenthesized as for
     /// <c>/</c>.
     /// </summary>
     string? ModuloOperator { get; }
@@ -77,13 +79,6 @@ public interface IDialect
     /// (14 and later), and <c>EXTRACT(YEAR FROM x) / 100</c> is 20.24 for 2024.
     /// </summary>
     bool AccessorsAreNumeric { get; }
-
-    /// <summary>
-    /// Whether <see cref="WriteModulo"/> gives a type that <c>/</c> does not truncate, so that a
-    /// remainder in an operand of CEL's <c>/</c> between two ints is cast to the dialect's
-    /// integer type: SQLite's <c>MOD()</c> is a <c>REAL</c> (<c>MOD(7, 4) / 2</c> is 1.5).
-    /// </summary>
-    bool ModuloIsReal { get; }
 
     /// <summary>
     /// Writes the length of the concatenation of two lists, CEL's <c>size(a + b)</c>, NULL where
@@ -974,4 +969,124 @@ public interface IDialect
     /// (<see cref="DialectBase"/>) is false; MySQL is true.
     /// </summary>
     bool CompareAnyOfSubquery { get; }
+
+    /// <summary>
+    /// Writes a JSON value whose CEL type is <c>uint</c>, a value of a <c>map&lt;string,uint&gt;</c>
+    /// variable, cast to an exact type wherever it is, compared, sought or an operand of
+    /// arithmetic: it may be as large as 2^64 - 1, which a <c>DOUBLE</c> rounds and a signed
+    /// 64-bit integer does not hold (conformance SPEC.md, "JSON uints"). One term. The default is
+    /// <c>CAST(v AS NUMERIC)</c> (PostgreSQL, BigQuery); MySQL writes <c>UNSIGNED</c>, DuckDB
+    /// <c>UBIGINT</c>, Spark <c>DECIMAL(20, 0)</c>; SQLite, whose <c>json_extract</c> gives a
+    /// <c>REAL</c> above 2^63 - 1, and OpenSearch, whose SQL plugin cannot resolve an
+    /// <c>unsigned_long</c> field, throw "Unsupported dialect feature".
+    /// </summary>
+    void WriteJsonUint(StringBuilder w, SqlWriter writeValue);
+
+    /// <summary>
+    /// The infix operator of CEL's <c>/</c> with a JSON uint operand (<see cref="WriteJsonUint"/>),
+    /// or null to write it with <see cref="WriteIntDivision"/>. The default is
+    /// <see cref="IntDivisionOperator"/>; PostgreSQL answers null, as its <c>/</c> of two
+    /// <c>NUMERIC</c>s does not truncate and <c>DIV(a, b)</c> does (16 and 17).
+    /// </summary>
+    string? JsonUintDivisionOperator { get; }
+
+    /// <summary>
+    /// Whether CEL's <c>/</c> with a JSON uint operand has a form. The default is true; Spark
+    /// answers false, as its <c>div</c> of a <c>DECIMAL</c> is a <c>BIGINT</c>, which wraps
+    /// around above 2^63 - 1, and the conversion fails with "Unsupported dialect feature".
+    /// </summary>
+    bool SupportsJsonUintDivision { get; }
+
+    /// <summary>
+    /// Writes a uint literal. The default writes its digits; BigQuery, whose <c>INT64</c> literal
+    /// stops at 2^63 - 1, writes a larger one as <c>NUMERIC '...'</c> (conformance SPEC.md, "JSON
+    /// uints").
+    /// </summary>
+    void WriteUintLiteral(StringBuilder w, ulong value);
+
+    /// <summary>
+    /// Whether <see cref="WriteListConcat"/> takes a NULL list as an empty one, so that a
+    /// concatenation is written <c>CASE WHEN T(a) AND T(b) THEN a || b END</c>, <c>T</c> the NULL
+    /// test of a list (conformance SPEC.md, "NULL lists in a concatenation"). The default is
+    /// false; PostgreSQL answers true, <c>ARRAY['a'] || NULL::text[]</c> being <c>{a}</c>.
+    /// </summary>
+    bool ConcatenationTakesNullAsEmpty { get; }
+
+    /// <summary>
+    /// Whether a <c>map()</c> or <c>filter()</c> that is an operand of list concatenation, or a
+    /// branch of a conditional that is one, is guarded in place,
+    /// <c>CASE WHEN T(r) THEN &lt;form&gt; END</c>, <c>r</c> its source list: its subquery over a
+    /// NULL list gives an empty list, which the concatenation would join (conformance SPEC.md,
+    /// "NULL lists in a concatenation"). The default is false; MySQL and DuckDB answer true.
+    /// </summary>
+    bool GuardsConcatenationAggregates { get; }
+
+    /// <summary>
+    /// Whether <see cref="WriteListConcat"/> is a function whose operands are arguments, written
+    /// without parentheses of their own. The default is false; MySQL
+    /// (<c>JSON_MERGE_PRESERVE(a, b)</c>) answers true.
+    /// </summary>
+    bool ListConcatIsFunction { get; }
+
+    /// <summary>
+    /// Whether membership in a repeated JSON field of a row-typed variable (<c>product.notes</c>)
+    /// away from the top of a condition is guarded, <c>CASE WHEN &lt;field&gt; IS NOT NULL THEN
+    /// ... END</c>, because its form is false, not NULL, for a NULL field (conformance SPEC.md,
+    /// "NULL list columns"). The default is true (PostgreSQL's <c>= ANY(ARRAY(SELECT ...))</c>,
+    /// SQLite's and DuckDB's subqueries, BigQuery's <c>IN UNNEST</c>); MySQL
+    /// (<c>JSON_OVERLAPS</c>) and Spark (<c>array_contains</c>) answer false.
+    /// </summary>
+    bool JsonColumnMembershipNeedsGuard { get; }
+
+    /// <summary>
+    /// Whether a list may hold lists (<c>list&lt;list&lt;string&gt;&gt;</c>, or <c>map()</c> with a
+    /// list for each element). The default is true; BigQuery answers false, as it has no array of
+    /// arrays, and the conversion of such a list fails there with "Unsupported dialect feature"
+    /// (conformance SPEC.md, "Lists of lists").
+    /// </summary>
+    bool SupportsListsOfLists { get; }
+
+    /// <summary>
+    /// Writes the length of a list column whose elements are lists, <c>size(matrix)</c>: the
+    /// number of inner lists, NULL for a NULL column (conformance SPEC.md, "Lists of lists"). The
+    /// default is <see cref="WriteListLength"/>; PostgreSQL, whose <c>CARDINALITY</c> counts every
+    /// scalar of a multidimensional array and whose <c>ARRAY_LENGTH(x, 1)</c> is NULL for an
+    /// empty one, writes <c>COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x))</c>.
+    /// </summary>
+    void WriteNestedListLength(StringBuilder w, SqlWriter writeExpr);
+
+    /// <summary>
+    /// Writes an accessor of a duration <c>d</c>: its whole number of hours (<paramref name="part"/>
+    /// <c>HOUR</c>), minutes (<c>MINUTE</c>), seconds (<c>SECOND</c>) or milliseconds
+    /// (<c>MILLISECOND</c>), truncated toward zero, not a field of it (conformance SPEC.md,
+    /// "Duration accessors"). The default is PostgreSQL's and DuckDB's
+    /// <c>TRUNC(EXTRACT(EPOCH FROM d) / 60)</c>, <c>TRUNC(EXTRACT(EPOCH FROM d))</c> for seconds
+    /// and <c>TRUNC(EXTRACT(EPOCH FROM d) * 1000)</c> for milliseconds. <paramref name="compound"/>
+    /// is true where <c>d</c> is an operator expression (<c>updated_at - created_at</c>), which a
+    /// form that adds it to something parenthesizes. Called only where
+    /// <see cref="HasIntervalValues"/> is true; elsewhere the converter refuses the accessor.
+    /// </summary>
+    void WriteDurationTotal(StringBuilder w, string part, SqlWriter writeDuration, bool compound);
+
+    /// <summary>
+    /// Whether <see cref="WriteDurationTotal"/> has an operator at its top level, so that as an
+    /// operand of arithmetic it is parenthesized. The default is false; Spark's <c>... div n</c> is.
+    /// </summary>
+    bool DurationTotalHasTopLevelOperator { get; }
+
+    /// <summary>
+    /// Whether <see cref="WriteDurationTotal"/> is of an integer type. The default is false
+    /// (<c>TRUNC</c> of PostgreSQL's <c>numeric</c> and DuckDB's <c>DOUBLE</c>), so that in an
+    /// operand of integer <c>/</c> or <c>%</c> it is cast to the integer type; BigQuery's
+    /// <c>DIV</c> and Spark's <c>div</c> answer true.
+    /// </summary>
+    bool DurationTotalIsInteger { get; }
+
+    /// <summary>
+    /// Writes element <paramref name="index"/> (from 0) of the list at <paramref name="path"/> (at
+    /// least one key) inside the JSON value <paramref name="writeBase"/> writes, as text: the
+    /// index is a step of the path (conformance SPEC.md, "JSON lists"). The default is
+    /// PostgreSQL's <c>doc-&gt;'labels'-&gt;&gt;0</c>.
+    /// </summary>
+    void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index);
 }
