@@ -20,5 +20,379 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.20.0 that this library is asked to run passes. (The entries
-# the v0.20.0 sync added were fixed and removed with it.)
+# Defects found by v0.21.0, before the fixes (wrong rows, a database error, invalid SQL, or a conversion that should fail or succeed).
+
+- id: arrays/size_conditional
+  dialects: [duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
+    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(CASE age > 30 WHEN TRUE THEN string_list WHEN
+    FALSE THEN tags END, 1), 0) = 0
+
+- id: arrays/size_concatenation
+  dialects: [duckdb, mysql, postgresql]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql.
+    (on postgresql): COALESCE(ARRAY_LENGTH(string_list || tags, 1), 0) = 0
+
+- id: arrays/size_empty_list
+  dialects: [opensearch]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. (on opensearch): conversion fails:
+    unsupported dialect feature: array length (OpenSearch SQL)
+
+- id: comprehensions/exists_negated_element_vs_missing_key
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): NOT exists(string_list, x -> x <=>
+    get_json_object(page, '$.title'))
+
+- id: comprehensions/exists_negated_element_vs_missing_key_arithmetic
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): NOT exists(scores, s -> s <=>
+    (get_json_object(string_int_map, '$.two')) + 0 + 88)
+
+- id: comprehensions/exists_not_equals_missing_key
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): exists(string_list, x -> NOT (x <=>
+    get_json_object(page, '$.title')))
+
+- id: comprehensions/exists_negated_list_elements
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): NOT exists(array(array('a', 'b'), array('x')), l ->
+    l = string_list)
+
+- id: comprehensions/filter_size_in_conditional_branch
+  dialects: [duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
+    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(CASE age < 30 WHEN TRUE THEN ARRAY(SELECT x
+    FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'a') WHEN FALSE THEN tags END, 1), 0)
+    = 0
+
+- id: comprehensions/exists_negated_element_vs_conditional_null_condition
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): NOT exists(array('a'), x -> x <=> (CASE adult WHEN
+    TRUE THEN name WHEN FALSE THEN 'x' END))
+
+- id: durations/timestamp_plus_duration_sum
+  dialects: [bigquery, mysql, opensearch, sqlite]
+  reason: >-
+    a timestamp moved by a duration sum is not moved step by step; a conditional duration is not
+    parenthesised (refused on MySQL); a duration in in converts on MySQL, SQLite, OpenSearch.
+    (on mysql): conversion fails: arithmetic on durations is not supported in the mysql dialect
+
+- id: durations/timestamp_minus_duration_sum
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    a timestamp moved by a duration sum is not moved step by step; a conditional duration is not
+    parenthesised (refused on MySQL); a duration in in converts on MySQL, SQLite, OpenSearch.
+    Wrong rows on duckdb, postgresql. (on postgresql): created_at - INTERVAL '1 HOUR' + INTERVAL
+    '1 MINUTE' < CAST('2023-12-31T23:29:30Z' AS TIMESTAMP WITH TIME ZONE)
+
+- id: durations/timestamp_plus_conditional_duration
+  dialects: [bigquery, mysql]
+  reason: >-
+    a timestamp moved by a duration sum is not moved step by step; a conditional duration is not
+    parenthesised (refused on MySQL); a duration in in converts on MySQL, SQLite, OpenSearch.
+    (on mysql): created_at + CASE age > 30 WHEN TRUE THEN INTERVAL 1 HOUR WHEN FALSE THEN
+    INTERVAL 2 HOUR END < CAST('2024-01-01T02:00:00Z' AS DATETIME)
+
+- id: durations/duration_in_list
+  dialects: [mysql, opensearch]
+  reason: >-
+    a timestamp moved by a duration sum is not moved step by step; a conditional duration is not
+    parenthesised (refused on MySQL); a duration in in converts on MySQL, SQLite, OpenSearch.
+    (on mysql): JSON_OVERLAPS(JSON_ARRAY(INTERVAL 1 HOUR), JSON_ARRAY(INTERVAL 1 HOUR, INTERVAL
+    2 HOUR))
+
+- id: json/json_dyn_list_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): NOT
+    exists(from_json(get_json_object(product.metadata, '$.labels'), 'ARRAY<STRING>'), l -> l <=>
+    concat(product.name, '!'))
+
+- id: json/json_dyn_list_nested_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): exists(from_json(get_json_object(product.metadata,
+    '$.labels'), 'ARRAY<STRING>'), y -> NOT exists(from_json(get_json_object(product.metadata,
+    '$.labels'), 'ARRAY<STRING>'), x -> x <=> concat(y, '!')))
+
+- id: json/json_int_divided
+  dialects: [bigquery, duckdb, mysql, postgresql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on duckdb,
+    mysql, postgresql. (on postgresql): ((string_int_map->>'one')::numeric) / 2 = 0
+
+- id: json/json_int_divided_negative
+  dialects: [bigquery, duckdb, mysql, postgresql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on duckdb,
+    mysql, postgresql. (on postgresql): ((string_int_map->>'one')::numeric - 4) / 2 = -1
+
+- id: json/json_int_in_timestamp
+  dialects: [bigquery]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on bigquery):
+    TIMESTAMP_SECONDS(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) + 1704103199) =
+    created_at
+
+- id: json/json_repeated_list_filter_size_zero_null
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
+    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT n FROM
+    jsonb_array_elements_text(product.notes) AS n WHERE n IS DISTINCT FROM 'x'), 1), 0) = 0
+
+- id: json/json_repeated_list_map_size_zero_null
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
+    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT n || '!' FROM
+    jsonb_array_elements_text(product.notes) AS n), 1), 0) = 0
+
+- id: json/json_dyn_list_filter_size_zero
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
+    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT l FROM
+    jsonb_array_elements_text(product.metadata->'labels') AS l WHERE l IS DISTINCT FROM 'x'),
+    1), 0) = 0
+
+- id: json/json_int_timestamp
+  dialects: [bigquery]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on bigquery):
+    TIMESTAMP_SECONDS(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64)) < created_at
+
+- id: operators/int_division
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on duckdb,
+    mysql. (on mysql): age / 7 = 4
+
+- id: operators/int_division_negative
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on duckdb,
+    mysql. (on mysql): (age - 40) / 7 = -1
+
+- id: operators/int_division_in_arithmetic
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on duckdb,
+    mysql. (on mysql): age / 2 * 2 = age - 1
+
+- id: operators/int_modulo_negative
+  dialects: [opensearch]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on opensearch):
+    MOD((age - 40), 7) = -3
+
+- id: operators/int_division_by_expression
+  dialects: [bigquery, duckdb, mysql, postgresql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on duckdb,
+    mysql, postgresql. (on postgresql): age / (age - 30) = 0
+
+- id: operators/int_modulo_by_expression
+  dialects: [bigquery, postgresql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on
+    postgresql. (on postgresql): MOD(age, (age - 30)) = 0
+
+- id: operators/int_division_by_zero
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on postgresql): age
+    / 0 = 0
+
+- id: operators/int_modulo_by_zero
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on postgresql):
+    MOD(age, 0) = 0
+
+- id: strings/split_filter_size_zero_null
+  dialects: [bigquery, duckdb, postgresql]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, postgresql. (on
+    postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT w FROM UNNEST(regexp_split_to_array(name,
+    '***=' || ' ')) AS w WHERE w IS DISTINCT FROM 'a'), 1), 0) = 0
+
+- id: timestamps/timestamp_of_int_division
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. Wrong rows on duckdb,
+    mysql. (on mysql): FROM_UNIXTIME(3408138001 / 2) = created_at
+
+- id: timestamps/timestamp_of_negative_int_getFullYear
+  dialects: [mysql]
+  reason: >-
+    MySQL timestamp(n) is FROM_UNIXTIME(n) (session time zone; NULL for a negative n), not
+    TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND. Wrong rows on mysql. (on mysql):
+    EXTRACT(YEAR FROM FROM_UNIXTIME(age - 100)) = 1969
+
+# Text-only differences found by v0.21.0, before the fixes.
+
+- id: arrays/size_conditional
+  dialects: [bigquery, spark]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. (on bigquery): ARRAY_LENGTH(CASE age >
+    30 WHEN TRUE THEN string_list WHEN FALSE THEN tags END) = 0
+
+- id: arrays/size_empty_list
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. (on postgresql):
+    COALESCE(ARRAY_LENGTH(ARRAY[]::TEXT[], 1), 0) = 0
+
+- id: comprehensions/filter_size_in_conditional_branch
+  dialects: [bigquery, spark]
+  reason: >-
+    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
+    per branch; size(a + b) and size([]) keep COALESCE. (on bigquery): ARRAY_LENGTH(CASE age <
+    30 WHEN TRUE THEN ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'a')
+    WHEN FALSE THEN tags END) = 0
+
+- id: comprehensions/exists_negated_element_vs_conditional
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): NOT exists(array('a'), x -> x <=> (CASE active WHEN
+    TRUE THEN name WHEN FALSE THEN 'x' END))
+
+- id: durations/timestamp_plus_conditional_duration
+  dialects: [duckdb, opensearch, postgresql, spark]
+  reason: >-
+    a timestamp moved by a duration sum is not moved step by step; a conditional duration is not
+    parenthesised (refused on MySQL); a duration in in converts on MySQL, SQLite, OpenSearch.
+    (on postgresql): created_at + CASE age > 30 WHEN TRUE THEN INTERVAL '1 HOUR' WHEN FALSE THEN
+    INTERVAL '2 HOUR' END < CAST('2024-01-01T02:00:00Z' AS TIMESTAMP WITH TIME ZONE)
+
+- id: durations/duration_in_list
+  dialects: [sqlite]
+  reason: >-
+    a timestamp moved by a duration sum is not moved step by step; a conditional duration is not
+    parenthesised (refused on MySQL); a duration in in converts on MySQL, SQLite, OpenSearch.
+    (on sqlite): '+1 hours' IN (SELECT value FROM json_each(json_array('+1 hours', '+2 hours')))
+
+- id: json/json_int_divided
+  dialects: [sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on sqlite):
+    ((json_extract(string_int_map, '$.one')) + 0) / 2 = 0
+
+- id: json/json_int_divided_negative
+  dialects: [sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on sqlite):
+    ((json_extract(string_int_map, '$.one')) + 0 - 4) / 2 = -1
+
+- id: json/json_int_in_timestamp
+  dialects: [duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on postgresql):
+    to_timestamp((string_int_map->>'one')::numeric + 1704103199) = created_at
+
+- id: json/json_dyn_list_exists_not_equals_expression
+  dialects: [spark]
+  reason: >-
+    Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
+    list-valued element uses =. (on spark): exists(from_json(get_json_object(product.metadata,
+    '$.labels'), 'ARRAY<STRING>'), l -> NOT (l <=> concat('ne', 'w')))
+
+- id: json/json_int_timestamp
+  dialects: [duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on postgresql):
+    to_timestamp((string_int_map->>'one')::numeric) < created_at
+
+- id: operators/modulo
+  dialects: [opensearch]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on opensearch):
+    MOD(5, 3) = 2
+
+- id: operators/int_modulo_negative
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on postgresql):
+    MOD((age - 40), 7) = -3
+
+- id: operators/int_division_by_expression
+  dialects: [opensearch, sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on sqlite): age /
+    (age - 30) = 0
+
+- id: operators/int_modulo_by_expression
+  dialects: [duckdb, mysql, opensearch, sqlite]
+  reason: >-
+    integer / is written /, % MOD() with parenthesised operands, no NULLIF, no literal-0
+    refusal; a JSON int is the numeric form, not cast to the integer type. (on mysql): MOD(age,
+    (age - 30)) = 0
+
+- id: timestamps/timestamp_of_int_compare
+  dialects: [mysql]
+  reason: >-
+    MySQL timestamp(n) is FROM_UNIXTIME(n) (session time zone; NULL for a negative n), not
+    TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND. (on mysql): created_at >
+    FROM_UNIXTIME(1704067200)
+
+- id: timestamps/timestamp_of_int_expression
+  dialects: [mysql]
+  reason: >-
+    MySQL timestamp(n) is FROM_UNIXTIME(n) (session time zone; NULL for a negative n), not
+    TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND. (on mysql): FROM_UNIXTIME(age *
+    60000000) < created_at
+
+- id: timestamps/timestamp_of_int_getFullYear
+  dialects: [mysql]
+  reason: >-
+    MySQL timestamp(n) is FROM_UNIXTIME(n) (session time zone; NULL for a negative n), not
+    TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND. (on mysql): EXTRACT(YEAR FROM
+    FROM_UNIXTIME(age * 60000000)) = 2002
