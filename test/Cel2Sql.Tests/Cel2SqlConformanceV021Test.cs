@@ -22,6 +22,8 @@ public class Cel2SqlConformanceV021Test
         .AddVariable("m", CelVarType.Map(CelVarType.String, CelVarType.Int))
         .AddVariable("u", CelVarType.Map(CelVarType.String, CelVarType.Uint))
         .AddVariable("d", CelVarType.Map(CelVarType.String, CelVarType.Dyn))
+        .AddVariable("tags", CelVarType.List(CelVarType.String))
+        .AddVariable("string_list", CelVarType.List(CelVarType.String))
         .Build();
 
     private const string OpenSearch = "OpenSearch";
@@ -175,5 +177,31 @@ public class Cel2SqlConformanceV021Test
             o => o.WithDialect(TestDialects.Get(TestDialects.MySql)));
         r.Sql.Should().Be("age DIV ? = ?");
         r.Parameters.Should().Equal(7L, 4L);
+    }
+
+    // --- size() of a conditional, of [] and of a concatenation ------------------------------
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "size(age > 1 ? [] : tags) == 0",
+        "CASE age > 1 WHEN TRUE THEN 0 WHEN FALSE THEN CARDINALITY(tags) END = 0")]
+    [InlineData(TestDialects.PostgreSql, "size(age > 1 ? tags : (age > 2 ? string_list : tags + string_list)) == 0",
+        "CASE age > 1 WHEN TRUE THEN CARDINALITY(tags) WHEN FALSE THEN CASE age > 2 WHEN TRUE THEN CARDINALITY(string_list) WHEN FALSE THEN CARDINALITY(tags || string_list) END END = 0")]
+    [InlineData(OpenSearch, "size([]) == 0", "0 = 0")]
+    public void SizeOfAConditionalIsPerBranch(string dialect, string cel, string want) =>
+        Convert(cel, dialect).Should().Be(want);
+
+    [Fact]
+    public void BigQueryGuardsAJsonKeyListInABranch() =>
+        Convert("size(age > 1 ? d.labels.filter(l, l != \"a\") : tags) == 0", TestDialects.BigQuery)
+            .Should().StartWith("CASE age > 1 WHEN TRUE THEN CASE WHEN JSON_QUERY(d, '$.labels') IS NOT NULL THEN ARRAY_LENGTH(")
+            .And.EndWith(" END WHEN FALSE THEN ARRAY_LENGTH(tags) END = 0");
+
+    [Fact]
+    public void SizeOfANestedConditionalCountsTowardTheDepthLimit()
+    {
+        CelAst ast = Env.Compile("size(age > 1 ? tags : (age > 2 ? tags : (age > 3 ? tags : string_list))) == 0");
+        Action convert = () => Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(4));
+        convert.Should().Throw<ConversionException>();
+        Cel2SqlConverter.Convert(ast, o => o.WithMaxDepth(20)).Should().StartWith("CASE age > 1");
     }
 }

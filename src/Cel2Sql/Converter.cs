@@ -3230,6 +3230,17 @@ internal sealed class Converter
     /// </summary>
     private bool GuardsNullableList(CelExprNode source)
     {
+        // A list held in JSON (a JSON key, NULL where the key is missing; a repeated JSON column
+        // of a row-typed variable, product.notes) and a split, whose string may be NULL, may be
+        // NULL on every dialect: BigQuery stores no NULL array, but a JSON value or a string
+        // may be NULL, and UNNEST of NULL gives no rows (suite v0.21.0).
+        if (IsJsonKeyList(source)
+            || (source.Kind == CelExprKind.Call && source.Call().Function == SPLIT)
+            || (source.Kind == CelExprKind.Select && !source.Select().TestOnly && !ShouldUseJSONPath(source)
+                && IsSchemaJSONValue(source) && IsJSONArrayField(source)))
+        {
+            return true;
+        }
         if (!_dialect.ListColumnsMayBeNull)
         {
             return false;
@@ -3247,6 +3258,53 @@ internal sealed class Converter
             && !_comprehensionVars.Contains(operand.Ident().Name)
             && GetType(operand)?.Kind == CelTypeKind.Struct
             && !ShouldUseJSONPath(source) && !IsSchemaJSONValue(source);
+    }
+
+    /// <summary>
+    /// Writes what <paramref name="write"/> writes in <c>CASE WHEN &lt;list&gt; IS NOT NULL THEN
+    /// ... END</c>, the list a source that <see cref="GuardsNullableList"/>: a list read from a
+    /// JSON key is tested as JSON (<c>product.metadata-&gt;'labels'</c>), as a comprehension reads
+    /// it; any other as it is written.
+    /// </summary>
+    private void WriteNullableListGuarded(CelExprNode list, Action write)
+    {
+        if (IsJsonKeyList(list))
+        {
+            WriteJsonListGuard(list, true, write);
+            return;
+        }
+        WriteListColumnGuarded(list, true, write);
+    }
+
+    /// <summary>
+    /// Writes <c>size(c ? a : b)</c> as <c>CASE c WHEN TRUE THEN size(a) WHEN FALSE THEN size(b)
+    /// END</c>, each size as on its own, so that a NULL list in a branch gives NULL and a
+    /// <c>filter()</c> in a branch is guarded there (conformance SPEC.md, "NULL list columns").
+    /// <c>c</c> is written as the condition of a conditional is (<see cref="VisitCallConditional"/>).
+    /// The conditional counts one level toward the depth limit, as visiting it would.
+    /// </summary>
+    private void WriteConditionalSize(CelExprNode conditional)
+    {
+        CelCallNode call = conditional.Call();
+        bool value = _dialect.ExistsAsFieldPredicate;
+        _depth++;
+        if (value) _searchValueDepth++;
+        try
+        {
+            CheckLimits();
+            _str.Append("CASE ");
+            VisitPredicate(call.Args[0]);
+            _str.Append(" WHEN TRUE THEN ");
+            WriteSize(call.Args[1]);
+            _str.Append(" WHEN FALSE THEN ");
+            WriteSize(call.Args[2]);
+            _str.Append(" END");
+        }
+        finally
+        {
+            if (value) _searchValueDepth--;
+            _depth--;
+        }
     }
 
     /// <summary>
@@ -3580,8 +3638,32 @@ internal sealed class Converter
         {
             throw ConversionException.Of(ErrorMessages.InvalidArguments, "size() requires an argument");
         }
+        WriteSize(target);
+    }
 
+    /// <summary>
+    /// Writes <c>size(target)</c> (conformance SPEC.md, "NULL list columns"): <c>size([])</c> is
+    /// <c>0</c>; <c>size(c ? a : b)</c> is the conditional of the two sizes, each written as on
+    /// its own (<see cref="WriteConditionalSize"/>); <c>size(a + b)</c> of two lists has no
+    /// <c>COALESCE</c>; <c>size()</c> of <c>map()</c>/<c>filter()</c> of a list that may be NULL
+    /// is guarded (<see cref="GuardsNullableList"/>).
+    /// </summary>
+    private void WriteSize(CelExprNode target)
+    {
         CelTypeRef? targetType = GetType(target);
+
+        if (target.Kind == CelExprKind.List && target.List().Elements.Count == 0)
+        {
+            // The length of an empty literal list is the number 0, on every dialect: PostgreSQL
+            // cannot type ARRAY[], and OpenSearch has no array length.
+            _str.Append('0');
+            return;
+        }
+        if (IsListType(targetType) && target.Kind == CelExprKind.Call && target.Call().Function == CONDITIONAL)
+        {
+            WriteConditionalSize(target);
+            return;
+        }
 
         // JSON array size: a column the schema marks as a repeated JSON column, or a list
         // inside a JSON column or variable, which is read as JSON, not as text.
@@ -3627,8 +3709,19 @@ internal sealed class Converter
             // NULL there, CASE WHEN <list> IS NOT NULL THEN <size> END, the source found
             // through any chain of map()/filter() (conformance SPEC.md, "NULL list columns").
             CelExprNode? source = MapOrFilterSource(target);
-            WriteListColumnGuarded(source ?? target, source != null && GuardsNullableList(source),
-                () => _dialect.WriteArrayLength(_str, dimension, () => Visit(target)));
+            if (source != null && GuardsNullableList(source))
+            {
+                WriteNullableListGuarded(source, () => _dialect.WriteArrayLength(_str, dimension, () => Visit(target)));
+                return;
+            }
+            if (target.Kind == CelExprKind.Call && target.Call().Function == ADD)
+            {
+                // The length of a concatenation, NULL where a list is: no COALESCE, which made
+                // two NULL lists 0 (conformance SPEC.md, "NULL list columns").
+                _dialect.WriteListLength(_str, () => Visit(target));
+                return;
+            }
+            _dialect.WriteArrayLength(_str, dimension, () => Visit(target));
             return;
         }
 

@@ -291,7 +291,7 @@ public class Cel2SqlConformanceV020Test
     [Fact]
     public void Spark_SizeOfAComputedList_HasNoCoalesce() =>
         Convert(@"size(active ? string_list : [""a""]) == 0", TestDialects.Spark)
-            .Should().Be("array_size(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN array('a') END) = 0");
+            .Should().Be("CASE active WHEN TRUE THEN array_size(string_list) WHEN FALSE THEN array_size(array('a')) END = 0");
 
     // --- SQLite: subtracting an interval whose modifier has no sign to flip ---------------
 

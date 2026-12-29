@@ -22,28 +22,6 @@
 
 # Defects found by v0.21.0, before the fixes (wrong rows, a database error, invalid SQL, or a conversion that should fail or succeed).
 
-- id: arrays/size_conditional
-  dialects: [duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
-    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(CASE age > 30 WHEN TRUE THEN string_list WHEN
-    FALSE THEN tags END, 1), 0) = 0
-
-- id: arrays/size_concatenation
-  dialects: [duckdb, mysql, postgresql]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql.
-    (on postgresql): COALESCE(ARRAY_LENGTH(string_list || tags, 1), 0) = 0
-
-- id: arrays/size_empty_list
-  dialects: [opensearch]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. (on opensearch): conversion fails:
-    unsupported dialect feature: array length (OpenSearch SQL)
-
 - id: comprehensions/exists_negated_element_vs_missing_key
   dialects: [spark]
   reason: >-
@@ -71,15 +49,6 @@
     Spark: an element compared with an expression CEL may reject has no CASE WHEN F(e) test; a
     list-valued element uses =. (on spark): NOT exists(array(array('a', 'b'), array('x')), l ->
     l = string_list)
-
-- id: comprehensions/filter_size_in_conditional_branch
-  dialects: [duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
-    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(CASE age < 30 WHEN TRUE THEN ARRAY(SELECT x
-    FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'a') WHEN FALSE THEN tags END, 1), 0)
-    = 0
 
 - id: comprehensions/exists_negated_element_vs_conditional_null_condition
   dialects: [spark]
@@ -135,62 +104,7 @@
     '$.labels'), 'ARRAY<STRING>'), y -> NOT exists(from_json(get_json_object(product.metadata,
     '$.labels'), 'ARRAY<STRING>'), x -> x <=> concat(y, '!')))
 
-- id: json/json_repeated_list_filter_size_zero_null
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
-    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT n FROM
-    jsonb_array_elements_text(product.notes) AS n WHERE n IS DISTINCT FROM 'x'), 1), 0) = 0
-
-- id: json/json_repeated_list_map_size_zero_null
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
-    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT n || '!' FROM
-    jsonb_array_elements_text(product.notes) AS n), 1), 0) = 0
-
-- id: json/json_dyn_list_filter_size_zero
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, mysql, postgresql,
-    sqlite. (on postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT l FROM
-    jsonb_array_elements_text(product.metadata->'labels') AS l WHERE l IS DISTINCT FROM 'x'),
-    1), 0) = 0
-
-- id: strings/split_filter_size_zero_null
-  dialects: [bigquery, duckdb, postgresql]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. Wrong rows on duckdb, postgresql. (on
-    postgresql): COALESCE(ARRAY_LENGTH(ARRAY(SELECT w FROM UNNEST(regexp_split_to_array(name,
-    '***=' || ' ')) AS w WHERE w IS DISTINCT FROM 'a'), 1), 0) = 0
-
 # Text-only differences found by v0.21.0, before the fixes.
-
-- id: arrays/size_conditional
-  dialects: [bigquery, spark]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. (on bigquery): ARRAY_LENGTH(CASE age >
-    30 WHEN TRUE THEN string_list WHEN FALSE THEN tags END) = 0
-
-- id: arrays/size_empty_list
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. (on postgresql):
-    COALESCE(ARRAY_LENGTH(ARRAY[]::TEXT[], 1), 0) = 0
-
-- id: comprehensions/filter_size_in_conditional_branch
-  dialects: [bigquery, spark]
-  reason: >-
-    size() of map()/filter() over a list that may be NULL has no guard; size(c ? a : b) is not
-    per branch; size(a + b) and size([]) keep COALESCE. (on bigquery): ARRAY_LENGTH(CASE age <
-    30 WHEN TRUE THEN ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'a')
-    WHEN FALSE THEN tags END) = 0
 
 - id: comprehensions/exists_negated_element_vs_conditional
   dialects: [spark]
