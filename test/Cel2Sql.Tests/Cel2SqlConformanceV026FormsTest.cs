@@ -61,6 +61,39 @@ public class Cel2SqlConformanceV026FormsTest
     }
 
     [Fact]
+    public void AColumnAliasIsTaken()
+    {
+        string sql = Cel2SqlConverter.Convert(Compile("default", "labels.exists(AGE, AGE == \"x\" || age > 40)"),
+            o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("labels")
+                .WithColumnAliases(new Dictionary<string, string> { ["age"] = "AGE_1" }));
+        sql.Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS AGE_2 WHERE AGE_2 = 'x' OR AGE_1 > 40)");
+    }
+
+    [Fact]
+    public void ManySiblingRenamesTakeSuccessiveNames()
+    {
+        // Every sibling renames its inner y (Y is the same base name ignoring case); y_3 is an
+        // iteration variable of the expression, so it is skipped. The names stay distinct and
+        // in order.
+        const int count = 200;
+        var parts = new List<string> { "[\"q\"].exists(y_3, y_3 == \"q\")" };
+        for (int i = 0; i < count; i++)
+        {
+            parts.Add("[\"x\"].exists(Y, doc.labels.exists(y, y == Y))");
+        }
+        string sql = Cel2SqlConverter.Convert(Compile("default", string.Join(" || ", parts)),
+            o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("doc").WithMaxOutputLength(1_000_000));
+        int expected = 1;
+        for (int i = 0; i < count; i++, expected++)
+        {
+            if (expected == 3) expected++;
+            sql.Should().Contain("AS y_" + expected + " WHERE y_" + expected + " = Y)");
+        }
+        sql.Should().NotContain("AS y_3 WHERE y_3 = Y");
+        sql.Should().NotContain("AS y_" + expected + " ");
+    }
+
+    [Fact]
     public void TheRenameHoldsOnEveryDialectAndInTheParameterizedConversion()
     {
         foreach (string dialect in new[] { TestDialects.MySql, TestDialects.DuckDb, TestDialects.BigQuery, TestDialects.Spark })

@@ -519,8 +519,17 @@ internal sealed class Converter
         taken.UnionWith(_ast.VariableNames);
         taken.UnionWith(_declaredVariables);
         taken.UnionWith(iterVarNames);
+        // A column alias is the name the SQL gives a variable, so it is taken too: with
+        // WithColumnAliases({ age: "AGE_1" }) the element AGE is AGE_2.
+        foreach (string alias in _columnAliases.Values)
+        {
+            if (alias != null) taken.Add(alias);
+        }
         var iterVars = new Dictionary<long, string>();
         var idents = new Dictionary<long, string>();
+        // The next suffix to try per base name, compared without regard to ASCII case: a name
+        // rejected once stays taken, so sibling renames of one name do not search from 1 again.
+        var nextSuffix = new Dictionary<string, int>(AsciiCase.IgnoreCase);
         foreach ((long id, string iterVar) in comprehensions)
         {
             if (!renamed.Contains(id))
@@ -528,13 +537,14 @@ internal sealed class Converter
                 continue;
             }
             string name;
-            int n = 1;
+            int n = nextSuffix.TryGetValue(iterVar, out int next) ? next : 1;
             do
             {
                 name = iterVar + "_" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 n++;
             }
             while (!taken.Add(name));
+            nextSuffix[iterVar] = n;
             iterVars[id] = name;
             foreach (long identId in bound[id])
             {
