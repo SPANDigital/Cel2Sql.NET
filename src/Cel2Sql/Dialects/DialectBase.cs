@@ -122,6 +122,7 @@ public abstract class DialectBase : IDialect
     public abstract void WriteArraySubqueryExprClose(StringBuilder w);
     public abstract void WriteStructOpen(StringBuilder w);
     public abstract int MaxIdentifierLength { get; }
+    public virtual int MaxGeneratedNameLength => 0;
     public abstract void ValidateFieldName(string name);
     public abstract IReadOnlySet<string> ReservedKeywords { get; }
     public abstract RegexResult ConvertRegex(string re2Pattern);

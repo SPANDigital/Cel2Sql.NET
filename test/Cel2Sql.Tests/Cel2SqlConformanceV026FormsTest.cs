@@ -32,7 +32,7 @@ public class Cel2SqlConformanceV026FormsTest
     {
         Convert("default", "[\"x\"].exists(Y, doc.labels.exists(y, y == Y))", TestDialects.PostgreSql)
             .Should().Be("EXISTS (SELECT 1 FROM UNNEST(ARRAY['x']) AS Y WHERE EXISTS (SELECT 1 FROM "
-                + "jsonb_array_elements_text(doc->'labels') AS y_1 WHERE y_1 = Y))");
+                + "jsonb_array_elements_text(doc->'labels') AS y_1 WHERE y_1 IS NOT DISTINCT FROM Y))");
     }
 
     [Fact]
@@ -44,7 +44,7 @@ public class Cel2SqlConformanceV026FormsTest
         // The outer comprehension reads its own y and the inner Y, which it does not bind for
         // itself: only the inner Y, which reads the outer y, is renamed.
         Convert("default", "doc.labels.exists(y, [\"x\"].exists(Y, y == Y))", TestDialects.PostgreSql)
-            .Should().Contain("AS Y_1 WHERE y = Y_1").And.Contain("AS y WHERE");
+            .Should().Contain("AS Y_1 WHERE y IS NOT DISTINCT FROM Y_1").And.Contain("AS y WHERE");
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public class Cel2SqlConformanceV026FormsTest
         // Two comprehensions renamed from the same name take y_1 and then y_2.
         Convert("default", "[\"x\"].exists(Y, doc.labels.exists(y, y == Y)) && [\"x\"].exists(Y, doc.labels.exists(y, y == Y))",
                 TestDialects.Sqlite)
-            .Should().Contain("AS y_1 WHERE y_1.value = Y.value").And.Contain("AS y_2 WHERE y_2.value = Y.value");
+            .Should().Contain("AS y_1 WHERE y_1.value IS Y.value").And.Contain("AS y_2 WHERE y_2.value IS Y.value");
     }
 
     [Fact]
@@ -87,9 +87,9 @@ public class Cel2SqlConformanceV026FormsTest
         for (int i = 0; i < count; i++, expected++)
         {
             if (expected == 3) expected++;
-            sql.Should().Contain("AS y_" + expected + " WHERE y_" + expected + " = Y)");
+            sql.Should().Contain("AS y_" + expected + " WHERE y_" + expected + " IS NOT DISTINCT FROM Y)");
         }
-        sql.Should().NotContain("AS y_3 WHERE y_3 = Y");
+        sql.Should().NotContain("AS y_3 WHERE y_3 IS NOT DISTINCT FROM Y");
         sql.Should().NotContain("AS y_" + expected + " ");
     }
 
@@ -155,12 +155,12 @@ public class Cel2SqlConformanceV026FormsTest
     // --- Spark filter() over the JSON-null forms ----------------------------------------------
 
     [Fact]
-    public void SparkFilterBesideAConstantStaysPlain()
+    public void SparkFilterBesideAConstantTakesTheAggregate()
     {
-        // The constant JSON-null form is not counted (no case covers it; release notes, Open
-        // questions): a plain filter().
+        // Suite v0.27.0: the constant JSON-null form is NULL for a missing key, so filter() takes
+        // the strict aggregate() (json/json_null_filter_constant_missing_key).
         Convert("product", "size(product.tags.filter(t, product.metadata.brand != \"x\")) == 0", TestDialects.Spark)
-            .Should().StartWith("array_size(filter(");
+            .Should().StartWith("array_size(aggregate(");
     }
 
     // --- BigQuery SAFE_OFFSET -----------------------------------------------------------------

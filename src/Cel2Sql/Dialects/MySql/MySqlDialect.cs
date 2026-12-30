@@ -720,6 +720,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     // --- Validation ---
 
     public override int MaxIdentifierLength => MySqlValidation.MaxIdentifierLength;
+    public override int MaxGeneratedNameLength => 256;
 
     public override void ValidateFieldName(string name)
     {

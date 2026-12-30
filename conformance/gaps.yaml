@@ -20,62 +20,6 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# Entries the v0.27.0 sync added. Closed by the fixes that follow it.
-
-- id: comprehensions/exists_literal_list
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "an element of a literal list compared with a column with plain =, not the null-safe form; same rows: a literal list holds no null"
-- id: comprehensions/exists_one_literal_list
-  dialects: [spark]
-  reason: "Spark: the plain filter() count for x > age, not the forall() guard; same rows on this data"
-- id: json/json_null_exists_one_element_vs_dyn_value
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "exists_one() beside a dyn value: (SELECT COUNT(*) ... WHERE p) = 1 (Spark: plain filter() count), not the NULL-preserving scalar subquery; same rows at the top"
-- id: json/loop_variable_case_long_name
-  dialects: [bigquery, duckdb, mysql, spark, sqlite]
-  reason: "the element compared with the outer element with plain =, not the null-safe form; same rows on this data"
-- id: json/loop_variable_shadows_json_variable_nested
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "two elements compared with plain =, not the null-safe form; same rows on this data"
-- id: json/nested_loop_variable_case_generated_name_taken
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "two elements compared with plain =, not the null-safe form; same rows on this data"
-- id: json/nested_loop_variable_case_referenced
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "two elements compared with plain =, not the null-safe form; same rows on this data"
-
-# Defects found by v0.27.0
-
-- id: basic/equality_two_null_columns
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "name = mark at the top misses row 29, where both are NULL (CEL null == null); rows [] where [29] is expected on PostgreSQL, MySQL, SQLite and DuckDB"
-- id: comprehensions/exists_one_literal_list_negated
-  dialects: [spark]
-  reason: "Spark: the plain filter() count for x > age drops the NULL predicate, so the negation selects row 29 where CEL fails"
-- id: comprehensions/filter_bool_column_predicate
-  dialects: [spark]
-  reason: "Spark: plain filter() over a bare boolean column drops the NULL predicate and selects row 24 where CEL fails"
-- id: comprehensions/filter_missing_key_not_element
-  dialects: [spark]
-  reason: "Spark: plain filter() over page.title == 'home' drops the NULL predicate and selects rows 15 and 16 where CEL fails"
-- id: json/json_null_element_equals_column_exists
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "t = product.slug misses row 7 (null element, NULL slug); rows [] where [7] is expected on PostgreSQL, SQLite and DuckDB (MySQL is excepted from rows)"
-- id: json/json_null_exists_one_element_vs_dyn_value_negated
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "NOT ((SELECT COUNT(*) ... WHERE p) = 1) (Spark: plain filter() count) selects row 7, where p is NULL and CEL fails, on PostgreSQL, MySQL, SQLite and DuckDB"
-- id: json/json_null_filter_constant_missing_key
-  dialects: [spark]
-  reason: "Spark: plain filter() over the JSON-null test beside a constant drops the NULL predicate of a missing key and selects row 7"
-- id: json/json_null_filter_element_equals_column
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "the filter() predicate t = product.slug drops the null element when the slug is NULL; misses row 7 on PostgreSQL, SQLite and DuckDB (MySQL is excepted from rows)"
-- id: json/json_null_filter_element_ordering
-  dialects: [spark]
-  reason: "Spark: plain filter() over t > 's' drops the NULL predicate of a null element and selects row 7"
-- id: json/json_null_two_elements_equal_exists
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: "two elements compared with plain = miss row 7 (two null elements); rows [] where [7] is expected on PostgreSQL, MySQL, SQLite and DuckDB"
-- id: json/loop_variable_case_long_name
-  dialects: [postgresql]
-  reason: "PostgreSQL: the renamed 62-character inner variable is refused (Invalid field name: 64 bytes), not truncated to fit 63"
+# No entries: every case of v0.27.0 that this library is asked to run passes. (The entries
+# the v0.27.0 sync added were fixed and removed with it.)
+[]

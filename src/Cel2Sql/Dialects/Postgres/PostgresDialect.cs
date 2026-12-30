@@ -601,6 +601,7 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     // --- Validation ---
 
     public override int MaxIdentifierLength => PostgresValidation.MaxIdentifierLength;
+    public override int MaxGeneratedNameLength => PostgresValidation.MaxIdentifierLength;
 
     public override void ValidateFieldName(string name)
     {
