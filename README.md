@@ -669,6 +669,15 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `labels.exists(usr_name, usr_name == name)` with `name` written `usr_name`, the element is
 > `usr_name_1`.
 >
+> Suite v0.28.0 (SPEC.md, "Environments", "Limits"): a loop variable is written as a table alias,
+> a column alias or a lambda variable, so its length meets the dialect's limit for an alias
+> (PostgreSQL 63 bytes, MySQL 256 characters, BigQuery 300, none on SQLite, DuckDB and Spark), not
+> the column-name limit, which a field or column keeps (MySQL 64, Spark 128). On PostgreSQL a CEL
+> loop variable past 63 bytes is refused with `invalid-field-name`, read or not, since PostgreSQL
+> would truncate it. A column name from `WithColumnAliases` counts as a variable's name for
+> PostgreSQL's range too: in `labels.exists(name, name == "x")` with `nick` written `name`, the
+> range is `AS name(name)`, read or not.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -1011,7 +1020,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.27.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.27.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.28.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.28.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
