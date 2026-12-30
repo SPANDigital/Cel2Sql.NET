@@ -216,6 +216,41 @@ public sealed class CelExprNode
     }
 
     /// <summary>Replaces each direct operand of <paramref name="expr"/>, in place, by <paramref name="rewrite"/> of it.</summary>
+    /// <summary>
+    /// A copy of this expression in which each comprehension whose id
+    /// <paramref name="iterVars"/> names has that iteration variable, and each identifier whose
+    /// id <paramref name="idents"/> names has that name. Every node keeps its id, so its checked
+    /// type is unchanged. Where both are empty this node itself is returned.
+    /// </summary>
+    internal CelExprNode WithRenamedVariables(IReadOnlyDictionary<long, string> iterVars, IReadOnlyDictionary<long, string> idents)
+    {
+        if (iterVars.Count == 0 && idents.Count == 0)
+        {
+            return this;
+        }
+        return new CelExprNode(Rename(_expr.Clone(), iterVars, idents));
+    }
+
+    /// <summary>Renames in place, in a copy that belongs to the caller.</summary>
+    private static ProtoExpr Rename(ProtoExpr expr, IReadOnlyDictionary<long, string> iterVars, IReadOnlyDictionary<long, string> idents)
+    {
+        if (expr == null)
+        {
+            return expr!;
+        }
+        if (expr.ExprKindCase == ProtoExpr.ExprKindOneofCase.IdentExpr && idents.TryGetValue(expr.Id, out string? name))
+        {
+            expr.IdentExpr.Name = name;
+        }
+        else if (expr.ExprKindCase == ProtoExpr.ExprKindOneofCase.ComprehensionExpr
+            && iterVars.TryGetValue(expr.Id, out string? iterVar))
+        {
+            expr.ComprehensionExpr.IterVar = iterVar;
+        }
+        RewriteChildren(expr, child => Rename(child, iterVars, idents));
+        return expr;
+    }
+
     private static void RewriteChildren(ProtoExpr expr, Func<ProtoExpr, ProtoExpr> rewrite)
     {
         System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();

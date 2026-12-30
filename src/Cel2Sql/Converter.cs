@@ -175,8 +175,9 @@ internal sealed class Converter
     // The ids of the list concatenations that are operands of a concatenation guarded by its NULL
     // test (IDialect.ConcatenationTakesNullAsEmpty), which tests their operands already.
     private readonly HashSet<long> _guardedConcatOperands = new();
-    // How many Spark failure tests F(e) have been written (ElementFailureTest), so that a filter()
-    // can tell whether its predicate has one.
+    // How many Spark failure tests F(e) have been written (ElementFailureTest), and JSON-null
+    // forms that are NULL where CEL fails (the two-values form, and the form beside an operand
+    // that may fail; suite v0.26.0), so that a filter() can tell whether its predicate can fail.
     private int _failureTestsWritten;
     private int _depth = 0;
     private int _comprehensionDepth = 0;
@@ -279,7 +280,7 @@ internal sealed class Converter
         // paramCount is incremented before use, so start one below the configured index.
         _paramCount = opts.ParamStartIndex - 1;
         FindIterVarFieldEmptyIns(ast.Expr, new List<string>());
-        _root = FoldEmptyLists(ast.Expr);
+        _root = FoldEmptyLists(RenameCaseFoldedIterVars(ast.Expr));
     }
 
     // ========================================================================
@@ -391,6 +392,166 @@ internal sealed class Converter
             ComprehensionKind.EXISTS or ComprehensionKind.EXISTS_ONE => false,
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Gives a generated name to each iteration variable that equals, ignoring ASCII case and
+    /// not exactly, a name referenced inside its comprehension (its loop condition, step or
+    /// result, and any comprehension within them) that the comprehension does not bind: an
+    /// outer iteration variable or a variable of the environment. PostgreSQL folds unquoted
+    /// names, SQLite resolves table aliases and DuckDB, Spark and BigQuery column and lambda
+    /// names without regard to case, so in <c>["x"].exists(Y, doc.labels.exists(y, y == Y))</c>
+    /// the inner <c>y</c> would hide the outer <c>Y</c>. The name is the first of
+    /// <c>y_1</c>, <c>y_2</c>, ... that equals, ignoring case, no variable of the environment
+    /// (the names <see cref="ShadowsVariable"/> counts), no iteration variable of the expression
+    /// and no name generated before it, in the order the comprehensions begin (conformance
+    /// SPEC.md, "JSON lists", Two names that differ only in case, both read; suite v0.26.0).
+    /// The rename is made in a copy of the AST, which keeps every id; where nothing is renamed
+    /// <paramref name="root"/> itself is returned.
+    /// </summary>
+    /// <remarks>
+    /// One walk: an identifier is bound by the nearest comprehension around it whose iteration
+    /// or accumulator variable has its exact name, and every comprehension between that one and
+    /// the identifier whose iteration variable equals the name ignoring case is renamed. Those
+    /// are found on a stack of the comprehensions in scope per name folded to lower case, so the
+    /// walk does no more per identifier than the nesting of comprehensions, which the depth
+    /// limit bounds.
+    /// </remarks>
+    private CelExprNode RenameCaseFoldedIterVars(CelExprNode root)
+    {
+        var scopes = new List<(long Id, string IterVar)>();
+        var exact = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var folded = new Dictionary<string, List<int>>(AsciiCase.IgnoreCase);
+        var renamed = new HashSet<long>();
+        var comprehensions = new List<(long Id, string IterVar)>();
+        var bound = new Dictionary<long, List<long>>();
+        var iterVarNames = new HashSet<string>(AsciiCase.IgnoreCase);
+
+        static void Push(Dictionary<string, List<int>> d, string name, int index)
+        {
+            if (!d.TryGetValue(name, out List<int>? l))
+            {
+                d[name] = l = new List<int>();
+            }
+            l.Add(index);
+        }
+
+        void Walk(CelExprNode e)
+        {
+            System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+            switch (e.Kind)
+            {
+                case CelExprKind.Ident:
+                {
+                    string name = e.Ident().Name;
+                    int binder = exact.TryGetValue(name, out List<int>? b) && b.Count > 0 ? b[^1] : -1;
+                    if (binder >= 0 && scopes[binder].IterVar == name)
+                    {
+                        bound[scopes[binder].Id].Add(e.Id);
+                    }
+                    // Every comprehension in scope inside the binder whose iteration variable
+                    // folds to this name differs from it in case only (an exact one would be
+                    // the binder).
+                    if (folded.TryGetValue(name, out List<int>? f))
+                    {
+                        for (int i = f.Count - 1; i >= 0 && f[i] > binder; i--)
+                        {
+                            renamed.Add(scopes[f[i]].Id);
+                        }
+                    }
+                    break;
+                }
+                case CelExprKind.Comprehension:
+                {
+                    CelComprehensionNode c = e.Comprehension();
+                    Walk(c.IterRange);
+                    Walk(c.AccuInit);
+                    int index = scopes.Count;
+                    scopes.Add((e.Id, c.IterVar));
+                    comprehensions.Add((e.Id, c.IterVar));
+                    bound[e.Id] = new List<long>();
+                    iterVarNames.Add(c.IterVar);
+                    Push(exact, c.IterVar, index);
+                    Push(exact, c.AccuVar, index);
+                    Push(folded, c.IterVar, index);
+                    Walk(c.LoopCondition);
+                    Walk(c.LoopStep);
+                    Walk(c.Result);
+                    exact[c.IterVar].RemoveAt(exact[c.IterVar].Count - 1);
+                    exact[c.AccuVar].RemoveAt(exact[c.AccuVar].Count - 1);
+                    folded[c.IterVar].RemoveAt(folded[c.IterVar].Count - 1);
+                    scopes.RemoveAt(index);
+                    break;
+                }
+                case CelExprKind.Select:
+                    Walk(e.Select().Operand);
+                    break;
+                case CelExprKind.Call:
+                {
+                    CelCallNode call = e.Call();
+                    if (call.Target != null) Walk(call.Target);
+                    foreach (CelExprNode arg in call.Args) Walk(arg);
+                    break;
+                }
+                case CelExprKind.List:
+                    foreach (CelExprNode el in e.List().Elements) Walk(el);
+                    break;
+                case CelExprKind.Struct:
+                    foreach (var en in e.Struct().Entries) Walk(en.Value);
+                    break;
+                case CelExprKind.Map:
+                    foreach (var en in e.Map().Entries)
+                    {
+                        Walk(en.Key);
+                        Walk(en.Value);
+                    }
+                    break;
+            }
+        }
+
+        Walk(root);
+        if (renamed.Count == 0)
+        {
+            return root;
+        }
+        var taken = new HashSet<string>(AsciiCase.IgnoreCase);
+        taken.UnionWith(_freeIdents);
+        taken.UnionWith(_ast.VariableNames);
+        taken.UnionWith(_declaredVariables);
+        taken.UnionWith(iterVarNames);
+        // A column alias is the name the SQL gives a variable, so it is taken too: with
+        // WithColumnAliases({ age: "AGE_1" }) the element AGE is AGE_2.
+        foreach (string alias in _columnAliases.Values)
+        {
+            if (alias != null) taken.Add(alias);
+        }
+        var iterVars = new Dictionary<long, string>();
+        var idents = new Dictionary<long, string>();
+        // The next suffix to try per base name, compared without regard to ASCII case: a name
+        // rejected once stays taken, so sibling renames of one name do not search from 1 again.
+        var nextSuffix = new Dictionary<string, int>(AsciiCase.IgnoreCase);
+        foreach ((long id, string iterVar) in comprehensions)
+        {
+            if (!renamed.Contains(id))
+            {
+                continue;
+            }
+            string name;
+            int n = nextSuffix.TryGetValue(iterVar, out int next) ? next : 1;
+            do
+            {
+                name = iterVar + "_" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                n++;
+            }
+            while (!taken.Add(name));
+            nextSuffix[iterVar] = n;
+            iterVars[id] = name;
+            foreach (long identId in bound[id])
+            {
+                idents[identId] = name;
+            }
+        }
+        return root.WithRenamedVariables(iterVars, idents);
     }
 
     /// <summary>
@@ -2078,6 +2239,12 @@ internal sealed class Converter
                     VisitMaybeNested(expr, other);
                     _str.Append(" IS NOT NULL");
                 };
+                if (present != null)
+                {
+                    // NULL where the other operand fails: a predicate that can fail inside a
+                    // Spark filter() (suite v0.26.0).
+                    _failureTestsWritten++;
+                }
                 WriteJsonNullTested(value, isEquals ? "FALSE" : "TRUE", () => WriteEquality(expr, top), present);
                 return;
             }
@@ -2100,6 +2267,9 @@ internal sealed class Converter
     {
         CelExprNode lhs = expr.Call().Args[0];
         CelExprNode rhs = expr.Call().Args[1];
+        // NULL where a dyn value is missing, as CEL fails there: a predicate that can fail
+        // inside a Spark filter() (suite v0.26.0).
+        _failureTestsWritten++;
         long savedGroupStart = _groupStartId;
         _groupStartId = -1;
         _str.Append("CASE WHEN ");
@@ -2153,6 +2323,16 @@ internal sealed class Converter
         // Read once: the operands below are written with the usual rules.
         bool plain = _plainEquality;
         _plainEquality = false;
+
+        // Where a negation is pushed down (OpenSearch) two columns compared have no form: a
+        // missing field on either side cannot be told from a value, NOT name = mark selects a
+        // document with neither and name = mark misses it (conformance SPEC.md, "NULL columns",
+        // suite v0.26.0). Wherever the comparison is.
+        if (_dialect.PushesNegationDown && IsNullableColumn(lhs) && IsNullableColumn(rhs))
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "comparing two columns that may be missing has no form on " + _dialect.Name.Value());
+        }
 
         // A boolean expression that is not a column, compared with true or false (conformance
         // SPEC.md, "Comparisons with true and false").
@@ -7346,8 +7526,76 @@ internal sealed class Converter
             && range.Id != comp.IterRange.Id
             && !_dialect.WritesComprehensionsAsHigherOrderFunctions && !_dialect.ExistsAsFieldPredicate
             ? NullTest(range) : null;
-        return new ComprehensionForm(jsonGuard, columnGuard, JsonElementsOf(comp).HasValue, sourceTest);
+        bool anyOf = JsonElementsOf(comp).HasValue
+            || (kind is ComprehensionKind.ALL or ComprehensionKind.EXISTS
+                && !_dialect.WritesComprehensionsAsHigherOrderFunctions && !_dialect.ExistsAsFieldPredicate
+                && ComparesElementWithDynValue(comp));
+        return new ComprehensionForm(jsonGuard, columnGuard, anyOf, sourceTest);
     }
+
+    /// <summary>
+    /// Whether the predicate of <paramref name="comp"/>, a comprehension over a list of scalars,
+    /// compares its element with a dyn JSON value by <c>==</c> or <c>!=</c>. That comparison
+    /// takes the form for two values that can be null, NULL where the value is missing, so the
+    /// comprehension takes the any-of forms of a list of objects whose fields are read:
+    /// <c>exists()</c> away from the top is <c>TRUE IN (SELECT p ...)</c> and <c>all()</c>
+    /// <c>FALSE NOT IN (SELECT p ...)</c> (conformance SPEC.md, "Missing keys and JSON null",
+    /// Elements that lack a field; suite v0.26.0). The walk does not enter a comprehension in
+    /// the predicate, whose element is another, so every node is read for one comprehension
+    /// only; the answer is kept by id.
+    /// </summary>
+    private bool ComparesElementWithDynValue(CelComprehensionNode comp)
+    {
+        CelExprNode predicate = ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
+        if (_comparesElementWithDynValue.TryGetValue(predicate.Id, out bool known))
+        {
+            return known;
+        }
+        string iterVar = comp.IterVar;
+        bool IsElement(CelExprNode e) => e.Kind == CelExprKind.Ident && e.Ident().Name == iterVar;
+        bool Find(CelExprNode e)
+        {
+            System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+            switch (e.Kind)
+            {
+                case CelExprKind.Call:
+                {
+                    CelCallNode call = e.Call();
+                    if (call.Function is EQUALS or NOT_EQUALS && call.Args.Count == 2
+                        && ((IsElement(call.Args[0]) && IsDynJsonValue(call.Args[1]))
+                            || (IsElement(call.Args[1]) && IsDynJsonValue(call.Args[0]))))
+                    {
+                        return true;
+                    }
+                    if (call.Target != null && Find(call.Target))
+                    {
+                        return true;
+                    }
+                    foreach (CelExprNode arg in call.Args)
+                    {
+                        if (Find(arg)) return true;
+                    }
+                    return false;
+                }
+                case CelExprKind.Select:
+                    return Find(e.Select().Operand);
+                case CelExprKind.List:
+                    foreach (CelExprNode el in e.List().Elements)
+                    {
+                        if (Find(el)) return true;
+                    }
+                    return false;
+                default:
+                    return false;
+            }
+        }
+        bool found = Find(predicate);
+        _comparesElementWithDynValue[predicate.Id] = found;
+        return found;
+    }
+
+    // ComparesElementWithDynValue, by the id of the predicate.
+    private readonly Dictionary<long, bool> _comparesElementWithDynValue = new();
 
     /// <summary>
     /// The list whose NULL test guards a comprehension over <paramref name="range"/>: the list

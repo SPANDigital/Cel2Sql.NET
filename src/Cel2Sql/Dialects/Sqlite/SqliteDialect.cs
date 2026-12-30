@@ -314,12 +314,6 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
-    /// <summary>
-    /// <c>json_type(x, '$.k') = 'null'</c>: the outermost <c>json_extract</c> of the access
-    /// becomes <c>json_type</c>, so a path of two keys is
-    /// <c>json_type(json_extract(x, '$.a'), '$.b') = 'null'</c>. The type is NULL for a missing
-    /// key (conformance SPEC.md, "Missing keys and JSON null").
-    /// </summary>
     /// <summary><c>json_type(x, '$.k[0]') = 'null'</c>.</summary>
     public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
@@ -335,15 +329,38 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
         }
         w.Append("json_type(");
-        if (path.Count == 1)
+        writeBase();
+        w.Append(", '");
+        WriteOnePath(w, path);
+        w.Append("') = 'null'");
+    }
+
+    /// <summary>
+    /// <c>json_extract(x, '$.a.b')</c>: a path of several keys is one path. Nested,
+    /// <c>json_extract(json_extract(x, '$.a'), '$.b')</c>, the inner call gives a JSON string as
+    /// its text and the outer one reads that text as JSON (conformance SPEC.md, "JSON lists",
+    /// suite v0.26.0); one path is NULL under a string, as a missing key is.
+    /// </summary>
+    public override void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        if (path.Count == 0)
         {
-            writeBase();
+            throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
         }
-        else
+        w.Append("json_extract(");
+        writeBase();
+        w.Append(", '");
+        WriteOnePath(w, path);
+        w.Append("')");
+    }
+
+    private static void WriteOnePath(StringBuilder w, IReadOnlyList<string> path)
+    {
+        w.Append('$');
+        foreach (string key in path)
         {
-            WriteJsonPathAccess(w, writeBase, path.Take(path.Count - 1).ToList(), isFinal: false);
+            w.Append('.').Append(EscapeJsonFieldName(key));
         }
-        w.Append(", '$.").Append(EscapeJsonFieldName(path[^1])).Append("') = 'null'");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)

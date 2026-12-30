@@ -186,7 +186,7 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     public override void WriteListIndex(StringBuilder w, SqlWriter writeArray, SqlWriter writeIndex)
     {
         writeArray();
-        w.Append("[OFFSET(");
+        w.Append("[SAFE_OFFSET(");
         writeIndex();
         w.Append(")]");
     }
@@ -194,7 +194,7 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     public override void WriteListIndexConst(StringBuilder w, SqlWriter writeArray, long index)
     {
         writeArray();
-        w.Append("[OFFSET(").Append(index).Append(")]");
+        w.Append("[SAFE_OFFSET(").Append(index).Append(")]");
     }
 
     public override void WriteEmptyTypedArray(StringBuilder w, string typeName)

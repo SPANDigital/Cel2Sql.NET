@@ -78,8 +78,9 @@ public class Cel2SqlConformanceV025FormsTest
         // elsewhere: m is read in the range, so M is taken.
         ConvertWithoutNames("m.labels.exists(M, M == \"x\")")
             .Should().Contain("AS M(M) WHERE");
-        // An enclosing iteration variable counts.
-        ConvertWithoutNames("m.outer.exists(v, m.labels.exists(V, V == v))")
+        // An enclosing iteration variable counts. (Where the inner comprehension reads it too,
+        // the inner one is renamed, V_1: suite v0.26.0, Cel2SqlConformanceV026FormsTest.)
+        ConvertWithoutNames("m.outer.exists(v, m.labels.exists(V, V == \"x\"))")
             .Should().Contain("AS V(V) WHERE");
     }
 

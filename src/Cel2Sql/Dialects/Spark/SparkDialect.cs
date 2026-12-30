@@ -250,6 +250,28 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
+    /// <c>get_json_object(x, '$.a.b')</c>: a path of several keys is one path. Nested,
+    /// <c>get_json_object(get_json_object(x, '$.a'), '$.b')</c>, the inner call gives a JSON
+    /// string as its text and the outer one reads that text as JSON (conformance SPEC.md, "JSON
+    /// lists", suite v0.26.0); one path is NULL under a string, as a missing key is.
+    /// </summary>
+    public override void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        if (path.Count == 0)
+        {
+            throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
+        }
+        w.Append("get_json_object(");
+        writeBase();
+        w.Append(", '$");
+        foreach (string key in path)
+        {
+            w.Append('.').Append(EscapeJsonFieldName(key));
+        }
+        w.Append("')");
+    }
+
+    /// <summary>
     /// <c>array_contains(json_object_keys(x), 'k')</c>: <c>json_object_keys</c> lists the keys of
     /// the outermost object, a key whose value is null among them, where
     /// <c>get_json_object(x, '$.k')</c> is NULL for it, and <c>has()</c> is true of such a key
