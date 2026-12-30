@@ -652,6 +652,23 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > single-pass `aggregate()`. OpenSearch refuses `==` and `!=` of two columns with
 > `unsupported-dialect-feature`.
 >
+> Suite v0.27.0 (SPEC.md, "NULL columns", "Comprehensions on Spark", "JSON lists"): `==` of two
+> columns, row fields or elements is null-safe at the top too, `name IS NOT DISTINCT FROM mark`
+> (`<=>` on MySQL and Spark, `IS` on SQLite), in the `WHERE` of `exists()`, the count of
+> `exists_one()`, `filter()` predicates and Spark lambdas as well; a column against a literal or a
+> parameter keeps `=` at the top. A Spark `filter()` keeps the plain form only where its predicate
+> cannot be NULL where CEL fails (a boolean literal, `==`/`!=` of literals, parameters, columns or
+> elements, and `!`, `&&`, `||` of those); anything else, a bare boolean column, an ordering
+> comparison or any JSON-null form included, is the strict `aggregate()`, and Spark's
+> `exists_one()` takes its `forall()` guard by the same rule. `exists_one()` over a list of
+> scalars beside a `dyn` value is the NULL-preserving scalar subquery
+> `(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN ... END ...)`. A generated loop name longer than the
+> dialect's limit has its base cut to leave room for the suffix (PostgreSQL 63 bytes, MySQL 256,
+> BigQuery 300, none on SQLite, DuckDB and Spark), and a column name from `WithColumnAliases` is
+> compared with an iteration variable, ignoring case and exactly: in
+> `labels.exists(usr_name, usr_name == name)` with `name` written `usr_name`, the element is
+> `usr_name_1`.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -994,7 +1011,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.26.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.26.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.27.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.27.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
