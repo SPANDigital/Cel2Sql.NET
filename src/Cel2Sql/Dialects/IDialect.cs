@@ -722,6 +722,14 @@ public interface IDialect
     /// <summary>The maximum identifier length for this dialect.</summary>
     int MaxIdentifierLength { get; }
 
+    /// <summary>
+    /// The limit for the generated name of a renamed iteration variable (conformance SPEC.md,
+    /// "JSON lists", suite v0.27.0), or 0 for none: a longer name has its base cut to leave
+    /// room for the suffix. PostgreSQL 63 bytes, MySQL 256 characters (an alias), BigQuery 300
+    /// (a column name); SQLite, DuckDB and Spark have none.
+    /// </summary>
+    int MaxGeneratedNameLength { get; }
+
     /// <summary>Validates a field name for this dialect.</summary>
     void ValidateFieldName(string name);
 

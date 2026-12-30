@@ -56,7 +56,7 @@ public class Cel2SqlEmptyListTest
     {
         CelAst ast = CelTestEnv.Compile("name in [\"a\"] || [\"b\"].exists(x, x == name)");
         Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)))
-            .Should().Be("name = ANY(ARRAY['a']) OR EXISTS (SELECT 1 FROM UNNEST(ARRAY['b']) AS x WHERE x = name)");
+            .Should().Be("name = ANY(ARRAY['a']) OR EXISTS (SELECT 1 FROM UNNEST(ARRAY['b']) AS x WHERE x IS NOT DISTINCT FROM name)");
     }
 
     public static IEnumerable<object[]> JsonValueMembershipCases()

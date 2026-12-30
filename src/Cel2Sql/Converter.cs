@@ -459,6 +459,20 @@ internal sealed class Converter
                             renamed.Add(scopes[f[i]].Id);
                         }
                     }
+                    // A variable of the environment is written with its column name, which
+                    // WithColumnAliases may make differ from its CEL name: every comprehension in
+                    // scope whose iteration variable equals that name, ignoring case or exactly,
+                    // is renamed too (conformance SPEC.md, "JSON lists", Column names; suite
+                    // v0.27.0).
+                    if (binder < 0 && _columnAliases.TryGetValue(name, out string? column) && column != null
+                        && !string.Equals(column, name, StringComparison.Ordinal)
+                        && folded.TryGetValue(column, out List<int>? fc))
+                    {
+                        foreach (int i in fc)
+                        {
+                            renamed.Add(scopes[i].Id);
+                        }
+                    }
                     break;
                 }
                 case CelExprKind.Comprehension:
@@ -540,7 +554,15 @@ internal sealed class Converter
             int n = nextSuffix.TryGetValue(iterVar, out int next) ? next : 1;
             do
             {
-                name = iterVar + "_" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                // A name longer than the dialect's limit for an identifier has its base cut to
+                // leave room for the suffix (conformance SPEC.md, "JSON lists"; suite v0.27.0). A
+                // CEL identifier is ASCII, so a character is a byte.
+                string suffix = "_" + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                int limit = _dialect.MaxGeneratedNameLength;
+                string stem = limit > 0 && iterVar.Length + suffix.Length > limit
+                    ? iterVar.Substring(0, Math.Max(0, limit - suffix.Length))
+                    : iterVar;
+                name = stem + suffix;
                 n++;
             }
             while (!taken.Add(name));
@@ -2342,8 +2364,11 @@ internal sealed class Converter
         }
 
         // A column compared with a literal, a parameter or another column: != wherever it is,
-        // and == away from the top, are null-safe (conformance SPEC.md, "NULL columns").
-        if ((!isEquals || !top || _dialect.PushesNegationDown) && !plain && IsNullSafeComparison(lhs, rhs))
+        // and == away from the top, are null-safe (conformance SPEC.md, "NULL columns"). == of
+        // two columns, row fields or elements is null-safe at the top too: CEL's null == null
+        // is true (suite v0.27.0).
+        if ((!isEquals || !top || _dialect.PushesNegationDown || (IsNullableColumn(lhs) && IsNullableColumn(rhs)))
+            && !plain && IsNullSafeComparison(lhs, rhs))
         {
             // Beside an operand CEL may reject, an element's comparison is NULL where that
             // operand fails: CASE WHEN F(e) THEN x <=> e END (conformance SPEC.md,
@@ -4141,7 +4166,7 @@ internal sealed class Converter
         {
             // Only exists_one() takes a guard or a CASE as a higher-order function
             // (WriteHigherOrderComprehension).
-            return kind == ComprehensionKind.EXISTS_ONE && (form.Guarded || form.AnyOf);
+            return kind == ComprehensionKind.EXISTS_ONE && (form.Guarded || HigherOrderExistsOneIsGuarded(comp));
         }
         // exists_one()'s any-of is a scalar subquery, in parentheses already.
         return form.Guarded || (form.AnyOf && kind != ComprehensionKind.EXISTS_ONE);
@@ -7130,7 +7155,7 @@ internal sealed class Converter
             case ComprehensionKind.EXISTS_ONE:
             {
                 CelExprNode predicate = ExtractExistsOnePredicate(comp.LoopStep);
-                if (JsonElementsOf(comp).HasValue)
+                if (HigherOrderExistsOneIsGuarded(comp))
                 {
                     _str.Append("CASE WHEN ");
                     _dialect.WriteHigherOrderFunction(_str, "forall", writeList, iterVar, () =>
@@ -7210,7 +7235,7 @@ internal sealed class Converter
                 VisitConditionWithElement(iterVar, predicate);
                 _provisionalChars -= provisional;
                 int predicateTests = _failureTestsWritten - before;
-                if (!JsonElementsOf(comp).HasValue && predicateTests == 0)
+                if (!JsonElementsOf(comp).HasValue && predicateTests == 0 && PredicateCannotBeNull(iterVar, predicate))
                 {
                     if (sliceStart)
                     {
@@ -7526,8 +7551,10 @@ internal sealed class Converter
             && range.Id != comp.IterRange.Id
             && !_dialect.WritesComprehensionsAsHigherOrderFunctions && !_dialect.ExistsAsFieldPredicate
             ? NullTest(range) : null;
+        // exists_one() beside a dyn value takes the NULL-preserving scalar subquery wherever it
+        // is: COUNT(*) ... WHERE p passes over the element whose p is NULL (suite v0.27.0).
         bool anyOf = JsonElementsOf(comp).HasValue
-            || (kind is ComprehensionKind.ALL or ComprehensionKind.EXISTS
+            || (kind is ComprehensionKind.ALL or ComprehensionKind.EXISTS or ComprehensionKind.EXISTS_ONE
                 && !_dialect.WritesComprehensionsAsHigherOrderFunctions && !_dialect.ExistsAsFieldPredicate
                 && ComparesElementWithDynValue(comp));
         return new ComprehensionForm(jsonGuard, columnGuard, anyOf, sourceTest);
@@ -7546,7 +7573,9 @@ internal sealed class Converter
     /// </summary>
     private bool ComparesElementWithDynValue(CelComprehensionNode comp)
     {
-        CelExprNode predicate = ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
+        CelExprNode predicate = IdentifyComprehension(comp) == ComprehensionKind.EXISTS_ONE
+            ? ExtractExistsOnePredicate(comp.LoopStep)
+            : ExtractComprehensionPredicate(comp.LoopCondition, comp.LoopStep);
         if (_comparesElementWithDynValue.TryGetValue(predicate.Id, out bool known))
         {
             return known;
@@ -8181,7 +8210,94 @@ internal sealed class Converter
             return false;
         }
         CelComprehensionNode comp = child.Comprehension();
-        return IdentifyComprehension(comp) == ComprehensionKind.EXISTS_ONE && !JsonElementsOf(comp).HasValue;
+        return IdentifyComprehension(comp) == ComprehensionKind.EXISTS_ONE && !HigherOrderExistsOneIsGuarded(comp);
+    }
+
+    /// <summary>
+    /// Whether a dialect of higher-order functions (Spark) writes the <c>exists_one()</c>
+    /// <paramref name="comp"/> with the <c>forall()</c> guard,
+    /// <c>CASE WHEN forall(L, x -&gt; (p) IS NOT NULL) THEN array_size(filter(L, x -&gt; p)) = 1 END</c>:
+    /// over a list of objects whose predicate reads a field of the element, and wherever the
+    /// predicate can be NULL where CEL fails (<see cref="PredicateCannotBeNull"/>; conformance
+    /// SPEC.md, "Comprehensions on Spark", suite v0.27.0).
+    /// </summary>
+    private bool HigherOrderExistsOneIsGuarded(CelComprehensionNode comp) =>
+        JsonElementsOf(comp).HasValue || !PredicateCannotBeNull(comp.IterVar, ExtractExistsOnePredicate(comp.LoopStep));
+
+    /// <summary>
+    /// Whether the predicate <paramref name="predicate"/> of a comprehension over
+    /// <paramref name="iterVar"/> cannot be NULL where CEL fails, so that Spark may keep a plain
+    /// <c>filter()</c> and an unguarded <c>exists_one()</c> count (conformance SPEC.md,
+    /// "Comprehensions on Spark", "A predicate that can be NULL where CEL fails", suite
+    /// v0.27.0): a boolean literal; <c>==</c> or <c>!=</c> whose operands are each a literal
+    /// (<c>null</c> included; a parameter in the parameterized conversion), a column (a variable
+    /// of the environment, or a field of a row-typed variable) or an element; and <c>!</c>,
+    /// <c>&amp;&amp;</c> and <c>||</c> of these. Anything else, a bare boolean column, an ordering
+    /// comparison, a JSON value, a call, can be. The rule reads the form only. The walk follows
+    /// <c>!</c>, <c>&amp;&amp;</c> and <c>||</c> only, each node once.
+    /// </summary>
+    private bool PredicateCannotBeNull(string iterVar, CelExprNode predicate)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.EnsureSufficientExecutionStack();
+        if (IsBoolLiteral(predicate))
+        {
+            return true;
+        }
+        if (predicate.Kind != CelExprKind.Call)
+        {
+            return false;
+        }
+        CelCallNode call = predicate.Call();
+        switch (call.Function)
+        {
+            case LOGICAL_NOT:
+                return PredicateCannotBeNull(iterVar, call.Args[0]);
+            case LOGICAL_AND:
+            case LOGICAL_OR:
+                return PredicateCannotBeNull(iterVar, call.Args[0]) && PredicateCannotBeNull(iterVar, call.Args[1]);
+            case EQUALS:
+            case NOT_EQUALS:
+                return call.Args.Count == 2 && IsNeverFailingOperand(iterVar, call.Args[0])
+                    && IsNeverFailingOperand(iterVar, call.Args[1]);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// For <see cref="PredicateCannotBeNull"/>: whether <paramref name="e"/> is a literal, a
+    /// variable of the environment that is not held in JSON, an element (the iteration variable
+    /// <paramref name="iterVar"/> or one of a comprehension around it) of a list that is not a
+    /// list of JSON objects, or a field of a row-typed variable that is not a step into JSON.
+    /// </summary>
+    private bool IsNeverFailingOperand(string iterVar, CelExprNode e)
+    {
+        switch (e.Kind)
+        {
+            case CelExprKind.Constant:
+                return true;
+            case CelExprKind.Ident:
+            {
+                string name = e.Ident().Name;
+                // The callers ask only where the comprehension's own elements are not JSON objects
+                // whose fields are read (JsonElementsOf).
+                if (name == iterVar)
+                {
+                    return true;
+                }
+                if (_comprehensionVars.Contains(name))
+                {
+                    return !IsJSONElementVar(name);
+                }
+                return !_jsonVariables.Contains(name) && GetType(e)?.Kind != CelTypeKind.Dyn;
+            }
+            case CelExprKind.Select:
+                return IsFieldOfRow(e) && !IsJSONElementVar(e.Select().Operand.Ident().Name)
+                    && e.Select().Operand.Ident().Name != iterVar
+                    && !_comprehensionVars.Contains(e.Select().Operand.Ident().Name);
+            default:
+                return false;
+        }
     }
 
     /// <summary>

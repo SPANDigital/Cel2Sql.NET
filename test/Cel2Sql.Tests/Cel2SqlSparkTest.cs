@@ -168,13 +168,13 @@ public class Cel2SqlSparkTest
             "name = 'a' OR array_size(filter(string_list, x -> x = 'b')) = 1" };
         yield return new object[] { "map_filter_exists",
             "string_list.map(x, x + \"!\").filter(y, y != \"a!\").exists(z, z == name)",
-            "exists(filter(transform(string_list, x -> concat(x, '!')), y -> NOT (y <=> 'a!')), z -> z = name)" };
+            "exists(filter(transform(string_list, x -> concat(x, '!')), y -> NOT (y <=> 'a!')), z -> z <=> name)" };
         yield return new object[] { "filter_map_all",
             "scores.filter(s, s > 50).map(s, s * 2).all(t, t < age)",
-            "forall(transform(filter(scores, s -> s > 50), s -> s * 2), t -> t < age)" };
+            "forall(transform(aggregate(scores, CAST(array() AS ARRAY<BIGINT>), (__result__, s) -> CASE s > 50 WHEN TRUE THEN concat(__result__, array(s)) WHEN FALSE THEN __result__ END), s -> s * 2), t -> t < age)" };
         yield return new object[] { "negated_all",
             "tags.exists(t, t == name) && !scores.all(s, s > 10)",
-            "exists(tags, t -> t = name) AND NOT forall(scores, s -> s > 10)" };
+            "exists(tags, t -> t <=> name) AND NOT forall(scores, s -> s > 10)" };
         yield return new object[] { "size_of_map",
             "size(scores.map(s, s + 1)) == 3",
             "array_size(transform(scores, s -> s + 1)) = 3" };
@@ -194,7 +194,7 @@ public class Cel2SqlSparkTest
     {
         var ast = CelTestEnv.Compile("scores.filter(s, s > 50).map(s, s * 2).all(t, t < age)");
         var res = Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(Spark));
-        res.Sql.Should().Be("forall(transform(filter(scores, s -> s > ?), s -> s * ?), t -> t < age)");
+        res.Sql.Should().Be("forall(transform(aggregate(scores, CAST(array() AS ARRAY<BIGINT>), (__result__, s) -> CASE s > ? WHEN TRUE THEN concat(__result__, array(s)) WHEN FALSE THEN __result__ END), s -> s * ?), t -> t < age)");
         res.Parameters.Should().Equal(50L, 2L);
     }
 

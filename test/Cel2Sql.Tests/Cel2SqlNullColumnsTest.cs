@@ -16,11 +16,15 @@ public class Cel2SqlNullColumnsTest
 {
     public static IEnumerable<object[]> Cases()
     {
-        // != of two columns is null-safe wherever it is; == only away from the top.
+        // == and != of two columns are null-safe wherever they are (suite v0.27.0 for == at the top).
         yield return new object[] { "name != email", TestDialects.PostgreSql, "name IS DISTINCT FROM email" };
         yield return new object[] { "name != email", TestDialects.Sqlite, "name IS NOT email" };
         yield return new object[] { "name != email", TestDialects.Spark, "NOT (name <=> email)" };
-        yield return new object[] { "name == email", TestDialects.PostgreSql, "name = email" };
+        yield return new object[] { "name == email", TestDialects.PostgreSql, "name IS NOT DISTINCT FROM email" };
+        yield return new object[] { "name == email", TestDialects.MySql, "name <=> email" };
+        yield return new object[] { "name == email", TestDialects.Sqlite, "name IS email" };
+        // A column against a literal keeps = at the top.
+        yield return new object[] { "name == \"a\"", TestDialects.PostgreSql, "name = 'a'" };
         yield return new object[] { "!(age == 20)", TestDialects.MySql, "NOT (age <=> 20)" };
         // A column in a list literal, as the condition of a conditional; MySQL's JSON_OVERLAPS
         // is false for a NULL column already.

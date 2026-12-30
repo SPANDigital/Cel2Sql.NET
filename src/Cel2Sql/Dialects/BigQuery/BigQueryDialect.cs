@@ -519,6 +519,7 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     // --- Validation ---
 
     public override int MaxIdentifierLength => BigQueryValidation.MaxIdentifierLength;
+    public override int MaxGeneratedNameLength => BigQueryValidation.MaxIdentifierLength;
 
     public override void ValidateFieldName(string name)
     {
