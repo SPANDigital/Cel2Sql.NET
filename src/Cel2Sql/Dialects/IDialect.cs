@@ -723,15 +723,27 @@ public interface IDialect
     int MaxIdentifierLength { get; }
 
     /// <summary>
-    /// The limit for the generated name of a renamed iteration variable (conformance SPEC.md,
-    /// "JSON lists", suite v0.27.0), or 0 for none: a longer name has its base cut to leave
-    /// room for the suffix. PostgreSQL 63 bytes, MySQL 256 characters (an alias), BigQuery 300
-    /// (a column name); SQLite, DuckDB and Spark have none.
+    /// The dialect's limit for an alias, which an iteration variable meets (conformance SPEC.md,
+    /// "Limits", Identifier length; suite v0.28.0), or 0 for none: the generated name of a
+    /// renamed iteration variable has its base cut to leave room for the suffix (suite
+    /// v0.27.0). PostgreSQL 63 bytes, MySQL 256 characters, BigQuery 300; SQLite, DuckDB and
+    /// Spark have none.
     /// </summary>
     int MaxGeneratedNameLength { get; }
 
     /// <summary>Validates a field name for this dialect.</summary>
     void ValidateFieldName(string name);
+
+    /// <summary>
+    /// Validates the name of an iteration variable, as it is written in the SQL (its CEL name or
+    /// the generated name of a renamed one). A loop variable is written as a table alias, a
+    /// column alias or a lambda variable, never as a table column, so its length meets the
+    /// dialect's limit for an alias, <see cref="MaxGeneratedNameLength"/>, not the column-name
+    /// limit (conformance SPEC.md, "Limits", Identifier length; suite v0.28.0): PostgreSQL 63
+    /// bytes, MySQL 256 characters, BigQuery 300, none on SQLite, DuckDB and Spark. The other
+    /// rules of <see cref="ValidateFieldName"/> apply.
+    /// </summary>
+    void ValidateLoopVariableName(string name);
 
     /// <summary>The set of reserved SQL keywords for this dialect.</summary>
     IReadOnlySet<string> ReservedKeywords { get; }

@@ -720,11 +720,20 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     // --- Validation ---
 
     public override int MaxIdentifierLength => MySqlValidation.MaxIdentifierLength;
-    public override int MaxGeneratedNameLength => 256;
+    public override int MaxGeneratedNameLength => MySqlValidation.MaxAliasLength;
 
     public override void ValidateFieldName(string name)
     {
         MySqlValidation.ValidateFieldName(name);
+    }
+
+    /// <summary>
+    /// A loop variable is an alias, whose limit is 256 characters; a column's 64 does not apply
+    /// (conformance SPEC.md, "Limits", Identifier length; suite v0.28.0).
+    /// </summary>
+    public override void ValidateLoopVariableName(string name)
+    {
+        MySqlValidation.ValidateAliasName(name);
     }
 
     public override IReadOnlySet<string> ReservedKeywords => MySqlValidation.GetReservedKeywords();

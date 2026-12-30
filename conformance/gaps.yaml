@@ -20,14 +20,6 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# Defects found by v0.28.0. Closed by the fix that follows the sync.
-
-- id: comprehensions/loop_variable_past_mysql_column_limit
-  dialects: [mysql]
-  reason: "conversion fails: the 100-character loop variable is checked against MySQL's 64-character column limit, not its 256-character alias limit (field name ... exceeds MySQL maximum identifier length of 64 characters)"
-- id: json/loop_variable_case_past_spark_128
-  dialects: [mysql, spark]
-  reason: "conversion fails: the 152-character renamed element is checked against a column limit (MySQL: exceeds MySQL maximum identifier length of 64 characters; Spark: field name length 152 exceeds Spark limit of 128), where a loop variable meets the alias limit (MySQL 256, Spark none)"
-- id: json/loop_variable_shadows_column_alias
-  dialects: [postgresql]
-  reason: "jsonb_array_elements_text(labels) AS name, without the column alias name(name): name is the row's column name (the column of nick), so name = 'x' reads the column and selects nothing where row 1 is expected"
+# No entries: every case of v0.28.0 that this library is asked to run passes. (The entries
+# the v0.28.0 sync added were fixed and removed with it.)
+[]

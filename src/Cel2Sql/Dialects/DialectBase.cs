@@ -124,6 +124,12 @@ public abstract class DialectBase : IDialect
     public abstract int MaxIdentifierLength { get; }
     public virtual int MaxGeneratedNameLength => 0;
     public abstract void ValidateFieldName(string name);
+
+    /// <summary>
+    /// By default the field-name rules, which suit a dialect whose alias limit is its column
+    /// limit (PostgreSQL, BigQuery) or that has none (SQLite, DuckDB).
+    /// </summary>
+    public virtual void ValidateLoopVariableName(string name) => ValidateFieldName(name);
     public abstract IReadOnlySet<string> ReservedKeywords { get; }
     public abstract RegexResult ConvertRegex(string re2Pattern);
     public abstract bool SupportsRegex { get; }

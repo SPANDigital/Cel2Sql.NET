@@ -1314,7 +1314,10 @@ internal sealed class Converter
         if (_comprehensionVars.Contains(name))
         {
             // The element of an enclosing comprehension, which shadows any column of that name.
-            _dialect.ValidateFieldName(name);
+            // It is written as a table alias, a column alias or a lambda variable, never as a
+            // column, so it meets the dialect's alias limit (conformance SPEC.md, "Limits",
+            // Identifier length; suite v0.28.0).
+            _dialect.ValidateLoopVariableName(name);
             _dialect.WriteComprehensionElement(_str, name);
             return;
         }
@@ -6262,6 +6265,10 @@ internal sealed class Converter
             {
                 throw UnsupportedComprehension("a negated comprehension");
             }
+            // The element is written as an alias whether the body reads it or not, so its name
+            // is checked here too: on PostgreSQL a CEL name past 63 bytes is refused rather than
+            // truncated (conformance SPEC.md, "Limits", Identifier length; suite v0.28.0).
+            _dialect.ValidateLoopVariableName(comp.IterVar);
             if (_dialect.WritesComprehensionsAsHigherOrderFunctions)
             {
                 WithElementMode(comp, () => WriteHigherOrderComprehension(comp, kind, top, underNot));
@@ -6732,7 +6739,8 @@ internal sealed class Converter
     /// variable of the environment (a JSON variable, a row-typed variable with a schema, a
     /// variable the expression reads elsewhere, or any variable the compiling environment
     /// declares or <see cref="ConvertOptions.WithVariables"/> names, whether the expression reads
-    /// it or not), or of the iteration variable of a
+    /// it or not), or the column name <see cref="ConvertOptions.WithColumnAliases"/> gives a
+    /// variable (suite v0.28.0), or of the iteration variable of a
     /// comprehension around it (conformance SPEC.md, "JSON lists", suite v0.24.0).
     /// <para>
     /// The names are compared without regard to ASCII case (<see cref="AsciiCase"/>; suite
@@ -6754,6 +6762,14 @@ internal sealed class Converter
             taken.UnionWith(_freeIdents);
             taken.UnionWith(_ast.VariableNames);
             taken.UnionWith(_declaredVariables);
+            // The column of a variable under WithColumnAliases is the name the SQL reads, so an
+            // iteration variable with that name hides it too: AS name(name) where nick is the
+            // column name (conformance SPEC.md, "Environments", Column aliases;
+            // json/loop_variable_shadows_column_alias, suite v0.28.0).
+            foreach (string alias in _columnAliases.Values)
+            {
+                if (alias != null) taken.Add(alias);
+            }
             _takenVariableNames = taken;
         }
         if (_takenVariableNames.Contains(name))

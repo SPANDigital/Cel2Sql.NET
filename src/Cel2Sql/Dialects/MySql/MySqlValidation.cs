@@ -291,6 +291,13 @@ internal static class MySqlValidation
     internal static void ValidateFieldName(string? name)
         => FieldNameValidator.Validate(name, "MySQL", MaxIdentifierLength, ReservedSqlKeywords);
 
+    /// <summary>MySQL's limit for an alias, in characters.</summary>
+    internal const int MaxAliasLength = 256;
+
+    /// <summary>As <see cref="ValidateFieldName"/>, with the alias limit of 256 characters.</summary>
+    internal static void ValidateAliasName(string? name)
+        => FieldNameValidator.Validate(name, "MySQL", MaxAliasLength, ReservedSqlKeywords);
+
     /// <summary>
     /// Returns the set of reserved SQL keywords for MySQL.
     /// </summary>

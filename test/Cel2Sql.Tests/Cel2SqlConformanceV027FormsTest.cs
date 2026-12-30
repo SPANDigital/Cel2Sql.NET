@@ -51,9 +51,12 @@ public class Cel2SqlConformanceV027FormsTest
     [Fact]
     public void AColumnNameThatIsNotReadRenamesNothing()
     {
+        // Nothing is renamed, but the range names its column (suite v0.28.0,
+        // json/loop_variable_shadows_column_alias): with AS usr_name alone, usr_name would be
+        // the row's column.
         ConvertAliased("labels.exists(usr_name, usr_name == \"x\")", TestDialects.PostgreSql,
                 new Dictionary<string, string> { ["name"] = "usr_name" })
-            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS usr_name WHERE usr_name = 'x')");
+            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS usr_name(usr_name) WHERE usr_name = 'x')");
     }
 
     [Fact]

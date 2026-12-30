@@ -693,6 +693,15 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         SparkValidation.ValidateFieldName(name);
     }
 
+    /// <summary>
+    /// A lambda variable has no length limit; the 128 characters of a name do not apply
+    /// (conformance SPEC.md, "Limits", Identifier length; suite v0.28.0).
+    /// </summary>
+    public override void ValidateLoopVariableName(string name)
+    {
+        SparkValidation.ValidateFieldName(name, 0);
+    }
+
     public override IReadOnlySet<string> ReservedKeywords => SparkValidation.GetReservedKeywords();
 
     // --- Regex ---
