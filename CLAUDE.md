@@ -198,6 +198,11 @@ Conditionals (conformance SPEC.md, "Conditionals"): `c ? a : b` is `CASE c WHEN 
 - `ComprehensionFormOf` gives `AnyOf` to `exists_one()` too where `ComparesElementWithDynValue` (which reads `ExtractExistsOnePredicate` for it): the NULL-preserving scalar subquery `(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN COUNT(CASE WHEN p THEN 1 END) = 1 END ...)` wherever it is.
 - `RenameCaseFoldedIterVars`: a generated name longer than `IDialect.MaxGeneratedNameLength` (PostgreSQL 63, MySQL 256, BigQuery 300, 0 = none elsewhere; distinct from `MaxIdentifierLength`, which validates names) has its base cut so `_N` fits; a cut name that is taken moves on to the next suffix on the base cut for it. A free identifier with a `WithColumnAliases` column name that differs from it marks every comprehension in scope whose iteration variable equals that column name, ignoring case or exactly (`Cel2SqlConformanceV027FormsTest`).
 
+### Suite v0.28.0 forms (SPEC.md, "Environments", Column aliases; "Limits", Identifier length)
+
+- `IDialect.ValidateLoopVariableName` checks an iteration variable as it is written (CEL name or generated name): `VisitIdent` for an element and `VisitComprehension` for every comprehension (so an element the body does not read is checked too; not on OpenSearch, `ExistsAsFieldPredicate`). `DialectBase` uses `ValidateFieldName` (PostgreSQL 63 and BigQuery 300 are both limits; SQLite and DuckDB have none); MySQL checks against `MySqlValidation.MaxAliasLength` (256, also its `MaxGeneratedNameLength`) and Spark against none. `ValidateFieldName` keeps the column limits for fields and columns (MySQL 64, Spark 128). PostgreSQL refuses a CEL loop variable past 63 bytes with `invalid-field-name` (`Cel2SqlConformanceV028FormsTest`).
+- `ShadowsVariable` counts the column names of `WithColumnAliases` (every declared alias, read or not), so PostgreSQL's range of an iterator that hides an aliased column, ignoring case, is `AS name(name)`. The conformance runner passes an environment's `column_aliases` to `WithColumnAliases` (`SuiteEnvironment.ColumnAliases`).
+
 ### Error Handling
 
 `ConversionException` (`src/Cel2Sql/Errors/`) separates `UserMessage` (safe for end users) from `InternalDetails` (for logs only) &mdash; the CWE-209 pattern. Factory methods: `ConversionException.Of(userMsg, details)` and `ConversionException.Wrap(userMsg, cause)`.

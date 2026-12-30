@@ -72,6 +72,14 @@ public sealed class SuiteEnvironment
     /// "Row-typed variables").
     /// </summary>
     public Dictionary<string, List<Dictionary<string, string>>> Schemas { get; set; } = new();
+
+    /// <summary>
+    /// Column aliases (suite v0.28.0): a variable's CEL name to the SQL name of its column.
+    /// The runner passes the map, as it stands, to <c>ConvertOptions.WithColumnAliases</c>;
+    /// the type checker, <c>WithVariables</c> and <c>WithJsonVariables</c> keep the CEL names
+    /// (SPEC.md, "Environments", "Column aliases").
+    /// </summary>
+    public Dictionary<string, string> ColumnAliases { get; set; } = new();
 }
 
 /// <summary>One entry of gaps.yaml: a case this library is known to fail.</summary>

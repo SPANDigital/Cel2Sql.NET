@@ -37,7 +37,13 @@ internal static class SparkValidation
         "user", "using", "values", "when", "where", "window", "with", "year",
     };
 
-    internal static void ValidateFieldName(string? name)
+    internal static void ValidateFieldName(string? name) => ValidateFieldName(name, MaxIdentifierLength);
+
+    /// <summary>
+    /// As <see cref="ValidateFieldName(string?)"/>, with <paramref name="maxLength"/> as the
+    /// length limit, or none where it is 0: a lambda variable has no limit (suite v0.28.0).
+    /// </summary>
+    internal static void ValidateFieldName(string? name, int maxLength)
     {
         if (string.IsNullOrEmpty(name))
         {
@@ -45,13 +51,13 @@ internal static class SparkValidation
                 "Invalid field name",
                 "field name cannot be empty");
         }
-        if (name.Length > MaxIdentifierLength)
+        if (maxLength > 0 && name.Length > maxLength)
         {
             throw new ConversionException(
                 "Invalid field name",
                 string.Format(CultureInfo.InvariantCulture,
                     "field name length {0} exceeds Spark limit of {1}",
-                    name.Length, MaxIdentifierLength));
+                    name.Length, maxLength));
         }
         if (!FieldNamePattern.IsMatch(name))
         {
