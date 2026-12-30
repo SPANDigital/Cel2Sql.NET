@@ -103,13 +103,15 @@ public static class ConformanceEnvironments
     /// <summary>
     /// The options a case is converted with: the dialect, and what building the environment
     /// adds (SPEC.md): its <c>map&lt;K,V&gt;</c> variables named to <c>WithJsonVariables</c>
-    /// and its schemas passed to <c>WithSchemas</c>. Every other option is the default.
+    /// its schemas passed to <c>WithSchemas</c>, and its <c>column_aliases</c> passed to
+    /// <c>WithColumnAliases</c> (suite v0.28.0). Every other option is the default.
     /// </summary>
     public static Action<ConvertOptions> Options(SuiteEnvironment spec, IDialect? dialect)
     {
         string[] json = JsonVariables(spec);
         string[] variables = spec.Variables.Keys.OrderBy(n => n, StringComparer.Ordinal).ToArray();
         IReadOnlyDictionary<string, SchemaType> schemas = Schemas(spec);
+        var aliases = new Dictionary<string, string>(spec.ColumnAliases, StringComparer.Ordinal);
         return o =>
         {
             if (dialect != null)
@@ -123,6 +125,10 @@ public static class ConformanceEnvironments
             if (schemas.Count > 0)
             {
                 o.WithSchemas(schemas);
+            }
+            if (aliases.Count > 0)
+            {
+                o.WithColumnAliases(aliases);
             }
         };
     }
