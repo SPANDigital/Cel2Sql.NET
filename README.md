@@ -637,6 +637,21 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `slice(L, 1, 0)` copy that a `filter()` drops again does not count toward the output length
 > limit.
 >
+> Suite v0.26.0 (SPEC.md, "JSON lists", "Missing keys and JSON null", "NULL columns", "Computed
+> list indexes", "Comprehensions on Spark"): an iteration variable that equals, ignoring ASCII case
+> and not exactly, a name its comprehension reads (an outer iteration variable or a variable of the
+> environment) is written under the first free generated name, `y_1`, `y_2`, ... on every dialect:
+> `["x"].exists(Y, doc.labels.exists(y, y == Y))` is
+> `... jsonb_array_elements_text(doc->'labels') AS y_1 WHERE y_1 = Y`. BigQuery indexes every list
+> with `SAFE_OFFSET`, NULL past the end as CEL fails on that row only. SQLite and Spark read a path
+> of several keys as one path, `json_extract(x, '$.a.b')`, `json_type(x, '$.a.b')`,
+> `get_json_object(x, '$.a.b')`, which is NULL under a JSON string. Over a list of scalars whose
+> predicate compares the element with a `dyn` value, `exists()` away from the top is
+> `TRUE IN (SELECT p ...)` and `all()` `FALSE NOT IN (SELECT p ...)`. A Spark `filter()` whose
+> predicate holds the two-values JSON-null form, or the form beside an operand that may fail, is the
+> single-pass `aggregate()`. OpenSearch refuses `==` and `!=` of two columns with
+> `unsupported-dialect-feature`.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -761,7 +776,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 | `getMilliseconds` (0-999) | `FLOOR(EXTRACT(MILLISECONDS ...)) % 1000` | `EXTRACT(MICROSECOND ...) DIV 1000` | `substr(strftime('%f'), 4)` | `EXTRACT(MILLISECONDS ...) % 1000` | `EXTRACT(MILLISECOND ...)` | unsupported (throws) | `FLOOR(MICROSECOND(x) / 1000)` |
 | Accessor with time zone | `AT TIME ZONE` | `CONVERT_TZ(x, '+00:00', tz)` | unsupported (throws) | `AT TIME ZONE` | `AT TIME ZONE` | `from_utc_timestamp(x, tz)` (UTC session) | unsupported (throws) |
 | Duration accessor (`d.getMinutes()`, a total) | `TRUNC(EXTRACT(EPOCH FROM d) / 60)` | unsupported (throws) | unsupported (throws) | `TRUNC(EXTRACT(EPOCH FROM d) / 60)` | `DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + d), 60000000)` | `unix_micros(timestamp_micros(0) + d) div 60000000` | unsupported (throws) |
-| List index (`l[0]`) | `l[1]` | `JSON_EXTRACT(l, '$[0]')` | `json_extract(l, '$[0]')` | `l[1]` | `l[OFFSET(0)]` | `get(l, 0)` | unsupported (throws) |
+| List index (`l[0]`) | `l[1]` | `JSON_EXTRACT(l, '$[0]')` | `json_extract(l, '$[0]')` | `l[1]` | `l[SAFE_OFFSET(0)]` | `get(l, 0)` | unsupported (throws) |
 | Index into a JSON list (`doc.labels[0]`) | `doc->'labels'->>0` | `doc->>'$.labels[0]'` | `json_extract(doc, '$.labels[0]')` | `(doc->'labels'->>0)` | `JSON_VALUE(doc, '$.labels[0]')` | `get_json_object(doc, '$.labels[0]')` | unsupported (throws) |
 | JSON uint (`map<string,uint>` value) | `CAST(v AS NUMERIC)`, `/` is `DIV(a, b)` | `CAST(v AS UNSIGNED)` | unsupported (throws) | `CAST(v AS UBIGINT)` | `CAST(v AS NUMERIC)`, `NUMERIC '...'` literals above 2^63 - 1 | `CAST(v AS DECIMAL(20, 0))`, `/` unsupported | unsupported (throws) |
 | Negative duration | `INTERVAL '-30 MINUTE'` | `INTERVAL -30 MINUTE` | `'-30 minutes'` modifier | `INTERVAL (-30) MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` | `INTERVAL -30 MINUTE` |
@@ -979,7 +994,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.25.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.25.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.26.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.26.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

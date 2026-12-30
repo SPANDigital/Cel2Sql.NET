@@ -369,10 +369,10 @@ public class OpenSearchDialectTest
         yield return new object[] { "!(age > 3 && true)", "age <= 3 OR 1 = 0" };
         // A column compared (conformance SPEC.md, "NULL columns"): NOT x = v, and in a
         // conditional's condition x IS NOT NULL AND x = v; a boolean expression compared with a
-        // literal ("Comparisons with true and false").
-        yield return new object[] { "name != email", "NOT name = email" };
-        yield return new object[] { "(name == email ? 1 : 0) == 1",
-            "(CASE name IS NOT NULL AND email IS NOT NULL AND name = email WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1" };
+        // literal ("Comparisons with true and false"). Two columns are refused (TwoColumnsRefused).
+        yield return new object[] { "name != \"x\"", "NOT name = 'x'" };
+        yield return new object[] { "(name == \"x\" ? 1 : 0) == 1",
+            "(CASE name IS NOT NULL AND name = 'x' WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1" };
         yield return new object[] { "(age > 3) != true", "(age > 3) != true" };
         yield return new object[] { "!((age > 3) == false)", "(age > 3) != false" };
         yield return new object[] { "true ? age : 2", "CASE 1 = 1 WHEN TRUE THEN age WHEN FALSE THEN CAST(2 AS LONG) END" };
@@ -386,6 +386,23 @@ public class OpenSearchDialectTest
     [MemberData(nameof(Conversions))]
     public void Convert(string cel, string want) =>
         Cel2SqlConverter.Convert(CelTestEnv.Compile(cel), o => o.WithDialect(_d)).Should().Be(want);
+
+    /// <summary>
+    /// <c>==</c> and <c>!=</c> of two columns have no form wherever they are: <c>NOT name = email</c>
+    /// selects a document with neither field and <c>name = email</c> misses it (conformance
+    /// SPEC.md, "NULL columns", suite v0.26.0).
+    /// </summary>
+    [Theory]
+    [InlineData("name != email")]
+    [InlineData("name == email")]
+    [InlineData("!(name == email)")]
+    [InlineData("(name == email ? 1 : 0) == 1")]
+    [InlineData("age > 3 && email == name")]
+    public void TwoColumnsRefused(string cel)
+    {
+        AssertUnsupported(() => Cel2SqlConverter.Convert(CelTestEnv.Compile(cel), o => o.WithDialect(_d)));
+        AssertUnsupported(() => Cel2SqlConverter.ConvertParameterized(CelTestEnv.Compile(cel), o => o.WithDialect(_d)));
+    }
 
     [Fact]
     public void AnalyzeQueryRecommendsNothing()

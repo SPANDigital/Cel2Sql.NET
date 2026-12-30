@@ -133,7 +133,7 @@ public class Cel2SqlArrayTest
     /// <summary>An operator expression that is indexed is parenthesized on every dialect.</summary>
     [Theory]
     [InlineData(TestDialects.DuckDb, "(string_list || ['z'])[1] = 'a'")]
-    [InlineData(TestDialects.BigQuery, "(string_list || ['z'])[OFFSET(0)] = 'a'")]
+    [InlineData(TestDialects.BigQuery, "(string_list || ['z'])[SAFE_OFFSET(0)] = 'a'")]
     [InlineData(TestDialects.Spark, "get((string_list || array('z')), 0) = 'a'")]
     public void IndexedOperatorExpressionIsParenthesized(string dialectName, string expectedSql)
     {

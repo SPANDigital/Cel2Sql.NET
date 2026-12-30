@@ -106,7 +106,7 @@ public class Cel2SqlStringTest
     [InlineData("name.split(\" \", 1)[0] == name", TestDialects.DuckDb,
         "(CASE WHEN name IS NOT NULL THEN [name] END)[1] = name")]
     [InlineData("name.split(\" \", 1)[0] == name", TestDialects.BigQuery,
-        "(CASE WHEN name IS NOT NULL THEN [name] END)[OFFSET(0)] = name")]
+        "(CASE WHEN name IS NOT NULL THEN [name] END)[SAFE_OFFSET(0)] = name")]
     [InlineData("name.split(\" \", 1)[0] == name", TestDialects.Spark,
         "get((CASE WHEN name IS NOT NULL THEN array(name) END), 0) = name")]
     [InlineData("\"a\" in name.split(\" \", 0)", TestDialects.Spark,

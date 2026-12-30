@@ -238,7 +238,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(field, TestDialects.MySql,
             "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE i.value->>'$.sku.code' = 'A1') > 0");
         yield return Case(field, TestDialects.Sqlite,
-            "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_extract(json_extract(i.value, '$.sku'), '$.code') = 'A1')");
+            "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_extract(i.value, '$.sku.code') = 'A1')");
         yield return Case(field, TestDialects.DuckDb,
             "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE (i->'sku'->>'code') = 'A1')");
         yield return Case(hasOne, TestDialects.PostgreSql,
@@ -267,7 +267,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(dynNested, TestDialects.BigQuery,
             "EXISTS (SELECT 1 FROM UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(JSON_QUERY(product.attributes, '$.specs'), '$.finishes'))) AS f WHERE f = 'matte')");
         yield return Case(dynNested, TestDialects.Spark,
-            "exists(from_json(get_json_object(get_json_object(product.attributes, '$.specs'), '$.finishes'), 'ARRAY<STRING>'), f -> f = 'matte')");
+            "exists(from_json(get_json_object(product.attributes, '$.specs.finishes'), 'ARRAY<STRING>'), f -> f = 'matte')");
         yield return Case(dynOne, TestDialects.PostgreSql,
             "(SELECT COUNT(*) FROM jsonb_array_elements_text(product.metadata->'labels') AS l WHERE l = 'new') = 1");
         // has() on a path: jsonb_extract_path on jsonb, a chain of -> on json.
@@ -330,7 +330,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(one, TestDialects.DuckDb, "context->>'host' = 'web-1'");
         yield return Case(two, TestDialects.PostgreSql, "context->'server'->>'host' = 'web-1'");
         yield return Case(two, TestDialects.MySql, "context->>'$.server.host' = 'web-1'");
-        yield return Case(two, TestDialects.Sqlite, "json_extract(json_extract(context, '$.server'), '$.host') = 'web-1'");
+        yield return Case(two, TestDialects.Sqlite, "json_extract(context, '$.server.host') = 'web-1'");
         yield return Case(two, TestDialects.DuckDb, "(context->'server'->>'host') = 'web-1'");
         yield return Case(two, TestDialects.BigQuery, "JSON_VALUE(JSON_QUERY(context, '$.server'), '$.host') = 'web-1'");
     }
