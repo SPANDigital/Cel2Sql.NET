@@ -277,7 +277,8 @@ public class OpenSearchDialectTest
     [InlineData("host")]
     [InlineData("message")]
     [InlineData("nested")]
-    [InlineData("score")]
+    [InlineData("month")]
+    [InlineData("timestamp")]
     [InlineData("_id")]
     public void ValidateFieldNameAccepts(string name)
     {
@@ -287,7 +288,7 @@ public class OpenSearchDialectTest
 
     [Theory]
     [InlineData("select")]
-    [InlineData("timestamp")]
+    [InlineData("score")]
     [InlineData("SELECT")]
     [InlineData("bad-name")]
     [InlineData("")]
@@ -299,11 +300,12 @@ public class OpenSearchDialectTest
     }
 
     [Fact]
-    public void ReservedKeywordsAreGos()
+    public void ReservedKeywordsAreSpecs()
     {
-        _d.ReservedKeywords.Should().HaveCount(74);
-        _d.ReservedKeywords.Should().Contain(new[] { "select", "regexp", "missing", "nulls" });
-        _d.ReservedKeywords.Should().NotContain(new[] { "nested", "score", "query", "host", "message" });
+        // SPEC.md, appendix "Reserved words", OpenSearch (suite v0.30.0).
+        _d.ReservedKeywords.Should().HaveCount(163);
+        _d.ReservedKeywords.Should().Contain(new[] { "select", "regexp", "missing", "nulls", "score", "query" });
+        _d.ReservedKeywords.Should().NotContain(new[] { "nested", "host", "message", "month", "day", "timestamp" });
     }
 
     // ===== through the converter =====

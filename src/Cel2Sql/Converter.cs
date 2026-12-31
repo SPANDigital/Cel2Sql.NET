@@ -315,10 +315,19 @@ internal sealed class Converter
     /// <c>1 = 0</c> on OpenSearch; conformance SPEC.md, "Empty lists").
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Each comprehension folded away has its iteration variable checked first
+    /// (<see cref="ValidateBoundIterVar"/>), as it would be over a list that is not empty: so
+    /// <c>[].exists(user, true)</c> fails on PostgreSQL and Spark, where <c>user</c> is reserved,
+    /// and whether an expression converts does not depend on whether its list is empty
+    /// (conformance SPEC.md, "Empty lists", Names come first; suite v0.30.0).
+    /// </para>
+    /// <para>
     /// The forms of a list that is not empty fail or mislead on an empty one: PostgreSQL cannot
     /// type <c>ARRAY[]</c>, MySQL's <c>JSON_TABLE</c> over <c>JSON_ARRAY()</c> meets a string
     /// column of another collation, and OpenSearch runs <c>name IN ()</c> on its legacy engine.
     /// The AST is not changed: the replacement is a copy, made only where there is one.
+    /// </para>
     /// </remarks>
     private CelExprNode FoldEmptyLists(CelExprNode expr) =>
         expr.ReplaceWithOperand(NonEmptyConcatenationOperand)
@@ -358,7 +367,13 @@ internal sealed class Converter
         {
             return false;
         }
-        return IdentifyComprehension(expr.Comprehension()) is ComprehensionKind.MAP or ComprehensionKind.FILTER;
+        if (IdentifyComprehension(expr.Comprehension()) is not (ComprehensionKind.MAP or ComprehensionKind.FILTER))
+        {
+            return false;
+        }
+        // Names come first: the variable is checked before the comprehension is folded away.
+        ValidateBoundIterVar(expr);
+        return true;
     }
 
     /// <summary>The value of a membership test in, or a boolean comprehension over, <c>[]</c>.</summary>
@@ -386,12 +401,18 @@ internal sealed class Converter
         {
             return null;
         }
-        return IdentifyComprehension(comp) switch
+        bool? value = IdentifyComprehension(comp) switch
         {
             ComprehensionKind.ALL => true,
             ComprehensionKind.EXISTS or ComprehensionKind.EXISTS_ONE => false,
             _ => null,
         };
+        if (value != null)
+        {
+            // Names come first: the variable is checked before the comprehension is folded away.
+            ValidateBoundIterVar(expr);
+        }
+        return value;
     }
 
     /// <summary>
@@ -6585,7 +6606,8 @@ internal sealed class Converter
     /// not the dialect's SQL writes it. On PostgreSQL a name past 63 bytes is refused rather
     /// than truncated, and OpenSearch's expansion of <c>exists()</c> over a literal list,
     /// <c>(1 = 1 OR 1 = 1)</c>, holds no name but still refuses <c>month</c> (conformance
-    /// SPEC.md, "Limits", Identifier length; suites v0.28.0 and v0.29.0). Where
+    /// SPEC.md, "Limits", Identifier length; suites v0.28.0 and v0.29.0), and over an empty list
+    /// before <see cref="FoldEmptyLists"/> writes the constant (suite v0.30.0). Where
     /// <see cref="RenameCaseFoldedIterVars"/> renamed the variable, its generated name is the
     /// one checked: it is valid wherever the CEL name is, since the CEL name differs only in
     /// case from a name the expression reads, which is checked where it is read.
