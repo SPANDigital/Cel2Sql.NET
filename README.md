@@ -681,9 +681,18 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > Suite v0.29.0 (SPEC.md, "Limits", Identifier length): a loop variable is checked where its
 > comprehension binds it, against the alias limit and the rules for a field name (characters,
 > reserved words), on every dialect, whether or not the body reads it and whether or not the SQL
-> writes it. `[1, 2].exists(month, true)` fails on OpenSearch, whose SQL for it would be
-> `(1 = 1 OR 1 = 1)`, since `month` is a reserved word there; a reserved word is never written as
+> writes it. `[1, 2].exists(score, true)` fails on OpenSearch, whose SQL for it would be
+> `(1 = 1 OR 1 = 1)`, since `score` is a reserved word there; a reserved word is never written as
 > an alias (`AS select`).
+>
+> Suite v0.30.0: each dialect's reserved words are the lists of the suite's SPEC.md (appendix
+> "Reserved words"), matched ignoring case and applied to field names (after column aliases) and
+> loop variables. A word off its dialect's list is accepted: `hour` and `month` on Spark and
+> OpenSearch, `update` on PostgreSQL, `key` or `replace` on SQLite. The lists are generated into
+> `src/Cel2Sql/Dialects/ReservedWords.cs` by `scripts/gen-reserved-words.py` from
+> `conformance/SPEC.md`, and a test checks them against it. A comprehension over an empty list
+> has its loop variable checked before it is folded to a constant, so `[].exists(user, true)`
+> fails on PostgreSQL and Spark as `[1].exists(user, true)` does.
 >
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
@@ -1027,7 +1036,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.29.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.29.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.30.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.30.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
