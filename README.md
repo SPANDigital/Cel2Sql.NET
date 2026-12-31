@@ -678,6 +678,13 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > PostgreSQL's range too: in `labels.exists(name, name == "x")` with `nick` written `name`, the
 > range is `AS name(name)`, read or not.
 >
+> Suite v0.29.0 (SPEC.md, "Limits", Identifier length): a loop variable is checked where its
+> comprehension binds it, against the alias limit and the rules for a field name (characters,
+> reserved words), on every dialect, whether or not the body reads it and whether or not the SQL
+> writes it. `[1, 2].exists(month, true)` fails on OpenSearch, whose SQL for it would be
+> `(1 = 1 OR 1 = 1)`, since `month` is a reserved word there; a reserved word is never written as
+> an alias (`AS select`).
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -1020,7 +1027,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.28.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.28.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.29.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.29.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
