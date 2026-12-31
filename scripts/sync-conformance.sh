@@ -6,8 +6,8 @@
 # ref is a tag or a commit of the suite repository; the default is the ref in
 # conformance/VERSION. Replaces conformance/cases, conformance/environments.yaml,
 # conformance/fixtures and conformance/SPEC.md, and writes the ref to
-# conformance/VERSION. (ReservedWordsTest checks the library's reserved-word lists
-# against SPEC.md's appendix; scripts/gen-reserved-words.py regenerates them.)
+# conformance/VERSION. SPEC.md is copied for the tests that check data taken
+# from it (Cel2SqlConformanceV030FormsTest; scripts/gen-reserved-words.py).
 # conformance/gaps.yaml is never touched.
 #
 # CONFORMANCE_REPO overrides where the suite is fetched from.
