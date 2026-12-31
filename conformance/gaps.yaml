@@ -20,6 +20,60 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.29.0 that this library is asked to run passes. (The entries
-# the v0.29.0 sync added were fixed and removed with it.)
-[]
+# Defects found by v0.30.0. Closed by the fixes that follow the sync.
+
+- id: basic/field_named_hour
+  dialects: [spark, opensearch]
+  reason: "conversion fails with invalid-field-name where it must succeed: hour is on the library's Spark and OpenSearch reserved lists but on neither list in SPEC's appendix"
+
+- id: basic/field_named_score
+  dialects: [opensearch]
+  reason: "conversion succeeds where it must fail with invalid-field-name: score is on SPEC's OpenSearch list but not the library's"
+
+- id: comprehensions/empty_list_all_reserved_loop_variable
+  dialects: [postgresql, spark]
+  reason: "conversion succeeds where it must fail with invalid-field-name: the comprehension over [] is folded to a constant before its loop variable is checked (user)"
+
+- id: comprehensions/empty_list_exists_one_loop_variable_past_postgresql_limit
+  dialects: [postgresql]
+  reason: "conversion succeeds where it must fail with invalid-field-name: the comprehension over [] is folded to a constant before its loop variable is checked (64 characters)"
+
+- id: comprehensions/empty_list_exists_reserved_loop_variable
+  dialects: [postgresql, spark]
+  reason: "conversion succeeds where it must fail with invalid-field-name: the comprehension over [] is folded to a constant before its loop variable is checked (user)"
+
+- id: comprehensions/empty_list_filter_loop_variable_past_postgresql_limit
+  dialects: [postgresql]
+  reason: "conversion succeeds where it must fail with invalid-field-name: size() of filter() over [] is folded to 0 before its loop variable (64 characters) is checked"
+
+- id: comprehensions/empty_list_map_reserved_loop_variable
+  dialects: [postgresql, spark]
+  reason: "conversion succeeds where it must fail with invalid-field-name: size() of map() over [] is folded to 0 before its loop variable (user) is checked"
+
+- id: comprehensions/reserved_word_hour_loop_variable
+  dialects: [spark, opensearch]
+  reason: "conversion fails with invalid-field-name where it must succeed: hour is on the library's Spark and OpenSearch lists but not SPEC's"
+
+- id: comprehensions/reserved_word_lateral_loop_variable
+  dialects: [postgresql]
+  reason: "conversion succeeds where it must fail with invalid-field-name: lateral is on SPEC's PostgreSQL list but not the library's"
+
+- id: comprehensions/reserved_word_qualify_loop_variable
+  dialects: [mysql, duckdb, bigquery]
+  reason: "conversion succeeds where it must fail with invalid-field-name: qualify is on SPEC's MySQL, DuckDB and BigQuery lists but not the library's"
+
+- id: comprehensions/reserved_word_score_loop_variable
+  dialects: [opensearch]
+  reason: "conversion succeeds where it must fail with invalid-field-name: score is on SPEC's OpenSearch list but not the library's"
+
+- id: comprehensions/reserved_word_system_user_loop_variable
+  dialects: [postgresql]
+  reason: "conversion succeeds where it must fail with invalid-field-name: system_user is on SPEC's PostgreSQL list but not the library's"
+
+- id: comprehensions/reserved_word_update_loop_variable
+  dialects: [postgresql, spark]
+  reason: "conversion fails with invalid-field-name where it must succeed: update is on the library's PostgreSQL and Spark lists but not SPEC's"
+
+- id: comprehensions/unread_loop_variable_reserved_on_opensearch
+  dialects: [spark, opensearch]
+  reason: "conversion fails with invalid-field-name where it must succeed: month is on the library's Spark and OpenSearch lists but not SPEC's"
