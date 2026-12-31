@@ -20,8 +20,6 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# Defects found by v0.29.0. Closed by the fix that follows the sync.
-
-- id: comprehensions/unread_loop_variable_reserved_on_opensearch
-  dialects: [opensearch]
-  reason: "conversion succeeds where it must fail with invalid-field-name: exists() over a literal list is expanded to (1 = 1 OR 1 = 1) without checking the loop variable month, a reserved word on OpenSearch"
+# No entries: every case of v0.29.0 that this library is asked to run passes. (The entries
+# the v0.29.0 sync added were fixed and removed with it.)
+[]
