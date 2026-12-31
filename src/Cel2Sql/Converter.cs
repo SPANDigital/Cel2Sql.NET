@@ -6251,6 +6251,8 @@ internal sealed class Converter
             CelComprehensionNode comp = expr.Comprehension();
             ComprehensionKind kind = IdentifyComprehension(comp);
 
+            // Before any dialect's form, OpenSearch's included (ValidateBoundIterVar).
+            ValidateBoundIterVar(expr);
             if (_dialect.ExistsAsFieldPredicate)
             {
                 if (kind != ComprehensionKind.EXISTS)
@@ -6265,10 +6267,6 @@ internal sealed class Converter
             {
                 throw UnsupportedComprehension("a negated comprehension");
             }
-            // The element is written as an alias whether the body reads it or not, so its name
-            // is checked here too: on PostgreSQL a CEL name past 63 bytes is refused rather than
-            // truncated (conformance SPEC.md, "Limits", Identifier length; suite v0.28.0).
-            _dialect.ValidateLoopVariableName(comp.IterVar);
             if (_dialect.WritesComprehensionsAsHigherOrderFunctions)
             {
                 WithElementMode(comp, () => WriteHigherOrderComprehension(comp, kind, top, underNot));
@@ -6581,6 +6579,21 @@ internal sealed class Converter
     };
 
     /// <summary>
+    /// Checks the iteration variable of the comprehension <paramref name="expr"/> where the
+    /// comprehension binds it: its CEL name meets the dialect's alias limit and the rules for a
+    /// field name (characters, reserved words), whether or not the body reads it and whether or
+    /// not the dialect's SQL writes it. On PostgreSQL a name past 63 bytes is refused rather
+    /// than truncated, and OpenSearch's expansion of <c>exists()</c> over a literal list,
+    /// <c>(1 = 1 OR 1 = 1)</c>, holds no name but still refuses <c>month</c> (conformance
+    /// SPEC.md, "Limits", Identifier length; suites v0.28.0 and v0.29.0). Where
+    /// <see cref="RenameCaseFoldedIterVars"/> renamed the variable, its generated name is the
+    /// one checked: it is valid wherever the CEL name is, since the CEL name differs only in
+    /// case from a name the expression reads, which is checked where it is read.
+    /// </summary>
+    private void ValidateBoundIterVar(CelExprNode expr) =>
+        _dialect.ValidateLoopVariableName(expr.Comprehension().IterVar);
+
+    /// <summary>
     /// Counts one more level of comprehension nesting, and fails with
     /// <see cref="ErrorMessages.ComprehensionDepthExceeded"/> beyond
     /// <see cref="MAX_COMPREHENSION_DEPTH"/>. The caller decrements when it leaves the level.
@@ -6821,6 +6834,7 @@ internal sealed class Converter
                 EnterComprehension();
                 try
                 {
+                    ValidateBoundIterVar(iterRange);
                     // (SELECT <element or transform> AS value FROM <source> [WHERE <predicate>]) AS iterVar
                     WithElementMode(inner, () =>
                     {

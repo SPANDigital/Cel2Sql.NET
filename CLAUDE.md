@@ -200,8 +200,12 @@ Conditionals (conformance SPEC.md, "Conditionals"): `c ? a : b` is `CASE c WHEN 
 
 ### Suite v0.28.0 forms (SPEC.md, "Environments", Column aliases; "Limits", Identifier length)
 
-- `IDialect.ValidateLoopVariableName` checks an iteration variable as it is written (CEL name or generated name): `VisitIdent` for an element and `VisitComprehension` for every comprehension (so an element the body does not read is checked too; not on OpenSearch, `ExistsAsFieldPredicate`). `DialectBase` uses `ValidateFieldName` (PostgreSQL 63 and BigQuery 300 are both limits; SQLite and DuckDB have none); MySQL checks against `MySqlValidation.MaxAliasLength` (256, also its `MaxGeneratedNameLength`) and Spark against none. `ValidateFieldName` keeps the column limits for fields and columns (MySQL 64, Spark 128). PostgreSQL refuses a CEL loop variable past 63 bytes with `invalid-field-name` (`Cel2SqlConformanceV028FormsTest`).
+- `IDialect.ValidateLoopVariableName` checks an iteration variable as it is written (CEL name or generated name): `VisitIdent` for an element and `ValidateBoundIterVar` for every comprehension (so an element the body does not read is checked too; on OpenSearch too since suite v0.29.0). `DialectBase` uses `ValidateFieldName` (PostgreSQL 63 and BigQuery 300 are both limits; SQLite and DuckDB have none); MySQL checks against `MySqlValidation.MaxAliasLength` (256, also its `MaxGeneratedNameLength`) and Spark against none. `ValidateFieldName` keeps the column limits for fields and columns (MySQL 64, Spark 128). PostgreSQL refuses a CEL loop variable past 63 bytes with `invalid-field-name` (`Cel2SqlConformanceV028FormsTest`).
 - `ShadowsVariable` counts the column names of `WithColumnAliases` (every declared alias, read or not), so PostgreSQL's range of an iterator that hides an aliased column, ignoring case, is `AS name(name)`. The conformance runner passes an environment's `column_aliases` to `WithColumnAliases` (`SuiteEnvironment.ColumnAliases`).
+
+### Suite v0.29.0 forms (SPEC.md, "Limits", Identifier length)
+
+- `Converter.ValidateBoundIterVar` checks an iteration variable where its comprehension binds it: at the top of `VisitComprehension`, before any dialect's form (OpenSearch's `ExistsAsFieldPredicate` and its expansion of `exists()` over a literal list included, which write no name), and for the inner comprehension of MySQL's derived table (`ComprehensionOverListComprehensionNeedsDerivedTable`), which `VisitComprehension` never sees. So whether an expression converts never depends on its body (`Cel2SqlConformanceV029FormsTest`). A comprehension of the empty list that `FoldEmptyLists` folds to a constant is not checked.
 
 ### Error Handling
 
