@@ -32,11 +32,11 @@ public class Cel2SqlConformanceV029FormsTest
     // --- OpenSearch -----------------------------------------------------------------------------
 
     [Theory]
-    [InlineData("[1, 2].exists(month, true)")]
-    [InlineData("[1, 2].exists(month, month == 1)")]
-    [InlineData("string_list.exists(month, true)")]
-    [InlineData("string_list.exists(month, month == \"b\")")]
-    [InlineData("!string_list.exists(month, month == \"b\")")]
+    [InlineData("[1, 2].exists(score, true)")]
+    [InlineData("[1, 2].exists(score, score == 1)")]
+    [InlineData("string_list.exists(score, true)")]
+    [InlineData("string_list.exists(score, score == \"b\")")]
+    [InlineData("!string_list.exists(score, score == \"b\")")]
     public void OpenSearchRefusesAReservedLoopVariableWhereverItsSqlHoldsNoName(string cel)
     {
         Converting(cel, OpenSearch).Should().Throw<ConversionException>()
@@ -47,7 +47,7 @@ public class Cel2SqlConformanceV029FormsTest
     public void OpenSearchChecksTheNameBeforeRefusingTheComprehension()
     {
         // all() has no form on OpenSearch, but the name is checked first, where it is bound.
-        Converting("string_list.all(month, true)", OpenSearch).Should().Throw<ConversionException>()
+        Converting("string_list.all(score, true)", OpenSearch).Should().Throw<ConversionException>()
             .Which.InternalDetails.Should().Contain("reserved");
     }
 

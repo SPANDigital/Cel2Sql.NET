@@ -10,29 +10,10 @@ internal static class OpenSearchValidation
     internal const int MaxIdentifierLength = 0;
 
     /// <summary>
-    /// The keywords of the OpenSearch SQL grammar (<c>OpenSearchSQLLexer.g4</c>) that cannot be
-    /// used as a bare identifier. The grammar's <c>keywordsCanBeId</c> rule lets function names
-    /// such as <c>nested</c>, <c>score</c>, <c>query</c> and words such as <c>host</c> or
-    /// <c>message</c> be used as field names, so those are deliberately absent.
+    /// The OpenSearch list of the conformance suite's SPEC.md, appendix "Reserved words"
+    /// (<see cref="ReservedWords"/>).
     /// </summary>
-    private static readonly IReadOnlySet<string> ReservedSqlKeywords = new HashSet<string>
-    {
-        "all", "and", "as", "asc", "between",
-        "boolean", "by", "case", "cast", "cross",
-        "date", "datetime", "day", "delete", "desc",
-        "describe", "distinct", "double", "else", "end",
-        "escape", "exists", "false", "first", "float",
-        "from", "group", "having", "hour", "in",
-        "inner", "int", "integer", "interval", "is",
-        "join", "last", "left", "like", "limit",
-        "long", "match", "microsecond", "minus", "minute",
-        "missing", "month", "natural", "not", "null",
-        "nulls", "on", "or", "order", "outer",
-        "over", "partition", "quarter", "regexp", "right",
-        "second", "select", "show", "string", "then",
-        "time", "timestamp", "true", "union", "using",
-        "week", "when", "where", "year",
-    };
+    private static readonly IReadOnlySet<string> ReservedSqlKeywords = ReservedWords.OpenSearch;
 
     /// <summary>
     /// Validates that a field name is a bare OpenSearch SQL identifier

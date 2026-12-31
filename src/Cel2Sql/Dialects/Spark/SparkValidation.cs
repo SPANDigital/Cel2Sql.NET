@@ -17,25 +17,10 @@ internal static class SparkValidation
     private static readonly Regex FieldNamePattern = new("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled);
 
     /// <summary>
-    /// Spark SQL reserved keywords (lowercased). Sourced from the Apache Spark docs
-    /// (sql-ref-ansi-compliance.html#sql-keywords) plus the standard SQL set.
+    /// The Spark list of the conformance suite's SPEC.md, appendix "Reserved words"
+    /// (<see cref="ReservedWords"/>).
     /// </summary>
-    private static readonly IReadOnlySet<string> ReservedSqlKeywords = new HashSet<string>
-    {
-        "all", "alter", "and", "anti", "any", "array", "as", "asc", "between", "both",
-        "by", "case", "cast", "check", "cluster", "collate", "column", "create", "cross",
-        "cube", "current", "current_date", "current_time", "current_timestamp",
-        "current_user", "default", "delete", "desc", "describe", "distinct", "drop",
-        "else", "end", "escape", "except", "exists", "false", "fetch", "filter", "for",
-        "foreign", "from", "full", "function", "grant", "group", "grouping", "having",
-        "hour", "in", "inner", "insert", "intersect", "interval", "into", "is", "join",
-        "lateral", "leading", "left", "like", "limit", "local", "map", "minute", "month",
-        "natural", "no", "not", "null", "of", "on", "only", "or", "order", "outer",
-        "overlaps", "primary", "references", "right", "rollup", "row", "rows", "second",
-        "select", "semi", "session_user", "set", "some", "struct", "table", "tablesample",
-        "then", "time", "to", "trailing", "true", "union", "unique", "unknown", "update",
-        "user", "using", "values", "when", "where", "window", "with", "year",
-    };
+    private static readonly IReadOnlySet<string> ReservedSqlKeywords = ReservedWords.Spark;
 
     internal static void ValidateFieldName(string? name) => ValidateFieldName(name, MaxIdentifierLength);
 
