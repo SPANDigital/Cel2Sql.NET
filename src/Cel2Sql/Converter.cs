@@ -1623,7 +1623,7 @@ internal sealed class Converter
         // A key of a JSON variable, or of a key path reached by index below any JSON value
         // (has(page.a), has(meta["a"].b), has(product.metadata["specs"].k)): the whole path
         // is probed, as for a JSON column (conformance SPEC.md, "has() on BigQuery and Spark").
-        if (rootName != null && _jsonVariables.Contains(rootName) && !_comprehensionVars.Contains(rootName)
+        if (rootName != null && IsUnshadowedJsonVariable(rootName)
             || IsJsonKeyStep(operand)
             // A list index of a JSON value, a column's included (has(product.tree_json.rows[0].a)):
             // a step of the path, as under a JSON variable.
@@ -8146,7 +8146,7 @@ internal sealed class Converter
         // Flat JSONB variables: any access whose root ident is in jsonVariables.
         // Covers both dot-notation (SELECT) and bracket-notation (CALL with @index).
         string? root = GetRootIdentName(expr);
-        if (root != null && _jsonVariables.Contains(root))
+        if (root != null && IsUnshadowedJsonVariable(root))
         {
             return true;
         }
@@ -8259,7 +8259,7 @@ internal sealed class Converter
     {
         // Flat JSONB variable at the root counts as a JSON field for this check.
         string? root = GetRootIdentName(expr);
-        if (root != null && _jsonVariables.Contains(root)) return true;
+        if (root != null && IsUnshadowedJsonVariable(root)) return true;
         if (expr.Kind != CelExprKind.Select) return false;
         if (ShouldUseJSONPath(expr)) return true;
         return HasJSONFieldInChain(expr.Select().Operand);
@@ -8349,8 +8349,16 @@ internal sealed class Converter
     private bool RootIsJson(CelExprNode expr)
     {
         string? root = GetRootIdentName(expr);
-        return root != null && (_jsonVariables.Contains(root) || IsJSONElementVar(root));
+        return root != null && (IsUnshadowedJsonVariable(root) || IsJSONElementVar(root));
     }
+
+    /// <summary>
+    /// Whether <paramref name="name"/> is a JSON variable (<see cref="ConvertOptions.WithJsonVariables"/>)
+    /// that no enclosing comprehension's variable hides: a loop variable always wins over a
+    /// global name, and is JSON only where its own elements are (<see cref="IsJSONElementVar"/>).
+    /// </summary>
+    private bool IsUnshadowedJsonVariable(string name) =>
+        _jsonVariables.Contains(name) && !_comprehensionVars.Contains(name);
 
     /// <summary>A node a chain of keys is made of: a field (not has()) or a constant string index.</summary>
     private static bool IsChainStep(CelExprNode expr) =>

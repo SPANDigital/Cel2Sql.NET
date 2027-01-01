@@ -133,9 +133,49 @@ public class Cel2SqlV033ReviewTest
         "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE NOT (CASE WHEN i.type = 'object' THEN json_type(i.value, '$.sku') IS NOT NULL END))")]
     [InlineData(TestDialects.PostgreSql, "product.items.exists(i, !has(i.sku))",
         "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE NOT (CASE WHEN jsonb_typeof(i) = 'object' THEN i->'sku' IS NOT NULL END))")]
+    // A loop variable that hides the JSON variable tree is a native value.
+    [InlineData(TestDialects.PostgreSql, "[matrix].exists(tree, tree[0][0] == \"q\")",
+        "EXISTS (SELECT 1 FROM UNNEST(ARRAY[matrix]) AS tree WHERE tree[1][1] = 'q')")]
+    [InlineData(TestDialects.PostgreSql, "[matrix].exists(tree, size(tree[0]) > 0)",
+        "EXISTS (SELECT 1 FROM UNNEST(ARRAY[matrix]) AS tree WHERE COALESCE(ARRAY_LENGTH(tree[1], 1), 0) > 0)")]
     public void TheFormIs(string dialect, string cel, string expected)
     {
         Convert(cel, dialect).Should().Be(expected);
+    }
+
+    // --- A loop variable always wins over a global JSON name ------------------------------
+
+    private static readonly string[] ShadowingForms =
+    {
+        "[matrix].exists(V, V[0][0] == \"q\")",
+        "[matrix].exists(V, V[0][0] != \"q\")",
+        "[matrix].exists(V, size(V[0]) > 0)",
+        "[matrix].exists(V, \"q\" in V[0])",
+        "[matrix].exists(V, V[0][0].startsWith(\"q\"))",
+        "[[{\"a\": \"x\"}]].exists(V, has(V[0].a))",
+        "[[{\"a\": \"x\"}]].exists(V, !has(V[0].a))",
+        "[[{\"a\": \"x\"}]].exists(V, V[0].a == \"x\")",
+        "[{\"a\": {\"b\": \"x\"}}].exists(V, V.a.b == \"x\")",
+        "[{\"a\": {\"b\": \"x\"}}].exists(V, V[\"a\"][\"b\"] == \"x\")",
+        "[{\"a\": {\"b\": \"x\"}}].exists(V, has(V.a.b))",
+        "[{\"a\": \"x\"}].exists(V, has(V.a))",
+        "[\"x\"].exists(V, V == \"x\")",
+    };
+
+    public static IEnumerable<object[]> ShadowingCases() =>
+        from form in ShadowingForms
+        from dialect in AllDialects
+        select new object[] { dialect, form };
+
+    [Theory]
+    [MemberData(nameof(ShadowingCases))]
+    public void ALoopVariableNamedAfterAJsonVariableIsTheLoopVariable(string dialect, string form)
+    {
+        // tree is a JSON variable of the environment; zz is not. Inside the loop both are only
+        // the loop's element, so the SQL is the same but for the name.
+        string shadowing = Convert(form.Replace("V", "tree"), dialect);
+        string other = Convert(form.Replace("V", "zz"), dialect).Replace("zz", "tree");
+        shadowing.Should().Be(other);
     }
 
     // --- Nested comprehensions are classified in linear time ------------------------------
