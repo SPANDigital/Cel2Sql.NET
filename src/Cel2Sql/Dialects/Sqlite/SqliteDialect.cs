@@ -330,9 +330,9 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         }
         w.Append("json_type(");
         writeBase();
-        w.Append(", '");
+        w.Append(", ");
         WriteOnePath(w, path);
-        w.Append("') = 'null'");
+        w.Append(") = 'null'");
     }
 
     /// <summary>
@@ -349,16 +349,36 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         }
         w.Append("json_extract(");
         writeBase();
-        w.Append(", '");
+        w.Append(", ");
         WriteOnePath(w, path);
-        w.Append("')");
+        w.Append(')');
     }
 
-    private static void WriteOnePath(StringBuilder w, IReadOnlyList<string> path)
+    // The path as a SQL string, '$.a[0].b', or '$.rows[' || (K) || '].a.b' with a computed index.
+    private static void WriteOnePath(StringBuilder w, IReadOnlyList<string> path) =>
+        WriteJsonPathString(w, path, EscapeJsonFieldName, concatFunction: null);
+
+    /// <summary><c>json_type(X) = 'null'</c>.</summary>
+    public override void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson)
     {
-        w.Append('$');
-        AppendJsonSteps(w, path, EscapeJsonFieldName);
+        w.Append("json_type(");
+        writeJson();
+        w.Append(") = 'null'");
     }
+
+    /// <summary>
+    /// <c>CASE WHEN json_type(tree, '$.n') IN ('integer', 'real') THEN CASE WHEN
+    /// json_extract(tree, '$.n') BETWEEN 0 AND 2147483647 AND ... END END</c>.
+    /// </summary>
+    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonIndexOfNumber(w, () =>
+        {
+            w.Append("json_type(");
+            writeBase();
+            w.Append(", ");
+            WriteOnePath(w, path);
+            w.Append(") IN ('integer', 'real')");
+        }, () => WriteJsonPathAccess(w, writeBase, path, isFinal: true), "INTEGER");
 
     /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
     public override bool GuardsJsonKeyPresence => true;
@@ -370,9 +390,8 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         writeBase();
         if (path.Count != 0)
         {
-            w.Append(", '");
+            w.Append(", ");
             WriteOnePath(w, path);
-            w.Append('\'');
         }
         w.Append(") = 'object'");
     }
@@ -387,21 +406,49 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonElementIsObject(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement, IReadOnlyList<string> path)
     {
+        w.Append(iterVar).Append(".type = 'object'");
         if (path.Count != 0)
         {
+            w.Append(" AND ");
             WriteJsonIsObject(w, isJsonb, writeElement, path);
-            return;
         }
-        w.Append(iterVar).Append(".type = 'object'");
     }
+
+    /// <summary>True: <c>json_each</c> gives a string element holding JSON text as that text.</summary>
+    public override bool TestsJsonElementTypeForPresence => true;
+
+    /// <summary>
+    /// <c>CASE json_type(root, '$.p') WHEN 'array' THEN ... WHEN 'object' THEN EXISTS (SELECT 1
+    /// FROM json_each(X) WHERE key = 'q') END</c>, the type read by the one path from the root.
+    /// </summary>
+    public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        WriteJsonTypeCase(w, () =>
+        {
+            w.Append("json_type(");
+            writeRoot();
+            if (path.Count != 0)
+            {
+                w.Append(", ");
+                WriteOnePath(w, path);
+            }
+            w.Append(')');
+        }, "array", "object", writeListForm, () =>
+        {
+            w.Append("EXISTS (SELECT 1 FROM json_each(");
+            writeJson();
+            w.Append(") WHERE key = ");
+            writeKey();
+            w.Append(')');
+        }, mapOnly, coalesce);
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("json_type(");
         writeRoot();
-        w.Append(", '$");
-        AppendJsonSteps(w, pathSegments, EscapeJsonFieldName);
-        w.Append("') IS NOT NULL");
+        w.Append(", ");
+        WriteOnePath(w, pathSegments);
+        w.Append(") IS NOT NULL");
     }
 
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)

@@ -232,6 +232,11 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
             base.WriteJsonPathAccess(w, writeBase, path, isFinal);
             return;
         }
+        if (HasJsonComputedIndexStep(path))
+        {
+            WriteComputedIndexRead(w, writeBase, path, isFinal);
+            return;
+        }
         w.Append(isFinal ? "JSON_VALUE(" : "JSON_QUERY(");
         writeBase();
         w.Append(", '$");
@@ -240,12 +245,107 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
+    /// A read through a computed index, which a JSON path cannot hold: the list read with
+    /// <c>JSON_QUERY_ARRAY</c>, its element at <c>[SAFE_OFFSET(K)]</c>, NULL past the end, and the
+    /// steps after it read from the element: <c>JSON_VALUE(JSON_QUERY_ARRAY(tree,
+    /// '$.rows')[SAFE_OFFSET(K)], '$.a.b')</c>, <c>JSON_VALUE(...[SAFE_OFFSET(K)])</c> for a
+    /// trailing index (conformance SPEC.md, "Computed list indexes", "An index into a JSON list").
+    /// </summary>
+    private void WriteComputedIndexRead(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        int c = path.Count - 1;
+        while (!IsJsonComputedIndexStep(path[c], out _)) c--;
+        IsJsonComputedIndexStep(path[c], out SqlWriter? writeIndex);
+        var prefix = path.Take(c).ToList();
+        var rest = path.Skip(c + 1).ToList();
+        SqlWriter element = () =>
+        {
+            w.Append("JSON_QUERY_ARRAY(");
+            if (prefix.Count == 0)
+            {
+                writeBase();
+            }
+            else if (HasJsonComputedIndexStep(prefix))
+            {
+                WriteComputedIndexRead(w, writeBase, prefix, isFinal: false);
+            }
+            else
+            {
+                writeBase();
+                w.Append(", '$");
+                AppendJsonSteps(w, prefix, EscapeJsonFieldName);
+                w.Append('\'');
+            }
+            w.Append(")[SAFE_OFFSET(");
+            writeIndex!();
+            w.Append(")]");
+        };
+        if (rest.Count == 0)
+        {
+            if (!isFinal)
+            {
+                element();
+                return;
+            }
+            w.Append("JSON_VALUE(");
+            element();
+            w.Append(')');
+            return;
+        }
+        w.Append(isFinal ? "JSON_VALUE(" : "JSON_QUERY(");
+        element();
+        w.Append(", '$");
+        AppendJsonSteps(w, rest, EscapeJsonFieldName);
+        w.Append("')");
+    }
+
+    /// <summary><c>JSON_TYPE(X) = 'null'</c>.</summary>
+    public override void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("JSON_TYPE(");
+        writeJson();
+        w.Append(") = 'null'");
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN JSON_TYPE(JSON_QUERY(tree, '$.n')) = 'number' THEN CASE WHEN
+    /// CAST(JSON_VALUE(tree, '$.n') AS FLOAT64) BETWEEN 0 AND 2147483647 AND ... END END</c>.
+    /// </summary>
+    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonIndexOfNumber(w, () =>
+        {
+            w.Append("JSON_TYPE(");
+            WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+            w.Append(") = 'number'");
+        }, () => WriteJsonNumber(w, () => WriteJsonPathAccess(w, writeBase, path, isFinal: true)), "INT64");
+
+    /// <summary>
     /// <c>JSON_QUERY(x, '$.k') IS NOT NULL</c>. On a <c>JSON</c> value <c>JSON_QUERY</c> gives the
     /// JSON value null for a key whose value is null, which is not SQL NULL, and SQL NULL for a
     /// missing key; <c>JSON_VALUE</c> gives SQL NULL for both, and <c>has()</c> is true of a key
     /// whose value is null (conformance SPEC.md, "has() on BigQuery and Spark"). The form assumes
     /// a <c>JSON</c> column.
     /// </summary>
+    /// <summary>
+    /// <c>CASE JSON_TYPE(X) WHEN 'array' THEN ... WHEN 'object' THEN X['q'] IS NOT NULL END</c>: the
+    /// JSON subscript operator takes the field name as a value, and is SQL NULL where the field is
+    /// not found or <c>X</c> is not an object (GoogleSQL, "JSON subscript operator").
+    /// </summary>
+    public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        WriteJsonTypeCase(w, () =>
+        {
+            w.Append("JSON_TYPE(");
+            writeJson();
+            w.Append(')');
+        }, "array", "object", writeListForm, () =>
+        {
+            writeJson();
+            w.Append('[');
+            writeKey();
+            w.Append("] IS NOT NULL");
+        }, mapOnly, coalesce);
+
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
         string escapedField = EscapeJsonFieldName(fieldName);
@@ -300,6 +400,12 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
+        if (HasJsonComputedIndexStep(pathSegments))
+        {
+            WriteComputedIndexRead(w, writeRoot, pathSegments, isFinal: false);
+            w.Append(" IS NOT NULL");
+            return;
+        }
         w.Append("JSON_QUERY(");
         writeRoot();
         w.Append(", '$");

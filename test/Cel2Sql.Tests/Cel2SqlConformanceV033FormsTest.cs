@@ -94,8 +94,8 @@ public class Cel2SqlConformanceV033FormsTest
     [InlineData(TestDialects.MySql, "!has(tree.rows[0].b)",
         "NOT (CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' AND JSON_TYPE(tree->'$.rows[0]') = 'OBJECT' THEN JSON_CONTAINS_PATH(tree, 'one', '$.rows[0].b') END)")]
     [InlineData(TestDialects.MySql, "tree.rows[0].a.labels[1] == \"q\"",
-        "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' THEN tree->>'$.rows[0].a.labels[1]' END = 'q'")]
-    [InlineData(TestDialects.MySql, "tree.rows[0] == \"q\"", "tree->>'$.rows[0]' = 'q'")]
+        "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' AND JSON_TYPE(tree->'$.rows[0].a.labels') = 'ARRAY' THEN tree->>'$.rows[0].a.labels[1]' END = 'q'")]
+    [InlineData(TestDialects.MySql, "tree.rows[0] == \"q\"", "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' THEN tree->>'$.rows[0]' END = 'q'")]
     [InlineData(TestDialects.PostgreSql, "has(tree.rows[0].a.b) || has(tree.c)",
         "tree->'rows'->0->'a'->'b' IS NOT NULL OR tree->'c' IS NOT NULL")]
     [InlineData("OpenSearch", "tree.rows[0].a == \"q\"", "ERR Unsupported dialect feature")]

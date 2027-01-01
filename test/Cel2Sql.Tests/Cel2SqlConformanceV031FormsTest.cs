@@ -200,10 +200,10 @@ public class Cel2SqlConformanceV031FormsTest
         // product.items.exists(i, has(i["sku"].select))
         { "PostgreSQL", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE jsonb_extract_path(i, 'sku', 'select') IS NOT NULL)" },
         { "MySQL", "product.items.exists(i, has(i[\"sku\"].select))", "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE JSON_CONTAINS_PATH(i.value, 'one', '$.sku.select')) > 0" },
-        { "SQLite", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_type(i.value, '$.sku.select') IS NOT NULL)" },
+        { "SQLite", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE CASE WHEN i.type = 'object' THEN json_type(i.value, '$.sku.select') IS NOT NULL END)" },
         { "DuckDB", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE json_exists(i, '$.sku.select'))" },
         { "BigQuery", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(product.items)) AS i WHERE JSON_QUERY(i, '$.sku.select') IS NOT NULL)" },
-        { "Spark", "product.items.exists(i, has(i[\"sku\"].select))", "exists(from_json(product.items, 'ARRAY<STRING>'), i -> map_contains_key(from_json(i, 'STRUCT<`sku`: MAP<STRING, STRING>>').`sku`, 'select'))" },
+        { "Spark", "product.items.exists(i, has(i[\"sku\"].select))", "ERR cannot be told from an object" },
         { "OpenSearch", "product.items.exists(i, has(i[\"sku\"].select))", "ERR not supported" },
     };
 
@@ -367,7 +367,7 @@ public class Cel2SqlConformanceV031FormsTest
     [InlineData("product.attributes.labels[0] != \"x\"",
         "CASE WHEN json_typeof(product.attributes->'labels'->0) = 'null' THEN TRUE ELSE product.attributes->'labels'->>0 != 'x' END")]
     [InlineData("product.metadata.labels[0] != \"x\"",
-        "CASE WHEN jsonb_typeof(product.metadata->'labels'->0) = 'null' THEN TRUE ELSE product.metadata->'labels'->>0 != 'x' END")]
+        "CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(product.metadata->'labels') = 'array' THEN product.metadata->'labels'->0 END) = 'null' THEN TRUE ELSE CASE WHEN jsonb_typeof(product.metadata->'labels') = 'array' THEN product.metadata->'labels'->>0 END != 'x' END")]
     public void TheNullTestOfAJsonColumnIsJsonTypeof(string cel, string expected)
     {
         // attributes is json, metadata jsonb: PostgreSQL has no jsonb_typeof(json).

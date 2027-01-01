@@ -80,10 +80,10 @@ public class Cel2SqlConformanceV024FormsTest
     // --- JSON null by index (SPEC.md, "Missing keys and JSON null") --------------------------
 
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "CASE WHEN jsonb_typeof(m->'items'->0) = 'null' THEN TRUE ELSE m->'items'->>0 != 'x' END")]
-    [InlineData(TestDialects.MySql, "CASE WHEN JSON_TYPE(m->'$.items[0]') = 'NULL' THEN TRUE ELSE m->>'$.items[0]' != 'x' END")]
+    [InlineData(TestDialects.PostgreSql, "CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(m->'items') = 'array' THEN m->'items'->0 END) = 'null' THEN TRUE ELSE CASE WHEN jsonb_typeof(m->'items') = 'array' THEN m->'items'->>0 END != 'x' END")]
+    [InlineData(TestDialects.MySql, "CASE WHEN JSON_TYPE(CASE WHEN JSON_TYPE(m->'$.items') = 'ARRAY' THEN m->'$.items[0]' END) = 'NULL' THEN TRUE ELSE CASE WHEN JSON_TYPE(m->'$.items') = 'ARRAY' THEN m->>'$.items[0]' END != 'x' END")]
     [InlineData(TestDialects.Sqlite, "CASE WHEN json_type(m, '$.items[0]') = 'null' THEN TRUE ELSE json_extract(m, '$.items[0]') != 'x' END")]
-    [InlineData(TestDialects.DuckDb, "CASE WHEN json_type(m->'items'->0) = 'NULL' THEN TRUE ELSE (m->'items'->>0) != 'x' END")]
+    [InlineData(TestDialects.DuckDb, "CASE WHEN json_type((m->'items'->0)) = 'NULL' THEN TRUE ELSE (m->'items'->>0) != 'x' END")]
     [InlineData(TestDialects.BigQuery, "CASE WHEN JSON_TYPE(JSON_QUERY(m, '$.items[0]')) = 'null' THEN TRUE ELSE JSON_VALUE(m, '$.items[0]') != 'x' END")]
     [InlineData(TestDialects.Spark, "CASE WHEN is_variant_null(variant_get(parse_json(m), '$.items[0]')) THEN TRUE ELSE get_json_object(m, '$.items[0]') != 'x' END")]
     public void IndexBelowAKeyIsAPathStepOfTheNullTest(string dialect, string want) =>

@@ -191,7 +191,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(json, TestDialects.MySql, "product.attributes->>'$.size' = 'L'");
         // A nested JSON array is reached as JSON, not as text, before its elements are taken.
         yield return Case("\"x\" in product.metadata.list", TestDialects.PostgreSql,
-            "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(product.metadata->'list')))");
+            "CASE jsonb_typeof(product.metadata->'list') WHEN 'array' THEN 'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(product.metadata->'list'))) WHEN 'object' THEN product.metadata->'list'->'x' IS NOT NULL END");
     }
 
     [Theory]
@@ -251,9 +251,9 @@ public class Cel2SqlObjectTypeTest
         // (conformance SPEC.md, "Missing keys and JSON null"), guarded as the repeated JSON field
         // may be NULL (suite v0.22.1, "NULL list columns").
         yield return Case(allNested, TestDialects.PostgreSql,
-            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT (CASE WHEN json_typeof(p->'sku') = 'object' THEN p->'sku'->'code' IS NOT NULL END) FROM json_array_elements(product.parts) AS p) END");
+            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN json_typeof(p->'sku') = 'object' THEN p->'sku'->'code' IS NOT NULL END FROM json_array_elements(product.parts) AS p) END");
         yield return Case(allNested, TestDialects.DuckDb,
-            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT (CASE WHEN json_type(p->'sku') = 'OBJECT' THEN json_exists(p, '$.sku.code') END) FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p)) END");
+            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN json_type(p->'sku') = 'OBJECT' THEN json_exists(p, '$.sku.code') END FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p)) END");
         // An inner comprehension's variable of the same name hides the JSON element.
         yield return Case(shadowed, TestDialects.PostgreSql,
             "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->'sku' IS NOT NULL AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS i WHERE i = 'a'))");

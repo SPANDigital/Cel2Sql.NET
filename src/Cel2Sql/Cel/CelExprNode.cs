@@ -229,13 +229,13 @@ public sealed class CelExprNode
     /// below it already in its field form. Where no index by a string literal exists, this
     /// node itself is returned; otherwise a copy, and this one is unchanged.
     /// </summary>
-    internal CelExprNode ReplaceKeyIndexesWithFields(Func<CelExprNode, bool> isKeyIndex)
+    internal CelExprNode ReplaceKeyIndexesWithFields(Func<CelExprNode, bool> isKeyIndex, Action<CelExprNode>? onOtherIndex = null)
     {
         if (!AnyStringIndex(_expr))
         {
             return this;
         }
-        return new CelExprNode(ReplaceKeyIndexes(_expr.Clone(), isKeyIndex));
+        return new CelExprNode(ReplaceKeyIndexes(_expr.Clone(), isKeyIndex, onOtherIndex));
     }
 
     private static bool IsStringIndex(ProtoExpr expr) =>
@@ -260,13 +260,18 @@ public sealed class CelExprNode
     }
 
     /// <summary>Replaces in place, operands first, in a copy that belongs to the caller.</summary>
-    private static ProtoExpr ReplaceKeyIndexes(ProtoExpr expr, Func<CelExprNode, bool> isKeyIndex)
+    private static ProtoExpr ReplaceKeyIndexes(ProtoExpr expr, Func<CelExprNode, bool> isKeyIndex, Action<CelExprNode>? onOtherIndex)
     {
         if (expr == null)
         {
             return expr!;
         }
-        RewriteChildren(expr, child => ReplaceKeyIndexes(child, isKeyIndex));
+        RewriteChildren(expr, child => ReplaceKeyIndexes(child, isKeyIndex, onOtherIndex));
+        if (onOtherIndex != null && !IsStringIndex(expr) && expr.ExprKindCase == ProtoExpr.ExprKindOneofCase.CallExpr
+            && expr.CallExpr.Function == "_[_]" && expr.CallExpr.Target == null && expr.CallExpr.Args.Count == 2)
+        {
+            onOtherIndex(new CelExprNode(expr));
+        }
         if (IsStringIndex(expr) && isKeyIndex(new CelExprNode(expr)))
         {
             return new ProtoExpr
