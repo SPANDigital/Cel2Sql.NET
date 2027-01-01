@@ -363,9 +363,18 @@ internal sealed class Converter
                     stack.Push((c.AccuInit, bound));
                     // Decided only when asked (an index on the element, or a loop over a list
                     // under it), so a loop that never reads its element by index costs nothing.
+                    // Past MAX_COMPREHENSION_DEPTH levels the element is never classified:
+                    // the conversion fails there anyway (EnterComprehension; a level under one
+                    // that FoldEmptyLists removes goes with it), and so the classification
+                    // recurses through at most that many enclosing scopes and searches each
+                    // loop step at most that many times, linear in the expression.
                     ScopeNames? outer = bound;
-                    var inner = new ScopeNames(c.AccuVar, null,
-                        new ScopeNames(c.IterVar, new Lazy<bool>(() => RangesOverJsonObjects(c, outer)), bound));
+                    int loops = (bound?.Loops ?? 0) + 1;
+                    Lazy<bool>? element = loops <= MAX_COMPREHENSION_DEPTH
+                        ? new Lazy<bool>(() => RangesOverJsonObjects(c, outer))
+                        : null;
+                    var inner = new ScopeNames(c.AccuVar, null, loops,
+                        new ScopeNames(c.IterVar, element, loops, bound));
                     stack.Push((c.LoopCondition, inner));
                     stack.Push((c.LoopStep, inner));
                     stack.Push((c.Result, inner));
@@ -437,7 +446,7 @@ internal sealed class Converter
     /// The names bound around a node, innermost first (<see cref="FieldsForKeyIndexes"/>), each
     /// with whether it is the element of a comprehension over a JSON list of objects.
     /// </summary>
-    private sealed record ScopeNames(string Name, Lazy<bool>? Element, ScopeNames? Outer)
+    private sealed record ScopeNames(string Name, Lazy<bool>? Element, int Loops, ScopeNames? Outer)
     {
         public bool JsonElement => Element?.Value ?? false;
 

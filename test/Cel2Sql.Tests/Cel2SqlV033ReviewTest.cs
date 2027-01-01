@@ -171,6 +171,104 @@ public class Cel2SqlV033ReviewTest
         sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
     }
 
+    /// <summary>
+    /// Nested comprehensions built from <paramref name="cel"/>, each level's predicate (the
+    /// second operand of its loop step's <c>||</c>, or of the predicate's own <c>||</c> where
+    /// <paramref name="intoPredicateOr"/>) replaced by the next level; where
+    /// <paramref name="rangeOnOuterElement"/>, each inner level ranges over <c>r.rows</c> of the
+    /// element of the level around it.
+    /// </summary>
+    private static (CelAst Ast, Action<ConvertOptions> Options) Nested(string cel, int levels, bool intoPredicateOr, bool rangeOnOuterElement)
+    {
+        CelAst compiled = ConformanceEnvironments.Build(Default, false).Compile(cel);
+        var template = ((Expr)compiled.Expr.Key).Clone();
+        long id = 5_000_000;
+        Expr? inner = null;
+        for (int k = 0; k < levels; k++)
+        {
+            Expr level = template.Clone();
+            // Each level's element has a name of its own, so a read of it finds that level.
+            string name = "v" + k;
+            string templateVar = level.ComprehensionExpr.IterVar;
+            level.ComprehensionExpr.IterVar = name;
+            // The range keeps the template's ids, so it keeps its checked type (a JSON list).
+            var rangeIds = new HashSet<Expr>(Nodes(level.ComprehensionExpr.IterRange), ReferenceEqualityComparer.Instance);
+            foreach (Expr node in Nodes(level))
+            {
+                if (!rangeIds.Contains(node)) node.Id = id++;
+                if (node.ExprKindCase == Expr.ExprKindOneofCase.IdentExpr && node.IdentExpr.Name == templateVar)
+                {
+                    node.IdentExpr.Name = name;
+                }
+            }
+            if (inner != null)
+            {
+                if (rangeOnOuterElement)
+                {
+                    inner.ComprehensionExpr.IterRange = new Expr
+                    {
+                        Id = id++,
+                        SelectExpr = new Expr.Types.Select
+                        {
+                            Operand = new Expr { Id = id++, IdentExpr = new Expr.Types.Ident { Name = name } },
+                            Field = "rows",
+                        },
+                    };
+                }
+                Expr predicate = level.ComprehensionExpr.LoopStep.CallExpr.Args[1];
+                if (intoPredicateOr) predicate.CallExpr.Args[0] = inner;
+                else level.ComprehensionExpr.LoopStep.CallExpr.Args[1] = inner;
+            }
+            inner = level;
+        }
+        return (compiled.WithExpr(new CelExprNode(inner!)),
+            ConformanceEnvironments.Options(Default, TestDialects.Get(TestDialects.PostgreSql)));
+    }
+
+    private static (string? Message, TimeSpan Elapsed) ConvertOnABigStack(CelAst ast, Action<ConvertOptions> options, int stack = 512 * 1024 * 1024)
+    {
+        string? message = null;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var thread = new Thread(() =>
+        {
+            try { Cel2SqlConverter.Convert(ast, options); message = "converted"; }
+            catch (ConversionException e) { message = e.Message + " " + e.InternalDetails; }
+        }, stack);
+        thread.Start();
+        thread.Join();
+        sw.Stop();
+        return (message, sw.Elapsed);
+    }
+
+    [Fact]
+    public void TenThousandNestedJsonRangesFailWithTheNestingError()
+    {
+        // Each range is r.rows of the element around it, and each element is read by index, so
+        // classifying the innermost element asks every enclosing one: only the first
+        // MAX_COMPREHENSION_DEPTH levels are classified, so this recursion is bounded.
+        var (ast, options) = Nested("tree.rows.exists(r, r[\"k\"] == \"v\")", 10_000, false, true);
+        var (message, elapsed) = ConvertOnABigStack(ast, options);
+        message.Should().Contain("nesting");
+        elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+        // On a 1 MB stack another pass runs out of stack first: a ConversionException too, not a crash.
+        var (small, _) = ConvertOnABigStack(ast, options, 1024 * 1024);
+        small.Should().NotBeNull().And.NotBe("converted");
+    }
+
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(2000)]
+    [InlineData(4000)]
+    public void NestedJsonRangesThatReadTheirElementAreClassifiedInLinearTime(int levels)
+    {
+        // tree.rows.exists(x, tree.rows.exists(x, ...) || x["k"] == "v"): every level's element
+        // is read by index, and each classification searches the loop step below it.
+        var (ast, options) = Nested("tree.rows.exists(x, false || x[\"k\"] == \"v\")", levels, true, false);
+        var (message, elapsed) = ConvertOnABigStack(ast, options);
+        message.Should().Contain("nesting");
+        elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
+    }
+
     private static IEnumerable<Expr> Nodes(Expr root)
     {
         var stack = new Stack<Expr>();
