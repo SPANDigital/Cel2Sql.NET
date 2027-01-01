@@ -672,7 +672,7 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > Suite v0.28.0 (SPEC.md, "Environments", "Limits"): a loop variable is written as a table alias,
 > a column alias or a lambda variable, so its length meets the dialect's limit for an alias
 > (PostgreSQL 63 bytes, MySQL 256 characters, BigQuery 300, none on SQLite, DuckDB and Spark), not
-> the column-name limit, which a field or column keeps (MySQL 64, Spark 128). On PostgreSQL a CEL
+> the column-name limit, which a field or column keeps (MySQL 64; see v0.31.0 below). On PostgreSQL a CEL
 > loop variable past 63 bytes is refused with `invalid-field-name`, read or not, since PostgreSQL
 > would truncate it. A column name from `WithColumnAliases` counts as a variable's name for
 > PostgreSQL's range too: in `labels.exists(name, name == "x")` with `nick` written `name`, the
@@ -693,6 +693,16 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `conformance/SPEC.md`, and a test checks them against it. A comprehension over an empty list
 > has its loop variable checked before it is folded to a constant, so `[].exists(user, true)`
 > fails on PostgreSQL and Spark as `[1].exists(user, true)` does.
+>
+> Suite v0.31.0 (SPEC.md, "Reserved words", "JSON keys"; "Limits", "Column names"): a JSON key is
+> data inside a quoted path, so no reserved word applies to it, however it is read: `page["select"]`
+> is `page->>'select'` on PostgreSQL and `json_extract(page, '$.select')` on SQLite, and
+> `page.update`, a key under `has()`, each key of a nested path and a key of a comprehension's
+> element convert alike. OpenSearch, which writes a key bare as a path segment (`page.select`),
+> still refuses a key on its list with `invalid-field-name`. A key must still be a plain name, and
+> meets no column-name limit. A field name (after column aliases) meets its dialect's limit for a
+> column name: PostgreSQL 63 bytes, MySQL 64 characters, BigQuery 300, OpenSearch 50,000, none on
+> SQLite, DuckDB and Spark (which refused past 128 before).
 >
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
@@ -1036,7 +1046,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.30.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.30.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.31.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.31.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

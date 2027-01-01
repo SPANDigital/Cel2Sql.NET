@@ -28,7 +28,7 @@ dotnet test test/Cel2Sql.Tests/Cel2Sql.Tests.csproj --filter "DisplayName~starts
 
 - The library targets **net8.0** (`Directory.Build.props`). Test projects also target net8.0.
 - The solution file is **`Cel2Sql.slnx`** (the XML solution format), which requires a **.NET 9+ SDK** to load.
-- Locally, only the **.NET 10 SDK** may be installed. The test projects set `RollForward=Major` so the net8.0 test host runs on the .NET 10 runtime. CI installs both 8.0.x and 10.0.x.
+- Locally, build and test in the **.NET 8 SDK container**, the only SDK image available (never pull another): `podman run --rm --pull=never -v <repo>:/src -w /src -v ~/Code/SPAN/ports/dotnet-nuget-cache:/nuget -e NUGET_PACKAGES=/nuget/packages mcr.microsoft.com/dotnet/sdk:8.0 dotnet test test/Cel2Sql.Tests/Cel2Sql.Tests.csproj`. Build the test projects, not `Cel2Sql.slnx`, which needs a .NET 9+ SDK. The test projects set `RollForward=Major`, so the net8.0 test host also runs on a newer runtime. CI installs both 8.0.x and 10.0.x.
 - Central package management is on (`Directory.Packages.props`); add/bump versions there, not in individual csproj files.
 
 ## Architecture
@@ -200,7 +200,7 @@ Conditionals (conformance SPEC.md, "Conditionals"): `c ? a : b` is `CASE c WHEN 
 
 ### Suite v0.28.0 forms (SPEC.md, "Environments", Column aliases; "Limits", Identifier length)
 
-- `IDialect.ValidateLoopVariableName` checks an iteration variable as it is written (CEL name or generated name): `VisitIdent` for an element and `ValidateBoundIterVar` for every comprehension (so an element the body does not read is checked too; on OpenSearch too since suite v0.29.0). `DialectBase` uses `ValidateFieldName` (PostgreSQL 63 and BigQuery 300 are both limits; SQLite and DuckDB have none); MySQL checks against `MySqlValidation.MaxAliasLength` (256, also its `MaxGeneratedNameLength`) and Spark against none. `ValidateFieldName` keeps the column limits for fields and columns (MySQL 64, Spark 128). PostgreSQL refuses a CEL loop variable past 63 bytes with `invalid-field-name` (`Cel2SqlConformanceV028FormsTest`).
+- `IDialect.ValidateLoopVariableName` checks an iteration variable as it is written (CEL name or generated name): `VisitIdent` for an element and `ValidateBoundIterVar` for every comprehension (so an element the body does not read is checked too; on OpenSearch too since suite v0.29.0). `DialectBase` uses `ValidateFieldName` (PostgreSQL 63 and BigQuery 300 are both limits; SQLite, DuckDB and Spark have none; OpenSearch's 50,000 is past the output limit); MySQL overrides it to check against `MySqlValidation.MaxAliasLength` (256, also its `MaxGeneratedNameLength`). `ValidateFieldName` keeps the column limits for fields and columns (MySQL 64; suite v0.31.0, below). PostgreSQL refuses a CEL loop variable past 63 bytes with `invalid-field-name` (`Cel2SqlConformanceV028FormsTest`).
 - `ShadowsVariable` counts the column names of `WithColumnAliases` (every declared alias, read or not), so PostgreSQL's range of an iterator that hides an aliased column, ignoring case, is `AS name(name)`. The conformance runner passes an environment's `column_aliases` to `WithColumnAliases` (`SuiteEnvironment.ColumnAliases`).
 
 ### Suite v0.29.0 forms (SPEC.md, "Limits", Identifier length)
@@ -210,7 +210,12 @@ Conditionals (conformance SPEC.md, "Conditionals"): `c ? a : b` is `CASE c WHEN 
 ### Suite v0.30.0 forms (SPEC.md, "Empty lists", Names come first; appendix "Reserved words")
 
 - `FoldEmptyLists` calls `ValidateBoundIterVar` on each comprehension it folds away (`IsListComprehensionOfEmptyList` for `map()`/`filter()` of `[]`, `EmptyListValue` for `all()`/`exists()`/`exists_one()`), so the name is checked before the constant is written. It runs in the `Converter` constructor, so such a name error comes before any error found while visiting.
-- The reserved words of every dialect are SPEC.md's lists, exactly (`Dialects/ReservedWords.cs`). After a sync that changes the appendix, run `scripts/gen-reserved-words.py`; `Cel2SqlConformanceV030FormsTest.EachDialectsListIsSpecs` compares each list with `conformance/SPEC.md`. JSON keys are still checked with `ValidateFieldName` (SPEC leaves them out of the rule).
+- The reserved words of every dialect are SPEC.md's lists, exactly (`Dialects/ReservedWords.cs`). After a sync that changes the appendix, run `scripts/gen-reserved-words.py`; `Cel2SqlConformanceV030FormsTest.EachDialectsListIsSpecs` compares each list with `conformance/SPEC.md`. JSON keys are not checked against these lists (suite v0.31.0, below).
+
+### Suite v0.31.0 forms (SPEC.md, "Reserved words", "JSON keys"; "Limits", "Column names")
+
+- A JSON key goes through `IDialect.ValidateJsonKey`, never `ValidateFieldName`: a key read by index (`VisitCallMapIndex`), each key of a JSON list path (`VisitCallListIndex`, the null-when-missing paths) and the keys of OpenSearch's `exists()` field predicate. `DialectBase` checks only a plain name (`FieldNameValidator.ValidatePlainName`: no reserved word, no length limit), since the six SQL dialects write a key inside a quoted path; OpenSearch, which writes it bare as a path segment, checks it as a field name (its `WriteJsonFieldAccess` also calls `ValidateFieldName`). A key that is not a plain name stays refused; SPEC does not yet say what to do with one.
+- `IDialect.MaxIdentifierLength` is SPEC's limit for a column name: PostgreSQL 63, MySQL 64, BigQuery 300, OpenSearch 50,000, 0 (none) on SQLite, DuckDB and Spark (128 before v0.31.0). It applies to a field name after column aliases. A loop variable meets the alias limit instead (`MaxGeneratedNameLength`, v0.28.0). `Cel2SqlConformanceV031FormsTest` covers the forms the cases do not reach (nested and element keys, OpenSearch's 50,000).
 
 ### Error Handling
 
