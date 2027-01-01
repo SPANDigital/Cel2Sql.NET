@@ -28,6 +28,9 @@ public sealed class CelTypeRef
         Name = name;
     }
 
+    /// <summary>The type <c>dyn</c>.</summary>
+    internal static readonly CelTypeRef Dyn = new(CelTypeKind.Dyn, null);
+
     /// <summary>True when this is the abstract type named <paramref name="name"/>.</summary>
     internal bool IsAbstract(string name) =>
         Kind == CelTypeKind.Abstract && string.Equals(Name, name, StringComparison.Ordinal);

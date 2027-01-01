@@ -177,6 +177,14 @@ internal sealed class Converter
     /// <summary>What the schema says of a chain step, by node (<see cref="SchemaChainOf"/>).</summary>
     private readonly Dictionary<object, SchemaChain> _schemaChains = new(ReferenceEqualityComparer.Instance);
     private readonly IReadOnlyDictionary<string, string> _columnAliases;
+
+    /// <summary>
+    /// The type of each index by a string literal that <see cref="FieldsForKeyIndexes"/> made a
+    /// field, where it differs from the checked one: the field of a <c>dyn</c> value is
+    /// <c>dyn</c>, while the checker may infer the index's type from its use
+    /// (<c>tree["a"]["b"] != "x"</c> types <c>tree["a"]</c> as a map and the key as a string).
+    /// </summary>
+    private readonly Dictionary<long, CelTypeRef> _keyFieldTypes = new();
     private readonly List<object?> _parameters = new();
     // The ids of the list concatenations that are operands of a concatenation guarded by its NULL
     // test (IDialect.ConcatenationTakesNullAsEmpty), which tests their operands already.
@@ -286,7 +294,104 @@ internal sealed class Converter
         // paramCount is incremented before use, so start one below the configured index.
         _paramCount = opts.ParamStartIndex - 1;
         FindIterVarFieldEmptyIns(ast.Expr, new List<string>());
-        _root = FoldEmptyLists(RenameCaseFoldedIterVars(ast.Expr));
+        _root = FoldEmptyLists(RenameCaseFoldedIterVars(FieldsForKeyIndexes(ast.Expr)));
+    }
+
+    /// <summary>
+    /// Replaces in <paramref name="expr"/> each index by a string literal on a JSON value
+    /// (<c>tree["a"]</c>, <c>product.metadata["specs"]</c>) by the field of that name
+    /// (<c>tree.a</c>), keeping its id: the two are the same key step, so a key chain in any mix
+    /// of the forms (<c>tree["a"]["b"]</c>, <c>tree.a["b"]</c>, <c>tree["a"].c.d</c>) is the
+    /// field chain, and is written by the field chain's code in every context (conformance
+    /// SPEC.md, "JSON key chains"). Its keys are checked as the field chain's are, when the
+    /// path is collected (<see cref="CollectJsonKeyPath"/>).
+    /// </summary>
+    /// <remarks>
+    /// The JSON value is one the environment makes JSON: a JSON variable, or a JSON column of
+    /// the schema or a key step below one. The element of a comprehension over a JSON array is
+    /// JSON only in the comprehension's scope, which is known when it is visited, so an index on
+    /// it is left to <see cref="IsJsonKeyStep"/>; so is any chain whose root identifier is the
+    /// name of an iteration or accumulator variable bound where it stands, which hides the
+    /// variable of the environment. The rewrite is operands first, so each index is classified
+    /// with its operand's chain already in field form, once (<see cref="SchemaChainOf"/>); the
+    /// caches filled meanwhile are cleared, as the nodes they name are not all in the result.
+    /// </remarks>
+    private CelExprNode FieldsForKeyIndexes(CelExprNode expr)
+    {
+        // The indexes whose chain's root identifier is bound, where they stand, by an iteration
+        // or accumulator variable: one walk, each node with the names bound around it.
+        var shadowed = new HashSet<long>();
+        var stack = new Stack<(CelExprNode Node, ScopeNames? Bound)>();
+        stack.Push((expr, null));
+        while (stack.Count != 0)
+        {
+            (CelExprNode e, ScopeNames? bound) = stack.Pop();
+            switch (e.Kind)
+            {
+                case CelExprKind.Select:
+                    stack.Push((e.Select().Operand, bound));
+                    break;
+                case CelExprKind.Call:
+                {
+                    CelCallNode call = e.Call();
+                    if (bound != null && call.Function == INDEX && call.Args.Count == 2 && IsStringLiteral(call.Args[1])
+                        && GetRootIdentName(call.Args[0]) is { } root && bound.Contains(root))
+                    {
+                        shadowed.Add(e.Id);
+                    }
+                    if (call.Target != null) stack.Push((call.Target, bound));
+                    foreach (CelExprNode a in call.Args) stack.Push((a, bound));
+                    break;
+                }
+                case CelExprKind.List:
+                    foreach (CelExprNode a in e.List().Elements) stack.Push((a, bound));
+                    break;
+                case CelExprKind.Map:
+                    foreach (var entry in e.Map().Entries) { stack.Push((entry.Key, bound)); stack.Push((entry.Value, bound)); }
+                    break;
+                case CelExprKind.Struct:
+                    foreach (var entry in e.Struct().Entries) stack.Push((entry.Value, bound));
+                    break;
+                case CelExprKind.Comprehension:
+                {
+                    CelComprehensionNode c = e.Comprehension();
+                    stack.Push((c.IterRange, bound));
+                    stack.Push((c.AccuInit, bound));
+                    var inner = new ScopeNames(c.AccuVar, new ScopeNames(c.IterVar, bound));
+                    stack.Push((c.LoopCondition, inner));
+                    stack.Push((c.LoopStep, inner));
+                    stack.Push((c.Result, inner));
+                    break;
+                }
+            }
+        }
+        CelExprNode result = expr.ReplaceKeyIndexesWithFields(index =>
+        {
+            CelExprNode operand = index.Call().Args[0];
+            if (shadowed.Contains(index.Id) || !IsJsonValueNode(operand)) return false;
+            // Typed as the field would be: a field of a dyn value is dyn.
+            if (GetType(operand)?.Kind == CelTypeKind.Dyn && GetType(index)?.Kind != CelTypeKind.Dyn)
+            {
+                _keyFieldTypes[index.Id] = CelTypeRef.Dyn;
+            }
+            return true;
+        });
+        _rootIdentNames.Clear();
+        _schemaChains.Clear();
+        return result;
+    }
+
+    /// <summary>The names bound around a node, innermost first (<see cref="FieldsForKeyIndexes"/>).</summary>
+    private sealed record ScopeNames(string Name, ScopeNames? Outer)
+    {
+        public bool Contains(string name)
+        {
+            for (ScopeNames? s = this; s != null; s = s.Outer)
+            {
+                if (string.Equals(s.Name, name, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
     }
 
     // ========================================================================
@@ -994,7 +1099,7 @@ internal sealed class Converter
     /// <summary>Gets the type of an expression from the AST type map.</summary>
     private CelTypeRef? GetType(CelExprNode expr)
     {
-        return _ast.GetType(expr.Id);
+        return _keyFieldTypes.TryGetValue(expr.Id, out CelTypeRef? t) ? t : _ast.GetType(expr.Id);
     }
 
     /// <summary>Checks if a type represents a string.</summary>
@@ -3944,7 +4049,9 @@ internal sealed class Converter
         // If no schema found, try nested JSON access
         if (IsNestedJSONAccess(collection))
         {
-            _dialect.WriteNestedJsonArrayMembership(_str, () => VisitInElement(elem), () => Visit(collection));
+            // The list is read as JSON at every step, a dyn value included, as a list-typed one
+            // is (conformance SPEC.md, "JSON key chains": tree->'a'->'labels', not ->>).
+            _dialect.WriteNestedJsonArrayMembership(_str, () => VisitInElement(elem), () => VisitJSONArray(collection));
             return;
         }
 
@@ -6537,16 +6644,21 @@ internal sealed class Converter
         return null;
     }
 
-    /// <summary>No keys for the variable itself, its field names for <c>iterVar.a.b</c>, else null.</summary>
+    /// <summary>
+    /// No keys for the variable itself, its keys for <c>iterVar.a.b</c>, else null. A key read
+    /// by a string index (<c>iterVar["a"]</c>) is the field of that name (conformance SPEC.md,
+    /// "JSON key chains").
+    /// </summary>
     private static List<string>? ElementKeys(CelExprNode expr, string iterVar)
     {
         var keys = new List<string>();
         CelExprNode cur = expr;
-        while (cur.Kind == CelExprKind.Select && !cur.Select().TestOnly)
+        while (IsChainStep(cur))
         {
-            keys.Insert(0, cur.Select().Field);
-            cur = cur.Select().Operand;
+            keys.Add(cur.Kind == CelExprKind.Select ? cur.Select().Field : cur.Call().Args[1].Constant().StringValue);
+            cur = ChainOperand(cur);
         }
+        keys.Reverse();
         return cur.Kind == CelExprKind.Ident && cur.Ident().Name == iterVar ? keys : null;
     }
 

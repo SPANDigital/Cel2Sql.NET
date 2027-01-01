@@ -188,7 +188,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "DuckDB", "product.items.exists(i, i[\"select\"] == \"yes\")", "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE i->>'select' = 'yes')" },
         { "BigQuery", "product.items.exists(i, i[\"select\"] == \"yes\")", "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(product.items)) AS i WHERE JSON_VALUE(i, '$.select') = 'yes')" },
         { "Spark", "product.items.exists(i, i[\"select\"] == \"yes\")", "exists(from_json(product.items, 'ARRAY<STRING>'), i -> get_json_object(i, '$.select') = 'yes')" },
-        { "OpenSearch", "product.items.exists(i, i[\"select\"] == \"yes\")", "ERR not supported" },
+        { "OpenSearch", "product.items.exists(i, i[\"select\"] == \"yes\")", "ERR reserved" }, // the field form, since suite v0.32.0
         // product.items.exists(i, i.select == "yes")
         { "PostgreSQL", "product.items.exists(i, i.select == \"yes\")", "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->>'select' = 'yes')" },
         { "MySQL", "product.items.exists(i, i.select == \"yes\")", "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE i.value->>'$.select' = 'yes') > 0" },

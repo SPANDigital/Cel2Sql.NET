@@ -704,6 +704,18 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > column name: PostgreSQL 63 bytes, MySQL 64 characters, BigQuery 300, OpenSearch 50,000, none on
 > SQLite, DuckDB and Spark (which refused past 128 before).
 >
+> Suite v0.32.0 (SPEC.md, "JSON key chains"): a JSON key read by index with a string literal is
+> the field of that name, so a chain in any mix of the forms (`tree["a"]["b"]`, `tree.a["b"]`,
+> `tree["a"].c.d`, `product.metadata["specs"].color`) gives exactly the SQL of the field chain
+> `tree.a.b`, in every context: `==`, `!=` and a negated `==` with the JSON null test, a
+> comparison with a number with its cast, `has()`, `size()`, `in`, the range of `exists()` and
+> `all()`, a list index and string functions, on JSON variables, `dyn` variables and schema JSON
+> columns. On PostgreSQL the functions follow the root column: `json_*` for a `json` column,
+> `jsonb_*` for `jsonb`. A list under the keys of a `dyn` variable is read as JSON at every step
+> for `in` (`jsonb_array_elements_text(tree->'a'->'labels')`). Each step counts one level toward
+> the depth limit, `has()` of a key holding JSON null is true, and a key that is not a plain name
+> fails with `invalid-field-name`.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -1046,7 +1058,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.31.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.31.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.32.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.32.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
