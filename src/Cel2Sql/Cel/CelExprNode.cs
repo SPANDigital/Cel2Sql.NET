@@ -221,6 +221,67 @@ public sealed class CelExprNode
         return expr;
     }
 
+    /// <summary>
+    /// This expression with each index by a string literal for which
+    /// <paramref name="isKeyIndex"/> is true (<c>doc["a"]</c>) replaced by the field of that
+    /// name (<c>doc.a</c>), which keeps the index's id, so its checked type is unchanged. The
+    /// operands of a node are replaced before the node is tested, so the test sees a chain
+    /// below it already in its field form. Where no index by a string literal exists, this
+    /// node itself is returned; otherwise a copy, and this one is unchanged.
+    /// </summary>
+    internal CelExprNode ReplaceKeyIndexesWithFields(Func<CelExprNode, bool> isKeyIndex)
+    {
+        if (!AnyStringIndex(_expr))
+        {
+            return this;
+        }
+        return new CelExprNode(ReplaceKeyIndexes(_expr.Clone(), isKeyIndex));
+    }
+
+    private static bool IsStringIndex(ProtoExpr expr) =>
+        expr.ExprKindCase == ProtoExpr.ExprKindOneofCase.CallExpr
+        && expr.CallExpr.Function == "_[_]" && expr.CallExpr.Target == null && expr.CallExpr.Args.Count == 2
+        && expr.CallExpr.Args[1].ExprKindCase == ProtoExpr.ExprKindOneofCase.ConstExpr
+        && expr.CallExpr.Args[1].ConstExpr.ConstantKindCase == ProtoConstant.ConstantKindOneofCase.StringValue;
+
+    private static bool AnyStringIndex(ProtoExpr expr)
+    {
+        // Iterative, so a chain of thousands of steps is scanned without deep recursion.
+        var stack = new Stack<ProtoExpr>();
+        stack.Push(expr);
+        while (stack.Count != 0)
+        {
+            ProtoExpr e = stack.Pop();
+            if (e == null) continue;
+            if (IsStringIndex(e)) return true;
+            foreach (ProtoExpr c in Children(e)) stack.Push(c);
+        }
+        return false;
+    }
+
+    /// <summary>Replaces in place, operands first, in a copy that belongs to the caller.</summary>
+    private static ProtoExpr ReplaceKeyIndexes(ProtoExpr expr, Func<CelExprNode, bool> isKeyIndex)
+    {
+        if (expr == null)
+        {
+            return expr!;
+        }
+        RewriteChildren(expr, child => ReplaceKeyIndexes(child, isKeyIndex));
+        if (IsStringIndex(expr) && isKeyIndex(new CelExprNode(expr)))
+        {
+            return new ProtoExpr
+            {
+                Id = expr.Id,
+                SelectExpr = new ProtoExpr.Types.Select
+                {
+                    Operand = expr.CallExpr.Args[0],
+                    Field = expr.CallExpr.Args[1].ConstExpr.StringValue,
+                },
+            };
+        }
+        return expr;
+    }
+
     /// <summary>Replaces each direct operand of <paramref name="expr"/>, in place, by <paramref name="rewrite"/> of it.</summary>
     /// <summary>
     /// A copy of this expression in which each comprehension whose id
