@@ -264,10 +264,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append("get_json_object(");
         writeBase();
         w.Append(", '$");
-        foreach (string key in path)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(key));
-        }
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
         w.Append("')");
     }
 
@@ -362,10 +359,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append("variant_get(parse_json(");
         writeBase();
         w.Append("), '$");
-        foreach (string key in path)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(key));
-        }
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
         w.Append("')");
     }
 
@@ -379,10 +373,17 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     public override bool CoalescesJsonListMembership => true;
 
     /// <summary>
-    /// The last key among the keys of its parent, read with <c>get_json_object</c>, which gives
-    /// an object as its JSON text:
-    /// <c>array_contains(json_object_keys(get_json_object(x, '$.a')), 'b')</c>. A missing parent
-    /// makes the test NULL. See <see cref="WriteJsonExistence"/>.
+    /// The last key among the keys of its parent, the parent read with <c>from_json</c> from the
+    /// root of the path, each key before the last a struct field and the parent a map:
+    /// <c>map_contains_key(from_json(x, 'STRUCT&lt;`a`: MAP&lt;STRING, STRING&gt;&gt;').`a`, 'b')</c>,
+    /// NULL wherever the parent is not an object, is missing, or the root is NULL, so it takes no
+    /// guard. After a list index the root is the element, read with <c>get_json_object</c> and
+    /// parsed by itself, where the path up to the parent is not NULL:
+    /// <c>CASE WHEN get_json_object(tree, '$.rows[0].a') IS NOT NULL THEN
+    /// map_contains_key(from_json(get_json_object(tree, '$.rows[0]'), 'STRUCT&lt;`a`: ...&gt;').`a`, 'b') END</c>
+    /// (conformance SPEC.md, "has() on BigQuery and Spark"). SPEC gives no form where the parent
+    /// is the element itself (<c>has(tree.rows[0].b)</c>), which is refused. One key is
+    /// <see cref="WriteJsonExistence"/>.
     /// </summary>
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
@@ -390,23 +391,54 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         {
             throw ConversionException.Of(ErrorMessages.InvalidFieldAccess, "a JSON path existence check needs a key");
         }
-        string last = pathSegments[pathSegments.Count - 1];
-        if (pathSegments.Count == 1)
+        int parent = pathSegments.Count - 1;
+        if (parent == 0)
         {
-            WriteJsonExistence(w, false, last, writeRoot);
+            WriteJsonExistence(w, false, pathSegments[0], writeRoot);
             return;
         }
-        WriteJsonExistence(w, false, last, () =>
+        int lastIndex = -1;
+        for (int i = 0; i < parent; i++)
         {
-            w.Append("get_json_object(");
-            writeRoot();
-            w.Append(", '$");
-            for (int i = 0; i < pathSegments.Count - 1; i++)
-            {
-                w.Append('.').Append(EscapeJsonFieldName(pathSegments[i]));
-            }
-            w.Append("')");
-        });
+            if (IsJsonIndexStep(pathSegments[i])) lastIndex = i;
+        }
+        if (lastIndex == parent - 1)
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "has() of a key of a list element is not supported by the spark dialect");
+        }
+        SqlWriter writeBase = writeRoot;
+        if (lastIndex >= 0)
+        {
+            w.Append("CASE WHEN ");
+            WriteJsonPathAccess(w, writeRoot, pathSegments.Take(parent).ToList(), isFinal: false);
+            w.Append(" IS NOT NULL THEN ");
+            var element = pathSegments.Take(lastIndex + 1).ToList();
+            writeBase = () => WriteJsonPathAccess(w, writeRoot, element, isFinal: false);
+        }
+        int first = lastIndex + 1;
+        var schema = new StringBuilder();
+        for (int i = first; i < parent; i++)
+        {
+            schema.Append("STRUCT<`").Append(pathSegments[i]).Append("`: ");
+        }
+        schema.Append("MAP<STRING, STRING>").Append('>', parent - first);
+        w.Append("map_contains_key(from_json(");
+        writeBase();
+        w.Append(", ");
+        WriteStringLiteral(w, schema.ToString());
+        w.Append(')');
+        for (int i = first; i < parent; i++)
+        {
+            w.Append(".`").Append(pathSegments[i]).Append('`');
+        }
+        w.Append(", ");
+        WriteStringLiteral(w, pathSegments[parent]);
+        w.Append(')');
+        if (lastIndex >= 0)
+        {
+            w.Append(" END");
+        }
     }
 
     /// <summary>
@@ -768,10 +800,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append("get_json_object(");
         writeBase();
         w.Append(", '$");
-        foreach (string key in path)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(key));
-        }
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
         w.Append('[').Append(index).Append("]')");
     }
 

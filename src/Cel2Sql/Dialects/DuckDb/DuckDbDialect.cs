@@ -301,15 +301,19 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append("->").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(") = 'NULL'");
     }
 
+    /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
+    public override bool GuardsJsonKeyPresence => true;
+
+    /// <summary><c>json_type(x-&gt;'a') = 'OBJECT'</c>, a chain of two steps or more in parentheses of its own.</summary>
+    public override void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonTypeIs(w, "json_type", "OBJECT", writeBase, path, parenthesizeChain: true);
+
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("json_exists(");
         writeRoot();
         w.Append(", '$");
-        foreach (string segment in pathSegments)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(segment));
-        }
+        AppendJsonSteps(w, pathSegments, EscapeJsonFieldName);
         w.Append("')");
     }
 

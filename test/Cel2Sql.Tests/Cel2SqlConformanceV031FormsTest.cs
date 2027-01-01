@@ -78,7 +78,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "Spark", "page.select == \"yes\"", "get_json_object(page, '$.select') = 'yes'" },
         { "OpenSearch", "page.select == \"yes\"", "ERR reserved" },
         // has(page.select)
-        { "PostgreSQL", "has(page.select)", "page ? 'select'" },
+        { "PostgreSQL", "has(page.select)", "page->'select' IS NOT NULL" },
         { "MySQL", "has(page.select)", "JSON_CONTAINS_PATH(page, 'one', '$.select')" },
         { "SQLite", "has(page.select)", "json_type(page, '$.select') IS NOT NULL" },
         { "DuckDB", "has(page.select)", "json_exists(page, '$.select')" },
@@ -86,7 +86,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "Spark", "has(page.select)", "array_contains(json_object_keys(page), 'select')" },
         { "OpenSearch", "has(page.select)", "ERR not supported" },
         // has(page.a)
-        { "PostgreSQL", "has(page.a)", "page ? 'a'" },
+        { "PostgreSQL", "has(page.a)", "page->'a' IS NOT NULL" },
         { "MySQL", "has(page.a)", "JSON_CONTAINS_PATH(page, 'one', '$.a')" },
         { "SQLite", "has(page.a)", "json_type(page, '$.a') IS NOT NULL" },
         { "DuckDB", "has(page.a)", "json_exists(page, '$.a')" },
@@ -123,7 +123,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "SQLite", "has(meta[\"select\"].user)", "json_type(meta, '$.select.user') IS NOT NULL" },
         { "DuckDB", "has(meta[\"select\"].user)", "json_exists(meta, '$.select.user')" },
         { "BigQuery", "has(meta[\"select\"].user)", "JSON_QUERY(meta, '$.select.user') IS NOT NULL" },
-        { "Spark", "has(meta[\"select\"].user)", "array_contains(json_object_keys(get_json_object(meta, '$.select')), 'user')" },
+        { "Spark", "has(meta[\"select\"].user)", "map_contains_key(from_json(meta, 'STRUCT<`select`: MAP<STRING, STRING>>').`select`, 'user')" },
         { "OpenSearch", "has(meta[\"select\"].user)", "ERR not supported" },
         // has(meta.select.user)
         { "PostgreSQL", "has(meta.select.user)", "jsonb_extract_path(meta, 'select', 'user') IS NOT NULL" },
@@ -131,7 +131,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "SQLite", "has(meta.select.user)", "json_type(meta, '$.select.user') IS NOT NULL" },
         { "DuckDB", "has(meta.select.user)", "json_exists(meta, '$.select.user')" },
         { "BigQuery", "has(meta.select.user)", "JSON_QUERY(meta, '$.select.user') IS NOT NULL" },
-        { "Spark", "has(meta.select.user)", "array_contains(json_object_keys(get_json_object(meta, '$.select')), 'user')" },
+        { "Spark", "has(meta.select.user)", "map_contains_key(from_json(meta, 'STRUCT<`select`: MAP<STRING, STRING>>').`select`, 'user')" },
         { "OpenSearch", "has(meta.select.user)", "ERR not supported" },
         // product.metadata["select"]["user"] == "yes"
         { "PostgreSQL", "product.metadata[\"select\"][\"user\"] == \"yes\"", "product.metadata->'select'->>'user' = 'yes'" },
@@ -171,7 +171,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "SQLite", "has(product.metadata.select.user)", "json_type(product.metadata, '$.select.user') IS NOT NULL" },
         { "DuckDB", "has(product.metadata.select.user)", "json_exists(product.metadata, '$.select.user')" },
         { "BigQuery", "has(product.metadata.select.user)", "JSON_QUERY(product.metadata, '$.select.user') IS NOT NULL" },
-        { "Spark", "has(product.metadata.select.user)", "array_contains(json_object_keys(get_json_object(product.metadata, '$.select')), 'user')" },
+        { "Spark", "has(product.metadata.select.user)", "map_contains_key(from_json(product.metadata, 'STRUCT<`select`: MAP<STRING, STRING>>').`select`, 'user')" },
         { "OpenSearch", "has(product.metadata.select.user)", "ERR not supported" },
         // has(product.metadata["specs"].lateral)
         { "PostgreSQL", "has(product.metadata[\"specs\"].lateral)", "jsonb_extract_path(product.metadata, 'specs', 'lateral') IS NOT NULL" },
@@ -179,7 +179,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "SQLite", "has(product.metadata[\"specs\"].lateral)", "json_type(product.metadata, '$.specs.lateral') IS NOT NULL" },
         { "DuckDB", "has(product.metadata[\"specs\"].lateral)", "json_exists(product.metadata, '$.specs.lateral')" },
         { "BigQuery", "has(product.metadata[\"specs\"].lateral)", "JSON_QUERY(product.metadata, '$.specs.lateral') IS NOT NULL" },
-        { "Spark", "has(product.metadata[\"specs\"].lateral)", "array_contains(json_object_keys(get_json_object(product.metadata, '$.specs')), 'lateral')" },
+        { "Spark", "has(product.metadata[\"specs\"].lateral)", "map_contains_key(from_json(product.metadata, 'STRUCT<`specs`: MAP<STRING, STRING>>').`specs`, 'lateral')" },
         { "OpenSearch", "has(product.metadata[\"specs\"].lateral)", "ERR not supported" },
         // product.items.exists(i, i["select"] == "yes")
         { "PostgreSQL", "product.items.exists(i, i[\"select\"] == \"yes\")", "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->>'select' = 'yes')" },
@@ -203,7 +203,7 @@ public class Cel2SqlConformanceV031FormsTest
         { "SQLite", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_type(i.value, '$.sku.select') IS NOT NULL)" },
         { "DuckDB", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE json_exists(i, '$.sku.select'))" },
         { "BigQuery", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(product.items)) AS i WHERE JSON_QUERY(i, '$.sku.select') IS NOT NULL)" },
-        { "Spark", "product.items.exists(i, has(i[\"sku\"].select))", "exists(from_json(product.items, 'ARRAY<STRING>'), i -> array_contains(json_object_keys(get_json_object(i, '$.sku')), 'select'))" },
+        { "Spark", "product.items.exists(i, has(i[\"sku\"].select))", "exists(from_json(product.items, 'ARRAY<STRING>'), i -> map_contains_key(from_json(i, 'STRUCT<`sku`: MAP<STRING, STRING>>').`sku`, 'select'))" },
         { "OpenSearch", "product.items.exists(i, has(i[\"sku\"].select))", "ERR not supported" },
     };
 

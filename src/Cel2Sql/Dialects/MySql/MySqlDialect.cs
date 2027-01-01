@@ -388,12 +388,66 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         {
             throw new ArgumentException("A JSON path needs at least one key.", nameof(path));
         }
+        WriteArrayGuarded(w, writeBase, path, false, () => WriteRawPathAccess(w, writeBase, path, isFinal));
+    }
+
+    /// <summary>
+    /// MySQL reads <c>[0]</c> of a value that is not an array as the value itself, where CEL
+    /// fails, so a read of a path in which a list index has more steps after it is made only
+    /// where each such list is an array: <c>CASE WHEN JSON_TYPE(tree-&gt;'$.rows') = 'ARRAY' THEN
+    /// &lt;read&gt; END</c> (conformance SPEC.md, "A chain after a list index"). A list index
+    /// that is the last step of the read takes no test, unless <paramref name="moreAfter"/> says
+    /// that another step follows <paramref name="path"/>.
+    /// </summary>
+    private static void WriteArrayGuarded(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool moreAfter, Action read)
+    {
+        if (!HasArrayTests(path, moreAfter))
+        {
+            read();
+            return;
+        }
+        w.Append("CASE WHEN ");
+        WriteArrayTests(w, writeBase, path, moreAfter);
+        w.Append(" THEN ");
+        read();
+        w.Append(" END");
+    }
+
+    private static bool HasArrayTests(IReadOnlyList<string> path, bool moreAfter)
+    {
+        for (int i = 0; i < path.Count; i++)
+        {
+            if (IsJsonIndexStep(path[i]) && (moreAfter || i < path.Count - 1)) return true;
+        }
+        return false;
+    }
+
+    // JSON_TYPE(x->'$.rows') = 'ARRAY' AND ..., for each list indexed with a step after it.
+    private static void WriteArrayTests(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool moreAfter)
+    {
+        bool first = true;
+        for (int i = 0; i < path.Count; i++)
+        {
+            if (!IsJsonIndexStep(path[i]) || !(moreAfter || i < path.Count - 1)) continue;
+            if (!first) w.Append(" AND ");
+            first = false;
+            w.Append("JSON_TYPE(");
+            writeBase();
+            if (i > 0)
+            {
+                w.Append("->'$");
+                AppendJsonSteps(w, path.Take(i), EscapeJsonFieldName);
+                w.Append('\'');
+            }
+            w.Append(") = 'ARRAY'");
+        }
+    }
+
+    private static void WriteRawPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
         writeBase();
         w.Append(isFinal ? "->>'$" : "->'$");
-        foreach (string key in path)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(key));
-        }
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
         w.Append('\'');
     }
 
@@ -417,8 +471,12 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
         w.Append("JSON_TYPE(");
-        writeBase();
-        w.Append("->'").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append("') = 'NULL'");
+        WriteArrayGuarded(w, writeBase, path, true, () =>
+        {
+            writeBase();
+            w.Append("->'").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append('\'');
+        });
+        w.Append(") = 'NULL'");
     }
 
     public override void WriteJsonNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
@@ -444,15 +502,55 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override bool CompareAnyOfSubquery => true;
 
-    public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
+    /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
+    public override bool GuardsJsonKeyPresence => true;
+
+    /// <summary><c>JSON_TYPE(x-&gt;'$.a') = 'OBJECT'</c>, <c>JSON_TYPE(x)</c> for the column itself.</summary>
+    public override void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        // Each list the path indexes is tested first, joined with the test of the parent:
+        // JSON_TYPE(tree->'$.rows') = 'ARRAY' AND JSON_TYPE(tree->'$.rows[0].a') = 'OBJECT'.
+        if (HasArrayTests(path, true))
+        {
+            WriteArrayTests(w, writeBase, path, true);
+            w.Append(" AND ");
+        }
+        w.Append("JSON_TYPE(");
+        if (path.Count == 0)
+        {
+            writeBase();
+        }
+        else
+        {
+            WriteRawPathAccess(w, writeBase, path, isFinal: false);
+        }
+        w.Append(") = 'OBJECT'");
+    }
+
+    public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot) =>
+        WriteJsonExtractPath(w, false, pathSegments, writeRoot, parentTested: false);
+
+    /// <summary>
+    /// <c>JSON_CONTAINS_PATH(x, 'one', '$.a.b')</c>, guarded as every read of a path with a list
+    /// index in it is, unless it stands inside the guard of <see cref="WriteJsonIsObject"/>,
+    /// which tests the lists.
+    /// </summary>
+    public override void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot, bool parentTested)
+    {
+        if (parentTested)
+        {
+            WriteContainsPath(w, pathSegments, writeRoot);
+            return;
+        }
+        WriteArrayGuarded(w, writeRoot, pathSegments, false, () => WriteContainsPath(w, pathSegments, writeRoot));
+    }
+
+    private static void WriteContainsPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("JSON_CONTAINS_PATH(");
         writeRoot();
         w.Append(", 'one', '$");
-        foreach (string segment in pathSegments)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(segment));
-        }
+        AppendJsonSteps(w, pathSegments, EscapeJsonFieldName);
         w.Append("')");
     }
 
@@ -808,13 +906,13 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// <summary><c>doc-&gt;&gt;'$.labels[0]'</c>: one path, the index in it.</summary>
     public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
-        writeBase();
-        w.Append("->>'$");
-        foreach (string key in path)
+        WriteArrayGuarded(w, writeBase, path, true, () =>
         {
-            w.Append('.').Append(EscapeJsonFieldName(key));
-        }
-        w.Append('[').Append(index).Append("]'");
+            writeBase();
+            w.Append("->>'$");
+            AppendJsonSteps(w, path, EscapeJsonFieldName);
+            w.Append('[').Append(index).Append("]'");
+        });
     }
 
     /// <summary><c>CAST(x-&gt;&gt;'$.k' AS UNSIGNED)</c>.</summary>

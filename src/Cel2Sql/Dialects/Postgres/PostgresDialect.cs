@@ -260,18 +260,15 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(escapedField).Append('\'');
     }
 
+    /// <summary>
+    /// <c>x-&gt;'k' IS NOT NULL</c>, on json and jsonb alike: <c>x ? 'k'</c> is also true of the
+    /// JSON string <c>"k"</c> and of a list holding it, where CEL fails (conformance SPEC.md,
+    /// "JSON key chains", <c>has()</c> of a JSON null; suite v0.33.0).
+    /// </summary>
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
         writeBase();
-        string escapedField = EscapeJsonFieldName(fieldName);
-        if (isJsonb)
-        {
-            w.Append(" ? '").Append(escapedField).Append('\'');
-        }
-        else
-        {
-            w.Append("->'").Append(escapedField).Append("' IS NOT NULL");
-        }
+        w.Append("->'").Append(EscapeJsonFieldName(fieldName)).Append("' IS NOT NULL");
     }
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
@@ -307,10 +304,7 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     {
         w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
         writeBase();
-        foreach (string key in path)
-        {
-            w.Append("->'").Append(EscapeJsonFieldName(key)).Append('\'');
-        }
+        AppendArrowSteps(w, path);
         w.Append(") = 'null'");
     }
 
@@ -319,11 +313,20 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     {
         w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
         writeBase();
-        foreach (string key in path)
-        {
-            w.Append("->'").Append(EscapeJsonFieldName(key)).Append('\'');
-        }
+        AppendArrowSteps(w, path);
         w.Append("->").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(") = 'null'");
+    }
+
+    /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
+    public override bool GuardsJsonKeyPresence => true;
+
+    /// <summary><c>jsonb_typeof(x-&gt;'a') = 'object'</c>, <c>json_typeof</c> for a json value.</summary>
+    public override void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+        writeBase();
+        AppendArrowSteps(w, path);
+        w.Append(") = 'object'");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
@@ -346,16 +349,16 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
-        if (isJsonb)
+        // After a list index the path is a chain of -> too: -> with an integer reads only an
+        // array, where jsonb_extract_path reads '0' as a key of an object (conformance SPEC.md,
+        // "A chain after a list index").
+        if (isJsonb && !HasJsonIndexStep(pathSegments))
         {
             WriteJsonExtractPath(w, pathSegments, writeRoot);
             return;
         }
         writeRoot();
-        foreach (string segment in pathSegments)
-        {
-            w.Append("->'").Append(EscapeJsonFieldName(segment)).Append('\'');
-        }
+        AppendArrowSteps(w, pathSegments);
         w.Append(" IS NOT NULL");
     }
 
@@ -669,6 +672,22 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     }
 
     // --- Internal helpers ---
+
+    /// <summary>The steps of a path as JSON, one <c>-&gt;</c> each: <c>-&gt;'k'</c> for a key, <c>-&gt;0</c> for a list index.</summary>
+    private static void AppendArrowSteps(StringBuilder w, IReadOnlyList<string> path)
+    {
+        foreach (string step in path)
+        {
+            if (IsJsonIndexStep(step))
+            {
+                w.Append("->").Append(step);
+            }
+            else
+            {
+                w.Append("->'").Append(EscapeJsonFieldName(step)).Append('\'');
+            }
+        }
+    }
 
     private static string EscapeJsonFieldName(string fieldName)
     {

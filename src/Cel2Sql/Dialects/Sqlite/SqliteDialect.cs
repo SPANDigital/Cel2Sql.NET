@@ -357,10 +357,24 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     private static void WriteOnePath(StringBuilder w, IReadOnlyList<string> path)
     {
         w.Append('$');
-        foreach (string key in path)
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
+    }
+
+    /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
+    public override bool GuardsJsonKeyPresence => true;
+
+    /// <summary><c>json_type(x, '$.a') = 'object'</c>, <c>json_type(x)</c> for the column itself.</summary>
+    public override void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        w.Append("json_type(");
+        writeBase();
+        if (path.Count != 0)
         {
-            w.Append('.').Append(EscapeJsonFieldName(key));
+            w.Append(", '");
+            WriteOnePath(w, path);
+            w.Append('\'');
         }
+        w.Append(") = 'object'");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
@@ -368,10 +382,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append("json_type(");
         writeRoot();
         w.Append(", '$");
-        foreach (string segment in pathSegments)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(segment));
-        }
+        AppendJsonSteps(w, pathSegments, EscapeJsonFieldName);
         w.Append("') IS NOT NULL");
     }
 
@@ -938,10 +949,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append("json_extract(");
         writeBase();
         w.Append(", '$");
-        foreach (string key in path)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(key));
-        }
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
         w.Append('[').Append(index).Append("]')");
     }
 
