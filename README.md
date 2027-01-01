@@ -716,6 +716,20 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > the depth limit, `has()` of a key holding JSON null is true, and a key that is not a plain name
 > fails with `invalid-field-name`.
 >
+> Suite v0.33.0 (SPEC.md, "JSON key chains"): the iteration variable of a comprehension over a
+> JSON list of objects is a JSON value, so `v["k"]`, `i["sku"].code` and `v["a"].b` give exactly
+> the SQL of `v.k`, `i.sku.code` and `v.a.b` in every context; an iteration variable over strings
+> stays text, even named after a JSON variable. A list index followed by more steps is one step of
+> the JSON path, kept as JSON (`tree->'rows'->0->'a'->>'b'`, `tree->>'$.rows[0].a.b'`,
+> `JSON_VALUE(tree, '$.rows[0].a.b')`), one level of depth; OpenSearch refuses it. A chain in
+> parentheses gives the SQL of the chain. Away from the top of a condition (`!has()`, or inside
+> any other operator) `has()` of a JSON key is NULL where its parent is not an object, as CEL fails
+> there: `NOT (CASE WHEN jsonb_typeof(tree->'a') = 'object' THEN jsonb_extract_path(tree, 'a', 'b') IS NOT NULL END)`;
+> An index reads only a list: PostgreSQL's `has()` after one is a chain of `->`, and MySQL guards
+> each read after one with `CASE WHEN JSON_TYPE(<list>) = 'ARRAY' THEN ... END`. PostgreSQL's
+> `has()` of one key is `x->'k' IS NOT NULL`. Spark's `has()` of a path reads the parent with
+> `from_json` (after an index, from the element read with `get_json_object`).
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -1058,7 +1072,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.32.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.32.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.33.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.33.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
