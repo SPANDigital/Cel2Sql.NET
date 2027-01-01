@@ -1422,18 +1422,23 @@ internal sealed class Converter
         string? rootName = GetRootIdentName(operand);
         if (rootName != null && IsJSONElementVar(rootName))
         {
-            bool elementIsJsonb = _jsonElementVars[rootName];
-            if (operand.Kind == CelExprKind.Select)
-            {
-                var path = new List<string> { field };
-                CelExprNode root = BuildJSONPathInternal(operand, path);
-                _dialect.WriteJsonExtractPath(_str, elementIsJsonb, path, () => Visit(root));
-            }
-            else
-            {
-                _dialect.WriteJsonExistence(_str, elementIsJsonb, field, () => Visit(operand));
-            }
+            WriteJsonKeyPresence(operand, field, _jsonElementVars[rootName]);
             return;
+        }
+
+        // A key of a JSON variable, or of a key path reached by index below any JSON value
+        // (has(page.a), has(meta["a"].b), has(product.metadata["specs"].k)): the whole path
+        // is probed, as for a JSON column (conformance SPEC.md, "has() on BigQuery and Spark").
+        if (rootName != null && _jsonVariables.Contains(rootName) && !_comprehensionVars.Contains(rootName)
+            || IsJsonKeyStep(operand))
+        {
+            var keys = new List<string>();
+            CelExprNode root = CollectJsonKeyPath(operand, keys);
+            if (IsJsonValueNode(root))
+            {
+                WriteJsonKeyPresence(operand, field, IsJsonbSource(root));
+                return;
+            }
         }
 
         // Check if this is a JSON field
@@ -1466,6 +1471,27 @@ internal sealed class Converter
     }
 
     /// <summary>
+    /// Writes <c>has(operand.field)</c> where <paramref name="operand"/> is a JSON value: the
+    /// dialect's key test for one key, its path probe for a path of two or more (the keys of
+    /// the key steps above <paramref name="field"/>, <see cref="CollectJsonKeyPath"/>).
+    /// </summary>
+    private void WriteJsonKeyPresence(CelExprNode operand, string field, bool isJsonb)
+    {
+        _dialect.ValidateJsonKey(field);
+        var path = new List<string>();
+        CelExprNode root = CollectJsonKeyPath(operand, path);
+        path.Add(field);
+        if (path.Count == 1)
+        {
+            _dialect.WriteJsonExistence(_str, isJsonb, field, () => Visit(root));
+        }
+        else
+        {
+            _dialect.WriteJsonExtractPath(_str, isJsonb, path, () => Visit(root));
+        }
+    }
+
+    /// <summary>
     /// Visits a JSON field access, building the appropriate -> or ->> operator chain.
     /// </summary>
     private void VisitJSONSelect(CelExprNode expr) => VisitJSONSelect(expr, IsJSONTextExtraction(expr));
@@ -1480,13 +1506,7 @@ internal sealed class Converter
     private void VisitJSONSelect(CelExprNode expr, bool isFinal)
     {
         var path = new List<string>();
-        CelExprNode b = expr;
-        while (b.Kind == CelExprKind.Select && ShouldUseJSONPath(b))
-        {
-            path.Insert(0, b.Select().Field);
-            b = b.Select().Operand;
-        }
-        CelExprNode root = b;
+        CelExprNode root = CollectJsonKeyPath(expr, path);
         _jsonAccessSteps += path.Count;
         _dialect.WriteJsonPathAccess(_str, () => Visit(root), path, isFinal);
     }
@@ -2544,7 +2564,7 @@ internal sealed class Converter
         // an int), a JSON variable that holds a list (labels), or a repeated JSON column
         // (product.keywords): suite v0.23.0, SPEC.md "JSON lists", An element compared with a value.
         CelTypeRef? type = GetType(operand);
-        if (operand.Kind == CelExprKind.Select && !operand.Select().TestOnly && ShouldUseJSONPath(operand))
+        if (IsJsonKeyStep(operand))
         {
             return IsListType(type) || type?.Kind == CelTypeKind.Dyn;
         }
@@ -3488,6 +3508,12 @@ internal sealed class Converter
         }
         else
         {
+            // A string key of a JSON value whose type is dyn (product.metadata["specs"]).
+            if (IsJsonKeyStep(expr))
+            {
+                WriteJsonValue(expr, () => VisitJSONSelect(expr));
+                return;
+            }
             // Check for JSON array access
             if (IsJsonListIndex(expr))
             {
@@ -3560,14 +3586,7 @@ internal sealed class Converter
             // elements takes the type of the value it is compared with.
             long idx = index.Constant().Int64Value;
             var path = new List<string>();
-            CelExprNode b = operand;
-            while (b.Kind == CelExprKind.Select && !b.Select().TestOnly && ShouldUseJSONPath(b))
-            {
-                _dialect.ValidateJsonKey(b.Select().Field);
-                path.Insert(0, b.Select().Field);
-                b = b.Select().Operand;
-            }
-            CelExprNode root = b;
+            CelExprNode root = CollectJsonKeyPath(operand, path);
             WriteJsonValue(expr, () =>
             {
                 _jsonAccessSteps += path.Count + 1;
@@ -3653,15 +3672,10 @@ internal sealed class Converter
         {
             string key = index.Constant().StringValue;
             _dialect.ValidateJsonKey(key);
-            // If operand is a JSON field, use JSON access syntax
-            if (ShouldUseJSONPath(operand))
+            // A key of a JSON value: one JSON path with the keys above it, as doc.a.b is.
+            if (IsJsonKeyStep(expr))
             {
-                bool isFinal = IsJSONTextExtraction(expr);
-                WriteJsonValue(expr, () =>
-                {
-                    _jsonAccessSteps++;
-                    _dialect.WriteJsonFieldAccess(_str, () => Visit(operand), key, isFinal);
-                });
+                WriteJsonValue(expr, () => VisitJSONSelect(expr));
                 return;
             }
         }
@@ -4025,14 +4039,7 @@ internal sealed class Converter
             CelExprNode index = b.Call().Args[1];
             CheckConstantListIndex(index);
             long idx = index.Constant().Int64Value;
-            CelExprNode list = b.Call().Args[0];
-            while (list.Kind == CelExprKind.Select && !list.Select().TestOnly && ShouldUseJSONPath(list))
-            {
-                _dialect.ValidateJsonKey(list.Select().Field);
-                path.Insert(0, list.Select().Field);
-                list = list.Select().Operand;
-            }
-            CelExprNode listRoot = list;
+            CelExprNode listRoot = CollectJsonKeyPath(b.Call().Args[0], path);
             // json or jsonb by the list's own source: a schema field resolves from the select
             // chain of the list, not from the index call (product.aliases is json).
             if (nullWhenMissing)
@@ -4045,25 +4052,7 @@ internal sealed class Converter
             }
             return;
         }
-        if (b.Kind == CelExprKind.Call)
-        {
-            // m["k"]
-            path.Add(b.Call().Args[1].Constant().StringValue);
-            b = b.Call().Args[0];
-        }
-        else
-        {
-            while (b.Kind == CelExprKind.Select && ShouldUseJSONPath(b))
-            {
-                path.Insert(0, b.Select().Field);
-                b = b.Select().Operand;
-            }
-        }
-        foreach (string key in path)
-        {
-            _dialect.ValidateJsonKey(key);
-        }
-        CelExprNode root = b;
+        CelExprNode root = CollectJsonKeyPath(b, path);
         if (nullWhenMissing)
         {
             _dialect.WriteJsonNullTestNullWhenMissing(_str, IsJsonbSource(value), () => Visit(root), path);
@@ -6683,7 +6672,10 @@ internal sealed class Converter
         return IsJsonbSource(range);
     }
 
-    /// <summary>Whether <paramref name="expr"/> selects a field of the variable <paramref name="name"/>, <c>name.f</c>, anywhere in it.</summary>
+    /// <summary>
+    /// Whether <paramref name="expr"/> selects a field of the variable <paramref name="name"/>,
+    /// <c>name.f</c> or by a string index <c>name["f"]</c>, anywhere in it.
+    /// </summary>
     private static bool SelectsFieldOf(CelExprNode expr, string name)
     {
         switch (expr.Kind)
@@ -6700,6 +6692,11 @@ internal sealed class Converter
             case CelExprKind.Call:
             {
                 CelCallNode call = expr.Call();
+                if (call.Function == INDEX && call.Args.Count == 2 && IsStringLiteral(call.Args[1])
+                    && call.Args[0].Kind == CelExprKind.Ident && call.Args[0].Ident().Name == name)
+                {
+                    return true;
+                }
                 if (call.Target != null && SelectsFieldOf(call.Target, name))
                 {
                     return true;
@@ -7856,9 +7853,12 @@ internal sealed class Converter
         if (_schemas == null || _schemas.Count == 0) return false;
         if (expr.Kind != CelExprKind.Select) return false;
 
-        // A step into JSON: the operand is the JSON column itself or a value inside it.
-        // table.column is the column, not a key of a JSON value called table.
-        return IsSchemaJSONValue(expr.Select().Operand);
+        // A step into JSON: the operand is the JSON column itself or a value inside it,
+        // reached by fields or by a string index (product.metadata["specs"].k). table.column
+        // is the column, not a key of a JSON value called table.
+        CelExprNode operand = expr.Select().Operand;
+        return IsSchemaJSONValue(operand)
+            || (operand.Kind == CelExprKind.Call && IsJsonKeyStep(operand));
     }
 
     /// <summary>
@@ -8000,6 +8000,77 @@ internal sealed class Converter
         {
             return asText ? "json_array_elements_text" : "json_array_elements";
         }
+    }
+
+    /// <summary>
+    /// True for one key step into a JSON value: a field (<c>doc.a</c>) where
+    /// <see cref="ShouldUseJSONPath"/> holds, or a constant string index (<c>doc["a"]</c>) whose
+    /// operand is a JSON value (<see cref="IsJsonValueNode"/>). Chains of either, in any mix
+    /// (<c>doc.a["b"]</c>, <c>doc["a"].b</c>), are one JSON path
+    /// (<see cref="CollectJsonKeyPath"/>), written as the field form <c>doc.a.b</c> is.
+    /// </summary>
+    private bool IsJsonKeyStep(CelExprNode expr)
+    {
+        if (expr.Kind == CelExprKind.Select)
+        {
+            return !expr.Select().TestOnly && ShouldUseJSONPath(expr);
+        }
+        if (expr.Kind == CelExprKind.Call && expr.Call().Function == INDEX && expr.Call().Args.Count == 2
+            && IsStringLiteral(expr.Call().Args[1]))
+        {
+            return IsJsonValueNode(expr.Call().Args[0]);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True for an expression whose value is JSON: a JSON variable or JSON element, a JSON
+    /// column of the schema, or a key step below one (<see cref="IsJsonKeyStep"/>).
+    /// </summary>
+    private bool IsJsonValueNode(CelExprNode expr)
+    {
+        // ShouldUseJSONPath holds for a JSON variable or element itself and anything indexed
+        // from one; IsSchemaJSONValue for a schema JSON column and fields below it. A chain of
+        // steps is walked without recursion so that its cost stays linear.
+        CelExprNode cur = expr;
+        while (true)
+        {
+            if (ShouldUseJSONPath(cur) || IsSchemaJSONValue(cur)) return true;
+            if (cur.Kind == CelExprKind.Call && cur.Call().Function == INDEX && cur.Call().Args.Count == 2
+                && IsStringLiteral(cur.Call().Args[1]))
+            {
+                cur = cur.Call().Args[0];
+                continue;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Collects the keys of the chain of JSON key steps ending at <paramref name="expr"/> into
+    /// <paramref name="path"/> (outermost last), each checked with
+    /// <see cref="IDialect.ValidateJsonKey"/>, and returns the JSON value they start from.
+    /// </summary>
+    private CelExprNode CollectJsonKeyPath(CelExprNode expr, List<string> path)
+    {
+        CelExprNode b = expr;
+        while (IsJsonKeyStep(b))
+        {
+            string key;
+            if (b.Kind == CelExprKind.Select)
+            {
+                key = b.Select().Field;
+                b = b.Select().Operand;
+            }
+            else
+            {
+                key = b.Call().Args[1].Constant().StringValue;
+                b = b.Call().Args[0];
+            }
+            _dialect.ValidateJsonKey(key);
+            path.Insert(0, key);
+        }
+        return b;
     }
 
     /// <summary>

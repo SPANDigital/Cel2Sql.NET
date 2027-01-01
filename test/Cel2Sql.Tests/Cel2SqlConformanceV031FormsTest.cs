@@ -29,35 +29,196 @@ public class Cel2SqlConformanceV031FormsTest
         Cel2SqlConverter.Convert(ConformanceEnvironments.Build(Default, false).Compile(cel),
             ConformanceEnvironments.Options(Default, new OpenSearchDialect()));
 
-    public static TheoryData<string, string> KeysOnEverySqlDialect()
+    private static readonly CelEnvironment MetaEnv = CelEnvironment.NewBuilder()
+        .AddVariable("meta", CelVarType.Map(CelVarType.String, CelVarType.Map(CelVarType.String, CelVarType.String)))
+        .Build();
+
+    private static string ConvertIn(string cel, string dialect)
     {
-        var data = new TheoryData<string, string>();
-        string[] forms =
+        Cel2Sql.Dialects.IDialect d = dialect == "OpenSearch" ? new OpenSearchDialect() : TestDialects.Get(dialect);
+        if (cel.Contains("product.", StringComparison.Ordinal))
         {
-            "page[\"select\"] == \"yes\"",
-            "page.select == \"yes\"",
-            "has(page.select)",
-            "product.metadata[\"select\"][\"user\"] == \"yes\"",
-            "product.metadata.user[\"select\"] == \"yes\"",
-            "has(product.metadata.select.user)",
-            "product.items.exists(i, i[\"select\"] == \"yes\")",
-            "product.items.exists(i, i.select == \"yes\")",
-        };
-        foreach (string d in TestDialects.Available)
-        {
-            foreach (string f in forms)
-            {
-                data.Add(d, f);
-            }
+            return Cel2SqlConverter.Convert(ConformanceEnvironments.Build(Product, false).Compile(cel),
+                ConformanceEnvironments.Options(Product, d));
         }
-        return data;
+        if (cel.Contains("meta", StringComparison.Ordinal))
+        {
+            return Cel2SqlConverter.Convert(MetaEnv.Compile(cel), o => o.WithDialect(d).WithJsonVariables("meta"));
+        }
+        SuiteEnvironment env = Default;
+        return Cel2SqlConverter.Convert(ConformanceEnvironments.Build(env, false).Compile(cel),
+            ConformanceEnvironments.Options(env, d));
     }
 
-    [Theory]
-    [MemberData(nameof(KeysOnEverySqlDialect))]
-    public void AReservedWordAsAJsonKeyConverts(string dialect, string cel)
+    /// <summary>
+    /// A reserved word as a JSON key, read as a field, by index, in a nested path, in a mix of
+    /// both (doc.a["b"], doc["a"].b), under has(), and on a comprehension's element: on the six
+    /// SQL dialects one JSON path, as the field form doc.a.b is, with the key inside it; on
+    /// OpenSearch a bare path, where a key on its list fails. "ERR x" is a failure whose details
+    /// hold x. page and meta are JSON variables (jsonb), product.metadata a jsonb column.
+    /// Every SQL here was run on PostgreSQL 17, MySQL 8.4, SQLite 3.51 and DuckDB 1.4.5, 1.5.6
+    /// and 2.0.0 against a nested document.
+    /// </summary>
+    public static TheoryData<string, string, string> JsonKeyForms() => new()
     {
-        Convert(cel, dialect).Should().Contain("select");
+        // page["select"] == "yes"
+        { "PostgreSQL", "page[\"select\"] == \"yes\"", "page->>'select' = 'yes'" },
+        { "MySQL", "page[\"select\"] == \"yes\"", "page->>'$.select' = 'yes'" },
+        { "SQLite", "page[\"select\"] == \"yes\"", "json_extract(page, '$.select') = 'yes'" },
+        { "DuckDB", "page[\"select\"] == \"yes\"", "page->>'select' = 'yes'" },
+        { "BigQuery", "page[\"select\"] == \"yes\"", "JSON_VALUE(page, '$.select') = 'yes'" },
+        { "Spark", "page[\"select\"] == \"yes\"", "get_json_object(page, '$.select') = 'yes'" },
+        { "OpenSearch", "page[\"select\"] == \"yes\"", "ERR reserved" },
+        // page.select == "yes"
+        { "PostgreSQL", "page.select == \"yes\"", "page->>'select' = 'yes'" },
+        { "MySQL", "page.select == \"yes\"", "page->>'$.select' = 'yes'" },
+        { "SQLite", "page.select == \"yes\"", "json_extract(page, '$.select') = 'yes'" },
+        { "DuckDB", "page.select == \"yes\"", "page->>'select' = 'yes'" },
+        { "BigQuery", "page.select == \"yes\"", "JSON_VALUE(page, '$.select') = 'yes'" },
+        { "Spark", "page.select == \"yes\"", "get_json_object(page, '$.select') = 'yes'" },
+        { "OpenSearch", "page.select == \"yes\"", "ERR reserved" },
+        // has(page.select)
+        { "PostgreSQL", "has(page.select)", "page ? 'select'" },
+        { "MySQL", "has(page.select)", "JSON_CONTAINS_PATH(page, 'one', '$.select')" },
+        { "SQLite", "has(page.select)", "json_type(page, '$.select') IS NOT NULL" },
+        { "DuckDB", "has(page.select)", "json_exists(page, '$.select')" },
+        { "BigQuery", "has(page.select)", "JSON_QUERY(page, '$.select') IS NOT NULL" },
+        { "Spark", "has(page.select)", "array_contains(json_object_keys(page), 'select')" },
+        { "OpenSearch", "has(page.select)", "ERR not supported" },
+        // has(page.a)
+        { "PostgreSQL", "has(page.a)", "page ? 'a'" },
+        { "MySQL", "has(page.a)", "JSON_CONTAINS_PATH(page, 'one', '$.a')" },
+        { "SQLite", "has(page.a)", "json_type(page, '$.a') IS NOT NULL" },
+        { "DuckDB", "has(page.a)", "json_exists(page, '$.a')" },
+        { "BigQuery", "has(page.a)", "JSON_QUERY(page, '$.a') IS NOT NULL" },
+        { "Spark", "has(page.a)", "array_contains(json_object_keys(page), 'a')" },
+        { "OpenSearch", "has(page.a)", "ERR not supported" },
+        // meta["select"]["user"] == "yes"
+        { "PostgreSQL", "meta[\"select\"][\"user\"] == \"yes\"", "meta->'select'->>'user' = 'yes'" },
+        { "MySQL", "meta[\"select\"][\"user\"] == \"yes\"", "meta->>'$.select.user' = 'yes'" },
+        { "SQLite", "meta[\"select\"][\"user\"] == \"yes\"", "json_extract(meta, '$.select.user') = 'yes'" },
+        { "DuckDB", "meta[\"select\"][\"user\"] == \"yes\"", "(meta->'select'->>'user') = 'yes'" },
+        { "BigQuery", "meta[\"select\"][\"user\"] == \"yes\"", "JSON_VALUE(JSON_QUERY(meta, '$.select'), '$.user') = 'yes'" },
+        { "Spark", "meta[\"select\"][\"user\"] == \"yes\"", "get_json_object(meta, '$.select.user') = 'yes'" },
+        { "OpenSearch", "meta[\"select\"][\"user\"] == \"yes\"", "ERR reserved" },
+        // meta.select["user"] == "yes"
+        { "PostgreSQL", "meta.select[\"user\"] == \"yes\"", "meta->'select'->>'user' = 'yes'" },
+        { "MySQL", "meta.select[\"user\"] == \"yes\"", "meta->>'$.select.user' = 'yes'" },
+        { "SQLite", "meta.select[\"user\"] == \"yes\"", "json_extract(meta, '$.select.user') = 'yes'" },
+        { "DuckDB", "meta.select[\"user\"] == \"yes\"", "(meta->'select'->>'user') = 'yes'" },
+        { "BigQuery", "meta.select[\"user\"] == \"yes\"", "JSON_VALUE(JSON_QUERY(meta, '$.select'), '$.user') = 'yes'" },
+        { "Spark", "meta.select[\"user\"] == \"yes\"", "get_json_object(meta, '$.select.user') = 'yes'" },
+        { "OpenSearch", "meta.select[\"user\"] == \"yes\"", "ERR reserved" },
+        // meta["select"].user == "yes"
+        { "PostgreSQL", "meta[\"select\"].user == \"yes\"", "meta->'select'->>'user' = 'yes'" },
+        { "MySQL", "meta[\"select\"].user == \"yes\"", "meta->>'$.select.user' = 'yes'" },
+        { "SQLite", "meta[\"select\"].user == \"yes\"", "json_extract(meta, '$.select.user') = 'yes'" },
+        { "DuckDB", "meta[\"select\"].user == \"yes\"", "(meta->'select'->>'user') = 'yes'" },
+        { "BigQuery", "meta[\"select\"].user == \"yes\"", "JSON_VALUE(JSON_QUERY(meta, '$.select'), '$.user') = 'yes'" },
+        { "Spark", "meta[\"select\"].user == \"yes\"", "get_json_object(meta, '$.select.user') = 'yes'" },
+        { "OpenSearch", "meta[\"select\"].user == \"yes\"", "ERR reserved" },
+        // has(meta["select"].user)
+        { "PostgreSQL", "has(meta[\"select\"].user)", "jsonb_extract_path(meta, 'select', 'user') IS NOT NULL" },
+        { "MySQL", "has(meta[\"select\"].user)", "JSON_CONTAINS_PATH(meta, 'one', '$.select.user')" },
+        { "SQLite", "has(meta[\"select\"].user)", "json_type(meta, '$.select.user') IS NOT NULL" },
+        { "DuckDB", "has(meta[\"select\"].user)", "json_exists(meta, '$.select.user')" },
+        { "BigQuery", "has(meta[\"select\"].user)", "JSON_QUERY(meta, '$.select.user') IS NOT NULL" },
+        { "Spark", "has(meta[\"select\"].user)", "array_contains(json_object_keys(get_json_object(meta, '$.select')), 'user')" },
+        { "OpenSearch", "has(meta[\"select\"].user)", "ERR not supported" },
+        // has(meta.select.user)
+        { "PostgreSQL", "has(meta.select.user)", "jsonb_extract_path(meta, 'select', 'user') IS NOT NULL" },
+        { "MySQL", "has(meta.select.user)", "JSON_CONTAINS_PATH(meta, 'one', '$.select.user')" },
+        { "SQLite", "has(meta.select.user)", "json_type(meta, '$.select.user') IS NOT NULL" },
+        { "DuckDB", "has(meta.select.user)", "json_exists(meta, '$.select.user')" },
+        { "BigQuery", "has(meta.select.user)", "JSON_QUERY(meta, '$.select.user') IS NOT NULL" },
+        { "Spark", "has(meta.select.user)", "array_contains(json_object_keys(get_json_object(meta, '$.select')), 'user')" },
+        { "OpenSearch", "has(meta.select.user)", "ERR not supported" },
+        // product.metadata["select"]["user"] == "yes"
+        { "PostgreSQL", "product.metadata[\"select\"][\"user\"] == \"yes\"", "product.metadata->'select'->>'user' = 'yes'" },
+        { "MySQL", "product.metadata[\"select\"][\"user\"] == \"yes\"", "product.metadata->>'$.select.user' = 'yes'" },
+        { "SQLite", "product.metadata[\"select\"][\"user\"] == \"yes\"", "json_extract(product.metadata, '$.select.user') = 'yes'" },
+        { "DuckDB", "product.metadata[\"select\"][\"user\"] == \"yes\"", "(product.metadata->'select'->>'user') = 'yes'" },
+        { "BigQuery", "product.metadata[\"select\"][\"user\"] == \"yes\"", "JSON_VALUE(JSON_QUERY(product.metadata, '$.select'), '$.user') = 'yes'" },
+        { "Spark", "product.metadata[\"select\"][\"user\"] == \"yes\"", "get_json_object(product.metadata, '$.select.user') = 'yes'" },
+        { "OpenSearch", "product.metadata[\"select\"][\"user\"] == \"yes\"", "ERR reserved" },
+        // product.metadata.user["select"] == "yes"
+        { "PostgreSQL", "product.metadata.user[\"select\"] == \"yes\"", "product.metadata->'user'->>'select' = 'yes'" },
+        { "MySQL", "product.metadata.user[\"select\"] == \"yes\"", "product.metadata->>'$.user.select' = 'yes'" },
+        { "SQLite", "product.metadata.user[\"select\"] == \"yes\"", "json_extract(product.metadata, '$.user.select') = 'yes'" },
+        { "DuckDB", "product.metadata.user[\"select\"] == \"yes\"", "(product.metadata->'user'->>'select') = 'yes'" },
+        { "BigQuery", "product.metadata.user[\"select\"] == \"yes\"", "JSON_VALUE(JSON_QUERY(product.metadata, '$.user'), '$.select') = 'yes'" },
+        { "Spark", "product.metadata.user[\"select\"] == \"yes\"", "get_json_object(product.metadata, '$.user.select') = 'yes'" },
+        { "OpenSearch", "product.metadata.user[\"select\"] == \"yes\"", "ERR reserved" },
+        // product.metadata["specs"].lateral == "no"
+        { "PostgreSQL", "product.metadata[\"specs\"].lateral == \"no\"", "product.metadata->'specs'->>'lateral' = 'no'" },
+        { "MySQL", "product.metadata[\"specs\"].lateral == \"no\"", "product.metadata->>'$.specs.lateral' = 'no'" },
+        { "SQLite", "product.metadata[\"specs\"].lateral == \"no\"", "json_extract(product.metadata, '$.specs.lateral') = 'no'" },
+        { "DuckDB", "product.metadata[\"specs\"].lateral == \"no\"", "(product.metadata->'specs'->>'lateral') = 'no'" },
+        { "BigQuery", "product.metadata[\"specs\"].lateral == \"no\"", "JSON_VALUE(JSON_QUERY(product.metadata, '$.specs'), '$.lateral') = 'no'" },
+        { "Spark", "product.metadata[\"specs\"].lateral == \"no\"", "get_json_object(product.metadata, '$.specs.lateral') = 'no'" },
+        { "OpenSearch", "product.metadata[\"specs\"].lateral == \"no\"", "product.metadata.specs.lateral = 'no'" },
+        // product.metadata["specs"]["lateral"] == "no"
+        { "PostgreSQL", "product.metadata[\"specs\"][\"lateral\"] == \"no\"", "product.metadata->'specs'->>'lateral' = 'no'" },
+        { "MySQL", "product.metadata[\"specs\"][\"lateral\"] == \"no\"", "product.metadata->>'$.specs.lateral' = 'no'" },
+        { "SQLite", "product.metadata[\"specs\"][\"lateral\"] == \"no\"", "json_extract(product.metadata, '$.specs.lateral') = 'no'" },
+        { "DuckDB", "product.metadata[\"specs\"][\"lateral\"] == \"no\"", "(product.metadata->'specs'->>'lateral') = 'no'" },
+        { "BigQuery", "product.metadata[\"specs\"][\"lateral\"] == \"no\"", "JSON_VALUE(JSON_QUERY(product.metadata, '$.specs'), '$.lateral') = 'no'" },
+        { "Spark", "product.metadata[\"specs\"][\"lateral\"] == \"no\"", "get_json_object(product.metadata, '$.specs.lateral') = 'no'" },
+        { "OpenSearch", "product.metadata[\"specs\"][\"lateral\"] == \"no\"", "product.metadata.specs.lateral = 'no'" },
+        // has(product.metadata.select.user)
+        { "PostgreSQL", "has(product.metadata.select.user)", "jsonb_extract_path(product.metadata, 'select', 'user') IS NOT NULL" },
+        { "MySQL", "has(product.metadata.select.user)", "JSON_CONTAINS_PATH(product.metadata, 'one', '$.select.user')" },
+        { "SQLite", "has(product.metadata.select.user)", "json_type(product.metadata, '$.select.user') IS NOT NULL" },
+        { "DuckDB", "has(product.metadata.select.user)", "json_exists(product.metadata, '$.select.user')" },
+        { "BigQuery", "has(product.metadata.select.user)", "JSON_QUERY(product.metadata, '$.select.user') IS NOT NULL" },
+        { "Spark", "has(product.metadata.select.user)", "array_contains(json_object_keys(get_json_object(product.metadata, '$.select')), 'user')" },
+        { "OpenSearch", "has(product.metadata.select.user)", "ERR not supported" },
+        // has(product.metadata["specs"].lateral)
+        { "PostgreSQL", "has(product.metadata[\"specs\"].lateral)", "jsonb_extract_path(product.metadata, 'specs', 'lateral') IS NOT NULL" },
+        { "MySQL", "has(product.metadata[\"specs\"].lateral)", "JSON_CONTAINS_PATH(product.metadata, 'one', '$.specs.lateral')" },
+        { "SQLite", "has(product.metadata[\"specs\"].lateral)", "json_type(product.metadata, '$.specs.lateral') IS NOT NULL" },
+        { "DuckDB", "has(product.metadata[\"specs\"].lateral)", "json_exists(product.metadata, '$.specs.lateral')" },
+        { "BigQuery", "has(product.metadata[\"specs\"].lateral)", "JSON_QUERY(product.metadata, '$.specs.lateral') IS NOT NULL" },
+        { "Spark", "has(product.metadata[\"specs\"].lateral)", "array_contains(json_object_keys(get_json_object(product.metadata, '$.specs')), 'lateral')" },
+        { "OpenSearch", "has(product.metadata[\"specs\"].lateral)", "ERR not supported" },
+        // product.items.exists(i, i["select"] == "yes")
+        { "PostgreSQL", "product.items.exists(i, i[\"select\"] == \"yes\")", "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->>'select' = 'yes')" },
+        { "MySQL", "product.items.exists(i, i[\"select\"] == \"yes\")", "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE i.value->>'$.select' = 'yes') > 0" },
+        { "SQLite", "product.items.exists(i, i[\"select\"] == \"yes\")", "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_extract(i.value, '$.select') = 'yes')" },
+        { "DuckDB", "product.items.exists(i, i[\"select\"] == \"yes\")", "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE i->>'select' = 'yes')" },
+        { "BigQuery", "product.items.exists(i, i[\"select\"] == \"yes\")", "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(product.items)) AS i WHERE JSON_VALUE(i, '$.select') = 'yes')" },
+        { "Spark", "product.items.exists(i, i[\"select\"] == \"yes\")", "exists(from_json(product.items, 'ARRAY<STRING>'), i -> get_json_object(i, '$.select') = 'yes')" },
+        { "OpenSearch", "product.items.exists(i, i[\"select\"] == \"yes\")", "ERR not supported" },
+        // product.items.exists(i, i.select == "yes")
+        { "PostgreSQL", "product.items.exists(i, i.select == \"yes\")", "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->>'select' = 'yes')" },
+        { "MySQL", "product.items.exists(i, i.select == \"yes\")", "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE i.value->>'$.select' = 'yes') > 0" },
+        { "SQLite", "product.items.exists(i, i.select == \"yes\")", "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_extract(i.value, '$.select') = 'yes')" },
+        { "DuckDB", "product.items.exists(i, i.select == \"yes\")", "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE i->>'select' = 'yes')" },
+        { "BigQuery", "product.items.exists(i, i.select == \"yes\")", "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(product.items)) AS i WHERE JSON_VALUE(i, '$.select') = 'yes')" },
+        { "Spark", "product.items.exists(i, i.select == \"yes\")", "exists(from_json(product.items, 'ARRAY<STRING>'), i -> get_json_object(i, '$.select') = 'yes')" },
+        { "OpenSearch", "product.items.exists(i, i.select == \"yes\")", "ERR reserved" },
+        // product.items.exists(i, has(i["sku"].select))
+        { "PostgreSQL", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE jsonb_extract_path(i, 'sku', 'select') IS NOT NULL)" },
+        { "MySQL", "product.items.exists(i, has(i[\"sku\"].select))", "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE JSON_CONTAINS_PATH(i.value, 'one', '$.sku.select')) > 0" },
+        { "SQLite", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_type(i.value, '$.sku.select') IS NOT NULL)" },
+        { "DuckDB", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE json_exists(i, '$.sku.select'))" },
+        { "BigQuery", "product.items.exists(i, has(i[\"sku\"].select))", "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(product.items)) AS i WHERE JSON_QUERY(i, '$.sku.select') IS NOT NULL)" },
+        { "Spark", "product.items.exists(i, has(i[\"sku\"].select))", "exists(from_json(product.items, 'ARRAY<STRING>'), i -> array_contains(json_object_keys(get_json_object(i, '$.sku')), 'select'))" },
+        { "OpenSearch", "product.items.exists(i, has(i[\"sku\"].select))", "ERR not supported" },
+    };
+
+    [Theory]
+    [MemberData(nameof(JsonKeyForms))]
+    public void AJsonKeyIsOneQuotedPath(string dialect, string cel, string expected)
+    {
+        if (expected.StartsWith("ERR ", StringComparison.Ordinal))
+        {
+            Action convert = () => ConvertIn(cel, dialect);
+            convert.Should().Throw<ConversionException>()
+                .Which.InternalDetails.Should().Contain(expected.Substring(4));
+            return;
+        }
+        ConvertIn(cel, dialect).Should().Be(expected);
     }
 
     [Theory]
@@ -81,14 +242,15 @@ public class Cel2SqlConformanceV031FormsTest
     }
 
     [Theory]
-    [InlineData(TestDialects.PostgreSql)]
-    [InlineData(TestDialects.MySql)]
-    [InlineData(TestDialects.BigQuery)]
-    public void AJsonKeyMeetsNoColumnNameLimit(string dialect)
+    [InlineData(TestDialects.PostgreSql, "page->>'{0}' = 'yes'")]
+    [InlineData(TestDialects.MySql, "page->>'$.{0}' = 'yes'")]
+    [InlineData(TestDialects.BigQuery, "JSON_VALUE(page, '$.{0}') = 'yes'")]
+    public void AJsonKeyMeetsNoColumnNameLimit(string dialect, string form)
     {
         string key = "k" + new string('y', 399);
-        Convert("page." + key + " == \"yes\"", dialect).Should().Contain(key);
-        Convert("page[\"" + key + "\"] == \"yes\"", dialect).Should().Contain(key);
+        string expected = string.Format(System.Globalization.CultureInfo.InvariantCulture, form, key);
+        Convert("page." + key + " == \"yes\"", dialect).Should().Be(expected);
+        Convert("page[\"" + key + "\"] == \"yes\"", dialect).Should().Be(expected);
     }
 
     private static Action ConvertColumn(int length, Cel2Sql.Dialects.IDialect dialect)
