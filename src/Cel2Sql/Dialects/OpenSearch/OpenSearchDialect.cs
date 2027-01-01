@@ -826,6 +826,9 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     protected override void WriteJsonIndexStep(StringBuilder w, SqlWriter writeBase, string index, bool isFinal) =>
         throw Unsupported("list index");
 
+    /// <summary>OpenSearch has no list index, so no index that reads nothing either.</summary>
+    public override void WriteJsonNothingRead(StringBuilder w) => throw Unsupported("list index");
+
     /// <summary>OpenSearch has no list index.</summary>
     public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index) =>
         throw Unsupported("list index");

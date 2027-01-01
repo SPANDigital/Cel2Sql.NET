@@ -265,6 +265,27 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     /// JSON string <c>"k"</c> and of a list holding it, where CEL fails (conformance SPEC.md,
     /// "JSON key chains", <c>has()</c> of a JSON null; suite v0.33.0).
     /// </summary>
+    /// <summary>
+    /// <c>CASE jsonb_typeof(X) WHEN 'array' THEN ... WHEN 'object' THEN X-&gt;'q' IS NOT NULL END</c>,
+    /// <c>json_typeof</c> for a <c>json</c> value: <c>-&gt;</c> reads a key of an object only, and
+    /// is the JSON value null for a key holding JSON null.
+    /// </summary>
+    public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
+        WriteJsonTypeCase(w, () =>
+        {
+            w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+            writeJson();
+            w.Append(')');
+        }, "array", "object", writeListForm, () =>
+        {
+            writeJson();
+            w.Append("->");
+            writeKey();
+            w.Append(" IS NOT NULL");
+        }, mapOnly, coalesce);
+
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
         writeBase();
@@ -308,13 +329,100 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'null'");
     }
 
-    /// <summary><c>jsonb_typeof(x-&gt;'k'-&gt;0) = 'null'</c>, <c>json_typeof</c> for a json value.</summary>
+    /// <summary>
+    /// <c>jsonb_typeof(x-&gt;'k'-&gt;0) = 'null'</c>, <c>json_typeof</c> for a json value, the read
+    /// guarded as <see cref="WriteJsonIndexGuarded"/> guards it.
+    /// </summary>
     public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
         w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
-        writeBase();
-        AppendArrowSteps(w, path);
-        w.Append("->").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(") = 'null'");
+        var full = new List<string>(path) { JsonIndexStep(index) };
+        WriteJsonIndexGuarded(w, isJsonb, writeBase, full, () =>
+        {
+            writeBase();
+            AppendArrowSteps(w, full);
+        });
+        w.Append(") = 'null'");
+    }
+
+    /// <summary><c>jsonb_typeof(X) = 'null'</c>, <c>json_typeof</c> for a json value.</summary>
+    public override void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+        writeJson();
+        w.Append(") = 'null'");
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN i BETWEEN 0 AND 2147483647 THEN CAST(i AS INTEGER) END</c>: <c>-&gt;</c> of
+    /// <c>jsonb</c> takes an int4, and <c>jsonb -&gt; bigint</c> does not exist (16 and 17).
+    /// </summary>
+    public override void WriteJsonIndexOfInt(StringBuilder w, SqlWriter writeIndex)
+    {
+        w.Append("CASE WHEN ");
+        writeIndex();
+        w.Append(" BETWEEN 0 AND 2147483647 THEN CAST(");
+        writeIndex();
+        w.Append(" AS INTEGER) END");
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN jsonb_typeof(tree-&gt;'n') = 'number' THEN CASE WHEN (tree-&gt;&gt;'n')::numeric
+    /// BETWEEN 0 AND 2147483647 AND ... THEN CAST((tree-&gt;&gt;'n')::numeric AS INTEGER) END END</c>.
+    /// </summary>
+    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonIndexOfNumber(w, () =>
+        {
+            w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+            writeBase();
+            AppendArrowSteps(w, path);
+            w.Append(") = 'number'");
+        }, () =>
+        {
+            w.Append('(');
+            WriteJsonPathAccess(w, writeBase, path, isFinal: true);
+            w.Append(")::numeric");
+        }, "INTEGER");
+
+    /// <summary>The null test of the whole path, the read guarded as <see cref="WriteJsonIndexGuarded"/> guards it.</summary>
+    public override void WriteJsonIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, bool nullWhenMissing)
+    {
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+        WriteJsonIndexGuarded(w, isJsonb, writeBase, path, () =>
+        {
+            writeBase();
+            AppendArrowSteps(w, path);
+        });
+        w.Append(") = 'null'");
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN jsonb_typeof(doc-&gt;'labels') = 'array' THEN &lt;read&gt; END</c>, a test for
+    /// each list indexed by a step that is the last of the path or is followed by another index:
+    /// <c>-&gt;</c> and <c>-&gt;&gt;</c> of <c>jsonb</c> with an integer read a scalar as a list of
+    /// one, <c>'"x"'::jsonb-&gt;&gt;0</c> is <c>x</c>, where a key after the index finds nothing
+    /// in a scalar (16 and 17). The <c>-&gt;</c> of <c>json</c> gives NULL for a scalar, and a
+    /// <c>json</c> value takes no test (conformance SPEC.md, "JSON key chains").
+    /// </summary>
+    public override void WriteJsonIndexGuarded(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, SqlWriter read)
+    {
+        bool any = false;
+        if (isJsonb)
+        {
+            for (int i = 0; i < path.Count; i++)
+            {
+                if (!IsJsonIndexStep(path[i]) || (i + 1 < path.Count && !IsJsonIndexStep(path[i + 1]))) continue;
+                w.Append(any ? " AND " : "CASE WHEN ");
+                any = true;
+                w.Append("jsonb_typeof(");
+                writeBase();
+                AppendArrowSteps(w, path.Take(i).ToList());
+                w.Append(") = 'array'");
+            }
+        }
+        if (any) w.Append(" THEN ");
+        read();
+        if (any) w.Append(" END");
     }
 
     /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
@@ -680,7 +788,7 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         {
             if (IsJsonIndexStep(step))
             {
-                w.Append("->").Append(IndexDigits(step));
+                AppendArrowIndex(w, step, isFinal: false);
             }
             else
             {
@@ -740,4 +848,9 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         WriteJsonListAsArray(w, isJsonb, writeJson);
         w.Append(isDouble ? " AS DOUBLE PRECISION[])" : " AS BIGINT[])");
     }
+
+    /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
+    public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append(iterVar).Append(" #>> '{}'");
+
 }

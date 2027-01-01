@@ -105,17 +105,19 @@ public class Cel2SqlV033ReviewTest
     // --- Forms ----------------------------------------------------------------------------
 
     [Theory]
-    // A list index followed by another is one path, never an index into text.
-    [InlineData(TestDialects.PostgreSql, "tree.rows[0][1] == \"q\"", "tree->'rows'->0->>1 = 'q'")]
+    // A list index followed by another is one path, never an index into text; on PostgreSQL's
+    // jsonb and on MySQL each list is read only where it is an array (suite v0.34.0).
+    [InlineData(TestDialects.PostgreSql, "tree.rows[0][1] == \"q\"",
+        "CASE WHEN jsonb_typeof(tree->'rows') = 'array' AND jsonb_typeof(tree->'rows'->0) = 'array' THEN tree->'rows'->0->>1 END = 'q'")]
     [InlineData(TestDialects.PostgreSql, "product.tree_json.rows[0][1] == \"q\"", "product.tree_json->'rows'->0->>1 = 'q'")]
     [InlineData(TestDialects.DuckDb, "tree.rows[0][1][2] == \"q\"", "(tree->'rows'->0->1->>2) = 'q'")]
     [InlineData(TestDialects.MySql, "tree.rows[0][1] == \"q\"",
-        "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' THEN tree->>'$.rows[0][1]' END = 'q'")]
+        "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' AND JSON_TYPE(tree->'$.rows[0]') = 'ARRAY' THEN tree->>'$.rows[0][1]' END = 'q'")]
     [InlineData(TestDialects.Sqlite, "tree.rows[0][1] == \"q\"", "json_extract(tree, '$.rows[0][1]') = 'q'")]
     [InlineData(TestDialects.BigQuery, "tree.rows[0][1] == \"q\"", "JSON_VALUE(tree, '$.rows[0][1]') = 'q'")]
     [InlineData(TestDialects.Spark, "tree.rows[0][1] == \"q\"", "get_json_object(tree, '$.rows[0][1]') = 'q'")]
     [InlineData(TestDialects.PostgreSql, "tree.rows[0][1] != \"q\"",
-        "CASE WHEN jsonb_typeof(tree->'rows'->0->1) = 'null' THEN TRUE ELSE tree->'rows'->0->>1 != 'q' END")]
+        "CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(tree->'rows') = 'array' AND jsonb_typeof(tree->'rows'->0) = 'array' THEN tree->'rows'->0->1 END) = 'null' THEN TRUE ELSE CASE WHEN jsonb_typeof(tree->'rows') = 'array' AND jsonb_typeof(tree->'rows'->0) = 'array' THEN tree->'rows'->0->>1 END != 'q' END")]
     // has() after an index on a row variable's JSON column is the JSON path's test.
     [InlineData(TestDialects.PostgreSql, "has(product.tree_json.rows[0].a)", "product.tree_json->'rows'->0->'a' IS NOT NULL")]
     [InlineData(TestDialects.PostgreSql, "has(product.tree.rows[0].a)", "product.tree->'rows'->0->'a' IS NOT NULL")]

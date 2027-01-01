@@ -263,9 +263,45 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         }
         w.Append("get_json_object(");
         writeBase();
-        w.Append(", '$");
-        AppendJsonSteps(w, path, EscapeJsonFieldName);
-        w.Append("')");
+        w.Append(", ");
+        WriteJsonPathString(w, path, EscapeJsonFieldName, "concat");
+        w.Append(')');
+    }
+
+    /// <summary><c>is_variant_null(X)</c>.</summary>
+    public override void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("is_variant_null(");
+        writeJson();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN v BETWEEN 0 AND 2147483647 AND v = FLOOR(v) THEN CAST(v AS INT) END</c>, with
+    /// no test of the JSON type: <c>v</c>, <c>from_json(tree, 'STRUCT&lt;`n`: DOUBLE&gt;').`n`</c>,
+    /// is NULL for a string, a null or a missing key.
+    /// </summary>
+    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        if (HasJsonIndexStep(path))
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "an index read from JSON below a list index is not supported by the spark dialect");
+        }
+        foreach (string k in path) ValidateJsonKey(k);
+        WriteJsonIndexOfNumber(w, null, () =>
+        {
+            var schema = new StringBuilder();
+            foreach (string k in path) schema.Append("STRUCT<`").Append(k).Append("`: ");
+            schema.Append("DOUBLE").Append('>', path.Count);
+            w.Append("from_json(");
+            writeBase();
+            w.Append(", ");
+            WriteStringLiteral(w, schema.ToString());
+            WriteCorruptRecordOption(w, path[0]);
+            w.Append(')');
+            foreach (string k in path) w.Append(".`").Append(k).Append('`');
+        }, "INT");
     }
 
     /// <summary>
@@ -358,9 +394,9 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     {
         w.Append("variant_get(parse_json(");
         writeBase();
-        w.Append("), '$");
-        AppendJsonSteps(w, path, EscapeJsonFieldName);
-        w.Append("')");
+        w.Append("), ");
+        WriteJsonPathString(w, path, EscapeJsonFieldName, "concat");
+        w.Append(')');
     }
 
     /// <summary>True: <c>array_contains</c> is NULL when the array or the value is NULL.</summary>
@@ -430,6 +466,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         writeBase();
         w.Append(", ");
         WriteStringLiteral(w, schema.ToString());
+        WriteCorruptRecordOption(w, pathSegments[first]);
         w.Append(')');
         for (int i = first; i < parent; i++)
         {
@@ -441,6 +478,120 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         if (lastIndex >= 0)
         {
             w.Append(" END");
+        }
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN A IS NOT NULL THEN array_contains(A, 'q') ELSE map_contains_key(M, 'q') END</c>,
+    /// <c>A</c> and <c>M</c> the value read with <c>from_json</c> from the root of the path as
+    /// <c>ARRAY&lt;STRING&gt;</c> and as <c>MAP&lt;STRING, STRING&gt;</c>, each NULL for any other
+    /// value; a map is <c>map_contains_key(M, 'q')</c> alone. After a list index the root is the
+    /// element, read with <c>get_json_object</c> where the key after the index is not NULL, as for
+    /// has(); a value read at a trailing index has no form (conformance SPEC.md, "JSON lists",
+    /// "Membership in a dyn value").
+    /// </summary>
+    public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element, bool keyNullIsFalse)
+    {
+        int lastIndex = -1;
+        for (int i = 0; i < path.Count; i++)
+        {
+            if (IsJsonIndexStep(path[i])) lastIndex = i;
+        }
+        if (path.Count != 0 && lastIndex == path.Count - 1)
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                "membership in a JSON value read at a list index is not supported by the spark dialect");
+        }
+        var keys = new List<string>();
+        for (int i = lastIndex + 1; i < path.Count; i++)
+        {
+            // Written bare in backquotes in the schema and the accessor.
+            ValidateJsonKey(path[i]);
+            keys.Add(path[i]);
+        }
+        SqlWriter root = writeRoot;
+        if (lastIndex >= 0)
+        {
+            w.Append("CASE WHEN ");
+            WriteJsonPathAccess(w, writeRoot, path.Take(lastIndex + 2).ToList(), isFinal: false);
+            w.Append(" IS NOT NULL THEN ");
+            var elementPath = path.Take(lastIndex + 1).ToList();
+            root = () => WriteJsonPathAccess(w, writeRoot, elementPath, isFinal: false);
+        }
+        void FromJson(string leaf)
+        {
+            var schema = new StringBuilder();
+            foreach (string k in keys) schema.Append("STRUCT<`").Append(k).Append("`: ");
+            schema.Append(leaf).Append('>', keys.Count);
+            w.Append("from_json(");
+            root();
+            w.Append(", ");
+            WriteStringLiteral(w, schema.ToString());
+            if (keys.Count != 0) WriteCorruptRecordOption(w, keys[0]);
+            w.Append(')');
+            foreach (string k in keys) w.Append(".`").Append(k).Append('`');
+        }
+        void MapContains()
+        {
+            // A NULL value sought (a NULL column) is in no map's keys, where map_contains_key is
+            // NULL: FALSE where the value is a map.
+            if (keyNullIsFalse) w.Append("COALESCE(");
+            w.Append("map_contains_key(");
+            FromJson("MAP<STRING, STRING>");
+            w.Append(", ");
+            writeKey();
+            w.Append(')');
+            if (keyNullIsFalse)
+            {
+                w.Append(", CASE WHEN ");
+                FromJson("MAP<STRING, STRING>");
+                w.Append(" IS NOT NULL THEN FALSE END)");
+            }
+        }
+        if (mapOnly)
+        {
+            MapContains();
+        }
+        else
+        {
+            w.Append("CASE WHEN ");
+            FromJson("ARRAY<STRING>");
+            w.Append(" IS NOT NULL THEN ");
+            if (coalesce) w.Append("COALESCE(");
+            w.Append("array_contains(");
+            FromJson("ARRAY<STRING>");
+            w.Append(", ");
+            writeKey();
+            w.Append(')');
+            if (coalesce) w.Append(", FALSE)");
+            w.Append(" ELSE ");
+            MapContains();
+            w.Append(" END");
+        }
+        if (lastIndex >= 0)
+        {
+            w.Append(" END");
+        }
+    }
+
+    /// <summary>False: a loop element read as a string cannot be told from an object.</summary>
+    public override bool SupportsJsonElementKeyPresence => false;
+
+    /// <summary>
+    /// After the schema of a <c>from_json</c> whose outermost struct field is
+    /// <paramref name="outermostField"/>: where that field is <c>_corrupt_record</c>, the option
+    /// <c>, map('columnNameOfCorruptRecord', '-')</c>, since <c>from_json</c> refuses a schema
+    /// whose field of that name is not a nullable string (conformance SPEC.md, "has() on
+    /// BigQuery and Spark", "_corrupt_record"). A field of that name deeper in the schema takes
+    /// no option.
+    /// </summary>
+    private static void WriteCorruptRecordOption(StringBuilder w, string outermostField)
+    {
+        if (outermostField == "_corrupt_record")
+        {
+            w.Append(", map('columnNameOfCorruptRecord', '-')");
         }
     }
 

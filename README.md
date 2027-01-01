@@ -730,6 +730,23 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `has()` of one key is `x->'k' IS NOT NULL`. Spark's `has()` of a path reads the parent with
 > `from_json` (after an index, from the element read with `get_json_object`).
 >
+> Suite v0.34.0 (SPEC.md, "JSON key chains", "JSON lists", "Computed list indexes"): `has()` is
+> unguarded only at the top of a condition, and its guarded `CASE` takes no parentheses of its
+> own (`(CASE ... END) != TRUE`, `NOT (CASE ... END)`). On SQLite `has()` on a loop element tests
+> `r.type = 'object'` first; Spark refuses `has()` on a loop element and on a key read directly off
+> a list element. `"q" in X`, `X` a `dyn` JSON value, is a `CASE` on its JSON type, the elements
+> for an array and the keys for an object (`CASE jsonb_typeof(X) WHEN 'array' THEN ... WHEN 'object'
+> THEN X->'q' IS NOT NULL END`), and for a map held in JSON (`page`) the object branch alone;
+> OpenSearch refuses it. A list index that is the last step of a path, or is followed by another
+> index, reads only where the list is an array: `CASE WHEN jsonb_typeof(doc->'labels') = 'array'
+> THEN doc->'labels'->>0 END` on PostgreSQL `jsonb`, and MySQL tests every list it indexes. `[1u]`
+> and `[1.0]` read element 1; a literal index that is negative, a fraction or 2^31 or more reads
+> nothing, `NULL = 's'`. A computed index into a JSON list is an int that is NULL wherever CEL fails
+> on the index (`CASE WHEN i BETWEEN 0 AND 2147483647 THEN i END`, and for a JSON number a test
+> that it is a whole number in range), written into the path (`->(K)`, `CONCAT('$.rows[', K, ']')`,
+> `'$.rows[' || (K) || ']'`, `JSON_QUERY_ARRAY(...)[SAFE_OFFSET(K)]`). Where the outermost field of
+> a Spark `from_json` schema is `_corrupt_record`, the call names another corrupt-record column.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -1072,7 +1089,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.33.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.33.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.34.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.34.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

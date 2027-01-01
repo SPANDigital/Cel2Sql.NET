@@ -86,13 +86,17 @@ public class Cel2SqlArrayTest
         parameterized.Should().Throw<Cel2Sql.Errors.ConversionException>();
     }
 
+    /// <summary>
+    /// A negative index into a JSON list reads nothing, as CEL fails on it: the read is NULL
+    /// (conformance SPEC.md, "JSON key chains", "List indexes that read nothing", suite v0.34.0).
+    /// </summary>
     [Fact]
-    public void NegativeConstantIndex_IsRejectedOnJsonColumns()
+    public void NegativeConstantIndex_ReadsNothingOnJsonColumns()
     {
         var ast = CelTestEnv.Compile("page.items[-1] == \"a\"");
-        var convert = () => Cel2SqlConverter.Convert(ast,
-            o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("page"));
-        convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
+        Cel2SqlConverter.Convert(ast,
+            o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("page"))
+            .Should().Be("NULL = 'a'");
     }
 
     // arrays/list_var_index in the conformance suite covers the other dialects.

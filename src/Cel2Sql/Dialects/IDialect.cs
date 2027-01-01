@@ -1,4 +1,5 @@
 using System.Text;
+using Cel2Sql.Errors;
 
 namespace Cel2Sql.Dialects;
 
@@ -416,8 +417,144 @@ public interface IDialect
     void WriteJsonElementIsObject(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement, IReadOnlyList<string> path) =>
         WriteJsonIsObject(w, isJsonb, writeElement, path);
 
+    /// <summary>
+    /// Whether <c>has()</c> whose root is the element of a comprehension over a JSON list is
+    /// made only where the element is an object, at the top of a condition too:
+    /// <c>CASE WHEN r.type = 'object' THEN json_type(r.value, '$.a') IS NOT NULL END</c>, the test
+    /// that of <see cref="WriteJsonElementIsObject"/> with an empty path (conformance SPEC.md,
+    /// "JSON key chains", "has() on a loop element"). False by default; SQLite overrides, whose
+    /// <c>json_each</c> gives a string element holding JSON text as that text, which its path
+    /// functions parse.
+    /// </summary>
+    bool TestsJsonElementTypeForPresence => false;
+
+    /// <summary>
+    /// Whether <c>has()</c> whose root is the element of a comprehension over a JSON list has a
+    /// form. True by default; Spark overrides: its elements are read through
+    /// <c>from_json(..., 'ARRAY&lt;STRING&gt;')</c>, which gives a string element holding JSON
+    /// text as it gives an object, and the conversion fails with
+    /// <c>unsupported-dialect-feature</c> (conformance SPEC.md, "has() on BigQuery and Spark").
+    /// </summary>
+    bool SupportsJsonElementKeyPresence => true;
+
+    /// <summary>
+    /// Writes the value read through a literal list index that no list has, <c>NULL</c>
+    /// (conformance SPEC.md, "JSON key chains", "List indexes that read nothing"). The default is
+    /// <c>NULL</c>; OpenSearch, which has no list index, overrides and fails.
+    /// </summary>
+    void WriteJsonNothingRead(StringBuilder w) => w.Append("NULL");
+
+    /// <summary>
+    /// Writes the JSON null test of <paramref name="writeJson"/>, a JSON value given whole: the
+    /// form of <see cref="WriteJsonNullTest"/> around it, <c>jsonb_typeof(X) = 'null'</c>. The
+    /// converter writes it for a read through a literal list index that no list has, whose
+    /// value is <c>NULL</c> (conformance SPEC.md, "JSON key chains", "List indexes that read
+    /// nothing"). The default fails with <c>unsupported-dialect-feature</c>.
+    /// </summary>
+    void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "the JSON null test is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes a computed list index whose CEL type is an int as the index of a JSON list:
+    /// <c>CASE WHEN i BETWEEN 0 AND 2147483647 THEN i END</c>, NULL where CEL fails on the
+    /// index, within the int4 that PostgreSQL's <c>-&gt;</c> takes (conformance SPEC.md,
+    /// "Computed list indexes", "An index into a JSON list"). The default is that form.
+    /// </summary>
+    void WriteJsonIndexOfInt(StringBuilder w, SqlWriter writeIndex)
+    {
+        w.Append("CASE WHEN ");
+        writeIndex();
+        w.Append(" BETWEEN 0 AND 2147483647 THEN ");
+        writeIndex();
+        w.Append(" END");
+    }
+
+    /// <summary>
+    /// Writes a computed list index read from JSON, the value at <paramref name="path"/> below
+    /// <paramref name="writeBase"/>, as the index of a JSON list: <c>CASE WHEN &lt;JSON number&gt;
+    /// THEN CASE WHEN v BETWEEN 0 AND 2147483647 AND v = FLOOR(v) THEN CAST(v AS &lt;int&gt;) END
+    /// END</c>, NULL for anything but a whole number in range (conformance SPEC.md, "Computed
+    /// list indexes", "An index into a JSON list"). The default fails with
+    /// <c>unsupported-dialect-feature</c>.
+    /// </summary>
+    void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a computed index into a JSON list is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes the JSON null test of the element at <paramref name="path"/>, whose last step is
+    /// a list index and one step of which is a computed index
+    /// (<see cref="DialectBase.IsJsonComputedIndexStep"/>). The default is
+    /// <see cref="WriteJsonNullTest"/>, or <see cref="WriteJsonNullTestNullWhenMissing"/>, of
+    /// the whole path.
+    /// </summary>
+    void WriteJsonIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, bool nullWhenMissing)
+    {
+        if (nullWhenMissing)
+        {
+            WriteJsonNullTestNullWhenMissing(w, isJsonb, writeBase, path);
+        }
+        else
+        {
+            WriteJsonNullTest(w, isJsonb, writeBase, path);
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="read"/>, a read of <paramref name="path"/> below
+    /// <paramref name="writeBase"/>, under the test that each list the path indexes is an array,
+    /// where the dialect would read an element of a value that is not one (conformance SPEC.md,
+    /// "JSON key chains", PostgreSQL's <c>jsonb</c>, whose <c>-&gt;0</c> reads a scalar as a list
+    /// of one): <c>CASE WHEN jsonb_typeof(doc-&gt;'labels') = 'array' THEN doc-&gt;'labels'-&gt;&gt;0
+    /// END</c>. Index steps are told by their identity (<see cref="DialectBase.IsJsonIndexStep"/>).
+    /// The default writes the read alone.
+    /// </summary>
+    void WriteJsonIndexGuarded(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, SqlWriter read) =>
+        read();
+
+    /// <summary>
+    /// Writes <c>"q" in X</c> where <c>X</c> is a <c>dyn</c> JSON value, or a <c>map</c> held in
+    /// JSON (<paramref name="mapOnly"/>): a <c>CASE</c> on its JSON type, the elements tested for
+    /// an array, the keys for an object, NULL for anything else (conformance SPEC.md, "JSON
+    /// lists", "Membership in a dyn value"): <c>CASE jsonb_typeof(X) WHEN 'array' THEN
+    /// &lt;list form&gt; WHEN 'object' THEN X-&gt;'q' IS NOT NULL END</c>, and for a map
+    /// <c>CASE WHEN jsonb_typeof(X) = 'object' THEN X-&gt;'q' IS NOT NULL END</c>.
+    /// <paramref name="writeRoot"/> and <paramref name="path"/> are the JSON value the path starts
+    /// from and the steps to <c>X</c> (empty where <c>X</c> is the root); <paramref name="writeJson"/>
+    /// writes <c>X</c> read as JSON; <paramref name="writeListForm"/> the membership of the value
+    /// in <c>X</c> as a JSON list; <paramref name="writeKey"/> the value sought, a string literal
+    /// or a placeholder, or where not <paramref name="keyIsConstant"/> any other string
+    /// expression, which must be written outside any subquery (so that a column it names is not
+    /// taken for one of the subquery's); never written into a path. <paramref name="coalesce"/> asks for
+    /// <c>COALESCE(&lt;list form&gt;, FALSE)</c>. <paramref name="element"/> names the iteration
+    /// variable where <c>X</c> is the element of a comprehension over a JSON list itself.
+    /// <paramref name="keyNullIsFalse"/> asks for FALSE where the value sought is NULL (a NULL
+    /// column, CEL's null), where a form with it outside a subquery would be NULL. The default fails with
+    /// <c>unsupported-dialect-feature</c>; every dialect but OpenSearch overrides.
+    /// </summary>
+    void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant = true, string? element = null, bool keyNullIsFalse = false) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
+
     /// <summary>Writes a JSON array membership test for the IN operator.</summary>
     void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
+
+    /// <summary>
+    /// As <see cref="WriteJsonArrayMembership"/> (or, where <paramref name="nested"/>,
+    /// <see cref="WriteNestedJsonArrayMembership"/>), for a value sought that is not a literal:
+    /// a column or an expression, written outside any subquery the dialect reads the list with,
+    /// so that a column named <c>value</c> or <c>key</c> is not taken for the subquery's.
+    /// <paramref name="nullIsFalse"/> asks for FALSE where the value sought is NULL (a NULL
+    /// column). The default is the literal form.
+    /// </summary>
+    void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
+    {
+        if (nested) WriteNestedJsonArrayMembership(w, writeElem, writeArray);
+        else WriteJsonArrayMembership(w, jsonFunc, writeElem, writeArray);
+    }
 
     /// <summary>Writes a nested JSON array membership test.</summary>
     void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
@@ -718,6 +855,14 @@ public interface IDialect
     /// (<c>JSON_TABLE(...) AS x</c>, <c>json_each(...) AS x</c>) name a row.
     /// </summary>
     void WriteComprehensionElement(StringBuilder w, string iterVar);
+
+    /// <summary>
+    /// Writes the element of a comprehension over a JSON list whose elements are JSON values, as
+    /// text, where it is used as a string (compared with one, or the target of a string
+    /// function). The default is <see cref="WriteComprehensionElement"/>, where the element is
+    /// already text.
+    /// </summary>
+    void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) => WriteComprehensionElement(w, iterVar);
 
     /// <summary>
     /// True when a comprehension over the result of <c>map()</c> or <c>filter()</c> must read

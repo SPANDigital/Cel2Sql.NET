@@ -59,6 +59,13 @@ public abstract class DialectBase : IDialect
     public abstract void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot);
     public abstract void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
     public abstract void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
+
+    /// <inheritdoc cref="IDialect.WriteJsonArrayMembershipOfExpression"/>
+    public virtual void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
+    {
+        if (nested) WriteNestedJsonArrayMembership(w, writeElem, writeArray);
+        else WriteJsonArrayMembership(w, jsonFunc, writeElem, writeArray);
+    }
     public abstract void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz);
     public abstract void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle);
     public abstract void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
@@ -464,12 +471,110 @@ public abstract class DialectBase : IDialect
         return step;
     }
 
+    // The computed index steps JsonComputedIndexStep made, each with the writer of its index,
+    // told apart by reference as the literal ones are.
+    private static readonly ConditionalWeakTable<string, SqlWriter> ComputedIndexSteps = new();
+    // The computed index steps that read nothing (JsonNullIndexStep).
+    private static readonly ConditionalWeakTable<string, object> NullIndexSteps = new();
+
     /// <summary>
-    /// Whether a step of a JSON path is a list index made by <see cref="JsonIndexStep"/> (its
-    /// identity, not its text; conformance SPEC.md, "JSON key chains", "A chain after a list
-    /// index"). A string that merely holds digits is a key.
+    /// A list index step of a JSON path whose index is computed when the query runs
+    /// (<c>tree.rows[tree.n].a</c>), made only by the converter: a new string object, marked by
+    /// its identity, with <paramref name="writeIndex"/>, which writes the index as an int that
+    /// is NULL wherever CEL fails on the index (conformance SPEC.md, "Computed list indexes",
+    /// "An index into a JSON list"). Its text is no index: <see cref="IndexDigits"/> refuses it,
+    /// so a writer that knows only literal indexes fails rather than write it.
     /// </summary>
-    public static bool IsJsonIndexStep(string step) => IndexSteps.TryGetValue(step, out _);
+    internal static string JsonComputedIndexStep(SqlWriter writeIndex)
+    {
+        string step = new string("?".AsSpan());
+        ComputedIndexSteps.Add(step, writeIndex);
+        return step;
+    }
+
+    /// <summary>
+    /// A list index step of a literal index that no list has, negative, a fraction or past
+    /// 2^31 - 1 (conformance SPEC.md, "JSON key chains", "List indexes that read nothing"): a
+    /// computed index whose index is <c>NULL</c>, so a path through it reads nothing wherever it
+    /// is written; the converter writes the read itself as <c>NULL</c>.
+    /// </summary>
+    internal static string JsonNullIndexStep(StringBuilder w)
+    {
+        string step = JsonComputedIndexStep(() => w.Append("NULL"));
+        NullIndexSteps.Add(step, IndexStepMark);
+        return step;
+    }
+
+    /// <summary>
+    /// Whether a step of a JSON path is a list index made by <see cref="JsonIndexStep"/> or
+    /// <see cref="JsonComputedIndexStep"/> (its identity, not its text; conformance SPEC.md, "JSON
+    /// key chains", "A chain after a list index"). A string that merely holds digits is a key.
+    /// </summary>
+    public static bool IsJsonIndexStep(string step) =>
+        IndexSteps.TryGetValue(step, out _) || ComputedIndexSteps.TryGetValue(step, out _);
+
+    /// <summary>
+    /// Whether <paramref name="step"/> is a computed list index step
+    /// (<see cref="JsonComputedIndexStep"/>), and the writer of its index.
+    /// </summary>
+    public static bool IsJsonComputedIndexStep(string step, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out SqlWriter? writeIndex) =>
+        ComputedIndexSteps.TryGetValue(step, out writeIndex);
+
+    /// <summary>Whether <paramref name="step"/> is an index step that reads nothing (<see cref="JsonNullIndexStep"/>).</summary>
+    public static bool IsJsonNullIndexStep(string step) => NullIndexSteps.TryGetValue(step, out _);
+
+    /// <summary>Whether <paramref name="path"/> holds a computed list index (<see cref="IsJsonComputedIndexStep"/>).</summary>
+    public static bool HasJsonComputedIndexStep(IReadOnlyList<string> path)
+    {
+        foreach (string step in path)
+        {
+            if (ComputedIndexSteps.TryGetValue(step, out _)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Writes the JSON path of <paramref name="path"/>, <c>$</c> and its steps, as a SQL string:
+    /// the literal <c>'$.rows[0].a.b'</c>, each key escaped by <paramref name="escape"/>, and where
+    /// a step is a computed index, the concatenation of the literal pieces and the index:
+    /// <c>'$.rows[' || (K) || '].a.b'</c> where <paramref name="concatFunction"/> is null, the
+    /// index in parentheses, as <c>||</c> binds more tightly than every other operator on SQLite;
+    /// <c>CONCAT('$.rows[', K, '].a.b')</c> with the function's name.
+    /// </summary>
+    protected static void WriteJsonPathString(StringBuilder w, IReadOnlyList<string> path, Func<string, string> escape,
+        string? concatFunction)
+    {
+        if (!HasJsonComputedIndexStep(path))
+        {
+            w.Append("'$");
+            AppendJsonSteps(w, path, escape);
+            w.Append('\'');
+            return;
+        }
+        if (concatFunction != null) w.Append(concatFunction).Append('(');
+        w.Append("'$");
+        foreach (string step in path)
+        {
+            if (IsJsonComputedIndexStep(step, out SqlWriter? writeIndex))
+            {
+                w.Append("['");
+                w.Append(concatFunction != null ? ", " : " || (");
+                writeIndex();
+                w.Append(concatFunction != null ? ", '" : ") || '");
+                w.Append(']');
+            }
+            else if (IsJsonIndexStep(step))
+            {
+                w.Append('[').Append(IndexDigits(step)).Append(']');
+            }
+            else
+            {
+                w.Append('.').Append(escape(step));
+            }
+        }
+        w.Append('\'');
+        if (concatFunction != null) w.Append(')');
+    }
 
     /// <summary>Whether <paramref name="path"/> holds a list index (<see cref="IsJsonIndexStep"/>).</summary>
     public static bool HasJsonIndexStep(IReadOnlyList<string> path)
@@ -507,7 +612,24 @@ public abstract class DialectBase : IDialect
     protected virtual void WriteJsonIndexStep(StringBuilder w, SqlWriter writeBase, string index, bool isFinal)
     {
         writeBase();
-        w.Append(isFinal ? "->>" : "->").Append(IndexDigits(index));
+        AppendArrowIndex(w, index, isFinal);
+    }
+
+    /// <summary>
+    /// <c>-&gt;0</c> for a list index step, <c>-&gt;&gt;0</c> as text, and <c>-&gt;(K)</c> for a
+    /// computed one (<see cref="JsonComputedIndexStep"/>), its index in parentheses.
+    /// </summary>
+    protected static void AppendArrowIndex(StringBuilder w, string index, bool isFinal)
+    {
+        w.Append(isFinal ? "->>" : "->");
+        if (IsJsonComputedIndexStep(index, out SqlWriter? writeIndex))
+        {
+            w.Append('(');
+            writeIndex();
+            w.Append(')');
+            return;
+        }
+        w.Append(IndexDigits(index));
     }
 
     /// <summary>
@@ -530,6 +652,112 @@ public abstract class DialectBase : IDialect
 
     /// <summary>Default: false. PostgreSQL, MySQL, SQLite, DuckDB and BigQuery override.</summary>
     public virtual bool GuardsJsonKeyPresence => false;
+
+    /// <summary>Default: false. SQLite overrides.</summary>
+    public virtual bool TestsJsonElementTypeForPresence => false;
+
+    /// <summary>Default: <c>NULL</c>. OpenSearch overrides.</summary>
+    public virtual void WriteJsonNothingRead(StringBuilder w) => w.Append("NULL");
+
+    /// <summary>Default: fails with <c>unsupported-dialect-feature</c>. Every dialect but OpenSearch overrides.</summary>
+    public virtual void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "the JSON null test is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>Default: <c>CASE WHEN i BETWEEN 0 AND 2147483647 THEN i END</c>. PostgreSQL overrides.</summary>
+    public virtual void WriteJsonIndexOfInt(StringBuilder w, SqlWriter writeIndex)
+    {
+        w.Append("CASE WHEN ");
+        writeIndex();
+        w.Append(" BETWEEN 0 AND 2147483647 THEN ");
+        writeIndex();
+        w.Append(" END");
+    }
+
+    /// <summary>Default: fails with <c>unsupported-dialect-feature</c>. Every dialect but OpenSearch overrides.</summary>
+    public virtual void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a computed index into a JSON list is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// The form of <see cref="WriteJsonIndexOfJsonNumber"/>: <c>CASE WHEN &lt;number test&gt; THEN
+    /// CASE WHEN v BETWEEN 0 AND 2147483647 AND v = FLOOR(v) THEN CAST(v AS &lt;int&gt;) END
+    /// END</c>, with no outer <c>CASE</c> where <paramref name="writeIsNumber"/> is null.
+    /// </summary>
+    protected static void WriteJsonIndexOfNumber(StringBuilder w, SqlWriter? writeIsNumber, SqlWriter writeValue, string intType)
+    {
+        if (writeIsNumber != null)
+        {
+            w.Append("CASE WHEN ");
+            writeIsNumber();
+            w.Append(" THEN ");
+        }
+        w.Append("CASE WHEN ");
+        writeValue();
+        w.Append(" BETWEEN 0 AND 2147483647 AND ");
+        writeValue();
+        w.Append(" = FLOOR(");
+        writeValue();
+        w.Append(") THEN CAST(");
+        writeValue();
+        w.Append(" AS ").Append(intType).Append(") END");
+        if (writeIsNumber != null) w.Append(" END");
+    }
+
+    /// <summary>Default: the null test of the whole path. PostgreSQL overrides.</summary>
+    public virtual void WriteJsonIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, bool nullWhenMissing)
+    {
+        if (nullWhenMissing)
+        {
+            WriteJsonNullTestNullWhenMissing(w, isJsonb, writeBase, path);
+        }
+        else
+        {
+            WriteJsonNullTest(w, isJsonb, writeBase, path);
+        }
+    }
+
+    /// <summary>Default: the read alone. PostgreSQL overrides.</summary>
+    public virtual void WriteJsonIndexGuarded(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, SqlWriter read) =>
+        read();
+
+    /// <summary>Default: fails with <c>unsupported-dialect-feature</c>. Every dialect but OpenSearch overrides.</summary>
+    public virtual void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant = true, string? element = null, bool keyNullIsFalse = false) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// The <c>CASE</c> of <see cref="WriteJsonDynMembership"/>: <c>CASE &lt;type&gt; WHEN
+    /// '&lt;array&gt;' THEN &lt;list&gt; WHEN '&lt;object&gt;' THEN &lt;object&gt; END</c>, and where
+    /// <paramref name="mapOnly"/> <c>CASE WHEN &lt;type&gt; = '&lt;object&gt;' THEN &lt;object&gt; END</c>.
+    /// </summary>
+    protected static void WriteJsonTypeCase(StringBuilder w, SqlWriter writeType, string arrayType, string objectType,
+        SqlWriter writeList, SqlWriter writeObject, bool mapOnly, bool coalesce)
+    {
+        if (mapOnly)
+        {
+            w.Append("CASE WHEN ");
+            writeType();
+            w.Append(" = '").Append(objectType).Append("' THEN ");
+            writeObject();
+            w.Append(" END");
+            return;
+        }
+        w.Append("CASE ");
+        writeType();
+        w.Append(" WHEN '").Append(arrayType).Append("' THEN ");
+        if (coalesce) w.Append("COALESCE(");
+        writeList();
+        if (coalesce) w.Append(", FALSE)");
+        w.Append(" WHEN '").Append(objectType).Append("' THEN ");
+        writeObject();
+        w.Append(" END");
+    }
+
+    /// <summary>Default: true. Spark overrides.</summary>
+    public virtual bool SupportsJsonElementKeyPresence => true;
 
     /// <summary>Default: throws; used only where <see cref="GuardsJsonKeyPresence"/> holds.</summary>
     public virtual void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
@@ -649,6 +877,9 @@ public abstract class DialectBase : IDialect
     {
         w.Append(iterVar);
     }
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementText"/>
+    public virtual void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) => WriteComprehensionElement(w, iterVar);
 
     /// <summary>Default: false. MySQL overrides.</summary>
     public virtual bool ComprehensionOverListComprehensionNeedsDerivedTable => false;

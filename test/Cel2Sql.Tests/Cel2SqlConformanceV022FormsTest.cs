@@ -204,8 +204,8 @@ public class Cel2SqlConformanceV022FormsTest
         Convert(cel, dialect).Should().Be(want);
 
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "doc->'a'->'labels'->>2 = 'x'")]
-    [InlineData(TestDialects.MySql, "doc->>'$.a.labels[2]' = 'x'")]
+    [InlineData(TestDialects.PostgreSql, "CASE WHEN jsonb_typeof(doc->'a'->'labels') = 'array' THEN doc->'a'->'labels'->>2 END = 'x'")]
+    [InlineData(TestDialects.MySql, "CASE WHEN JSON_TYPE(doc->'$.a.labels') = 'ARRAY' THEN doc->>'$.a.labels[2]' END = 'x'")]
     [InlineData(TestDialects.Sqlite, "json_extract(doc, '$.a.labels[2]') = 'x'")]
     [InlineData(TestDialects.DuckDb, "(doc->'a'->'labels'->>2) = 'x'")]
     [InlineData(TestDialects.BigQuery, "JSON_VALUE(doc, '$.a.labels[2]') = 'x'")]
@@ -217,13 +217,13 @@ public class Cel2SqlConformanceV022FormsTest
     // integer type in integer division, parenthesized on the right of || (PostgreSQL) and
     // wherever a JSON access is on DuckDB.
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "ndoc.nums[0] == 1", "(ndoc->'nums'->>0)::numeric = 1")]
-    [InlineData(TestDialects.PostgreSql, "ndoc.nums[0] / 2 == 1", "CAST(ndoc->'nums'->>0 AS BIGINT) / 2 = 1")]
-    [InlineData(TestDialects.PostgreSql, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || (ldoc->'labels'->>0) = 'px'")]
+    [InlineData(TestDialects.PostgreSql, "ndoc.nums[0] == 1", "(CASE WHEN jsonb_typeof(ndoc->'nums') = 'array' THEN ndoc->'nums'->>0 END)::numeric = 1")]
+    [InlineData(TestDialects.PostgreSql, "ndoc.nums[0] / 2 == 1", "CAST(CASE WHEN jsonb_typeof(ndoc->'nums') = 'array' THEN ndoc->'nums'->>0 END AS BIGINT) / 2 = 1")]
+    [InlineData(TestDialects.PostgreSql, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || (CASE WHEN jsonb_typeof(ldoc->'labels') = 'array' THEN ldoc->'labels'->>0 END) = 'px'")]
     [InlineData(TestDialects.Sqlite, "ndoc.nums[0] == 1", "(json_extract(ndoc, '$.nums[0]')) + 0 = 1")]
     [InlineData(TestDialects.Sqlite, "ndoc.nums[0] / 2 == 1", "CAST(json_extract(ndoc, '$.nums[0]') AS INTEGER) / 2 = 1")]
     [InlineData(TestDialects.Sqlite, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || json_extract(ldoc, '$.labels[0]') = 'px'")]
-    [InlineData(TestDialects.MySql, "ndoc.nums[0] == 1", "(ndoc->>'$.nums[0]') + 0 = 1")]
+    [InlineData(TestDialects.MySql, "ndoc.nums[0] == 1", "(CASE WHEN JSON_TYPE(ndoc->'$.nums') = 'ARRAY' THEN ndoc->>'$.nums[0]' END) + 0 = 1")]
     [InlineData(TestDialects.DuckDb, "ndoc.nums[0] == 1", "(ndoc->'nums'->>0)::DOUBLE = 1")]
     [InlineData(TestDialects.DuckDb, "\"prefix\" + ldoc.labels[0] == \"px\"", "'prefix' || (ldoc->'labels'->>0) = 'px'")]
     public void JsonListIndexIsAJsonValue(string dialect, string cel, string want) =>

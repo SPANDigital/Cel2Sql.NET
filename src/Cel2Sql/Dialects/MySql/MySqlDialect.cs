@@ -362,6 +362,28 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         }
     }
 
+    /// <summary>
+    /// <c>CASE JSON_TYPE(X) WHEN 'ARRAY' THEN ... WHEN 'OBJECT' THEN 'q' MEMBER OF(JSON_KEYS(X)) END</c>:
+    /// <c>JSON_KEYS</c> gives the keys as they are, so the key is never written into a path.
+    /// </summary>
+    public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
+        WriteJsonTypeCase(w, () =>
+        {
+            w.Append("JSON_TYPE(");
+            writeJson();
+            w.Append(')');
+        }, "ARRAY", "OBJECT", writeListForm, () =>
+        {
+            if (keyNullIsFalse) w.Append("COALESCE(");
+            writeKey();
+            w.Append(" MEMBER OF(JSON_KEYS(");
+            writeJson();
+            w.Append("))");
+            if (keyNullIsFalse) w.Append(", FALSE)");
+        }, mapOnly, coalesce);
+
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
         string escapedField = EscapeJsonFieldName(fieldName);
@@ -395,9 +417,9 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// MySQL reads <c>[0]</c> of a value that is not an array as the value itself, where CEL
     /// fails, so a read of a path in which a list index has more steps after it is made only
     /// where each such list is an array: <c>CASE WHEN JSON_TYPE(tree-&gt;'$.rows') = 'ARRAY' THEN
-    /// &lt;read&gt; END</c> (conformance SPEC.md, "A chain after a list index"). A list index
-    /// that is the last step of the read takes no test, unless <paramref name="moreAfter"/> says
-    /// that another step follows <paramref name="path"/>.
+    /// &lt;read&gt; END</c> (conformance SPEC.md, "A chain after a list index"), a list index
+    /// that is the last step of the read too (suite v0.34.0). <paramref name="moreAfter"/> is
+    /// no longer used.
     /// </summary>
     private static void WriteArrayGuarded(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool moreAfter, Action read)
     {
@@ -417,34 +439,49 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     {
         for (int i = 0; i < path.Count; i++)
         {
-            if (IsJsonIndexStep(path[i]) && (moreAfter || i < path.Count - 1)) return true;
+            if (IsJsonIndexStep(path[i])) return true;
         }
         return false;
     }
 
-    // JSON_TYPE(x->'$.rows') = 'ARRAY' AND ..., for each list indexed with a step after it.
+    // JSON_TYPE(x->'$.rows') = 'ARRAY' AND ..., for each list the path indexes, the last step
+    // too: MySQL reads [0] of a value that is not an array as the value itself (8.0 and 8.4).
     private static void WriteArrayTests(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool moreAfter)
     {
         bool first = true;
         for (int i = 0; i < path.Count; i++)
         {
-            if (!IsJsonIndexStep(path[i]) || !(moreAfter || i < path.Count - 1)) continue;
+            if (!IsJsonIndexStep(path[i])) continue;
             if (!first) w.Append(" AND ");
             first = false;
             w.Append("JSON_TYPE(");
-            writeBase();
             if (i > 0)
             {
-                w.Append("->'$");
-                AppendJsonSteps(w, path.Take(i), EscapeJsonFieldName);
-                w.Append('\'');
+                WriteRawPathAccess(w, writeBase, path.Take(i).ToList(), isFinal: false);
+            }
+            else
+            {
+                writeBase();
             }
             w.Append(") = 'ARRAY'");
         }
     }
 
+    // x->'$.a.b', x->>'$.a.b' as text; with a computed index, whose path is an expression that
+    // -> does not take, JSON_EXTRACT(x, CONCAT('$.rows[', K, '].a.b')), in JSON_UNQUOTE as text.
     private static void WriteRawPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
     {
+        if (HasJsonComputedIndexStep(path))
+        {
+            if (isFinal) w.Append("JSON_UNQUOTE(");
+            w.Append("JSON_EXTRACT(");
+            writeBase();
+            w.Append(", ");
+            WriteJsonPathString(w, path, EscapeJsonFieldName, "CONCAT");
+            w.Append(')');
+            if (isFinal) w.Append(')');
+            return;
+        }
         writeBase();
         w.Append(isFinal ? "->>'$" : "->'$");
         AppendJsonSteps(w, path, EscapeJsonFieldName);
@@ -471,7 +508,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
         w.Append("JSON_TYPE(");
-        WriteArrayGuarded(w, writeBase, path, true, () =>
+        WriteArrayGuarded(w, writeBase, new List<string>(path) { JsonIndexStep(index) }, true, () =>
         {
             writeBase();
             w.Append("->'").Append(JsonIndexPath(path, index, EscapeJsonFieldName)).Append('\'');
@@ -549,9 +586,56 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     {
         w.Append("JSON_CONTAINS_PATH(");
         writeRoot();
-        w.Append(", 'one', '$");
-        AppendJsonSteps(w, pathSegments, EscapeJsonFieldName);
-        w.Append("')");
+        w.Append(", 'one', ");
+        WriteJsonPathString(w, pathSegments, EscapeJsonFieldName, "CONCAT");
+        w.Append(')');
+    }
+
+    /// <summary><c>JSON_TYPE(X) = 'NULL'</c>.</summary>
+    public override void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("JSON_TYPE(");
+        writeJson();
+        w.Append(") = 'NULL'");
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN JSON_TYPE(tree-&gt;'$.n') IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')
+    /// THEN CASE WHEN (tree-&gt;&gt;'$.n') + 0 BETWEEN 0 AND 2147483647 AND ... END END</c>.
+    /// </summary>
+    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonIndexOfNumber(w, () =>
+        {
+            w.Append("JSON_TYPE(");
+            WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+            w.Append(") IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')");
+        }, () =>
+        {
+            w.Append('(');
+            WriteJsonPathAccess(w, writeBase, path, isFinal: true);
+            w.Append(") + 0");
+        }, "SIGNED");
+
+    /// <summary>
+    /// <c>COALESCE(v MEMBER OF(X), CASE WHEN X IS NOT NULL THEN FALSE END)</c> for a value sought that is not a literal: a NULL
+    /// column is in no list, where <c>JSON_OVERLAPS(JSON_ARRAY(NULL), X)</c> is true of a list
+    /// holding a JSON null.
+    /// </summary>
+    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
+    {
+        if (!nullIsFalse)
+        {
+            base.WriteJsonArrayMembershipOfExpression(w, jsonFunc, writeElem, writeArray, nested, nullIsFalse);
+            return;
+        }
+        w.Append("COALESCE(");
+        writeElem();
+        w.Append(" MEMBER OF(");
+        writeArray();
+        // NULL, as CEL fails, for a missing list.
+        w.Append("), CASE WHEN ");
+        writeArray();
+        w.Append(" IS NOT NULL THEN FALSE END)");
     }
 
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)
@@ -906,7 +990,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// <summary><c>doc-&gt;&gt;'$.labels[0]'</c>: one path, the index in it.</summary>
     public override void WriteJsonListIndex(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
-        WriteArrayGuarded(w, writeBase, path, true, () =>
+        WriteArrayGuarded(w, writeBase, new List<string>(path) { JsonIndexStep(index) }, true, () =>
         {
             writeBase();
             w.Append("->>'$");
@@ -931,4 +1015,9 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     /// <summary>True: <c>JSON_MERGE_PRESERVE(a, b)</c>.</summary>
     public override bool ListConcatIsFunction => true;
+
+    /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
+    public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append(iterVar).Append(".value->>'$'");
+
 }

@@ -238,6 +238,28 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(escapedField).Append('\'');
     }
 
+    /// <summary>
+    /// <c>CASE json_type(X) WHEN 'ARRAY' THEN ... WHEN 'OBJECT' THEN list_contains(json_keys(X), 'q') END</c>.
+    /// </summary>
+    public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
+        WriteJsonTypeCase(w, () =>
+        {
+            w.Append("json_type(");
+            writeJson();
+            w.Append(')');
+        }, "ARRAY", "OBJECT", writeListForm, () =>
+        {
+            if (keyNullIsFalse) w.Append("COALESCE(");
+            w.Append("list_contains(json_keys(");
+            writeJson();
+            w.Append("), ");
+            writeKey();
+            w.Append(')');
+            if (keyNullIsFalse) w.Append(", FALSE)");
+        }, mapOnly, coalesce);
+
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
         w.Append("json_exists(");
@@ -286,7 +308,11 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'NULL'");
     }
 
-    /// <summary><c>json_type(x-&gt;'k'-&gt;0) = 'NULL'</c>.</summary>
+    /// <summary>
+    /// <c>json_type(x-&gt;0) = 'NULL'</c>, and <c>json_type((x-&gt;'k'-&gt;0)) = 'NULL'</c> for a
+    /// chain of more than one step, parenthesized as the key chain of
+    /// <see cref="WriteJsonNullTest"/> is.
+    /// </summary>
     public override void WriteJsonListIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, long index)
     {
         w.Append("json_type(");
@@ -296,9 +322,12 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         }
         else
         {
+            w.Append('(');
             WriteJsonPathAccess(w, writeBase, path, isFinal: false);
         }
-        w.Append("->").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(") = 'NULL'");
+        w.Append("->").Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (path.Count != 0) w.Append(')');
+        w.Append(") = 'NULL'");
     }
 
     /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
@@ -312,10 +341,37 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     {
         w.Append("json_exists(");
         writeRoot();
-        w.Append(", '$");
-        AppendJsonSteps(w, pathSegments, EscapeJsonFieldName);
-        w.Append("')");
+        w.Append(", ");
+        WriteJsonPathString(w, pathSegments, EscapeJsonFieldName, concatFunction: null);
+        w.Append(')');
     }
+
+    /// <summary><c>json_type(X) = 'NULL'</c>.</summary>
+    public override void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson)
+    {
+        w.Append("json_type(");
+        writeJson();
+        w.Append(") = 'NULL'");
+    }
+
+    /// <summary>
+    /// <c>CASE WHEN json_type(tree-&gt;'n') IN ('BIGINT', 'UBIGINT', 'DOUBLE') THEN CASE WHEN
+    /// (tree-&gt;&gt;'n')::DOUBLE BETWEEN 0 AND 2147483647 AND ... END END</c>.
+    /// </summary>
+    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonIndexOfNumber(w, () =>
+        {
+            w.Append("json_type(");
+            if (path.Count > 1) w.Append('(');
+            WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+            if (path.Count > 1) w.Append(')');
+            w.Append(") IN ('BIGINT', 'UBIGINT', 'DOUBLE')");
+        }, () => WriteJsonNumber(w, () =>
+        {
+            if (path.Count > 1) w.Append('(');
+            WriteJsonPathAccess(w, writeBase, path, isFinal: true);
+            if (path.Count > 1) w.Append(')');
+        }), "INTEGER");
 
     /// <summary>
     /// <c>EXISTS (SELECT 1 FROM json_each(arr) WHERE json_extract_string(value, '$') = elem)</c>.
@@ -332,6 +388,21 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     public override void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
     {
         WriteJsonEachMembership(w, writeElem, writeArray);
+    }
+
+    /// <summary>
+    /// <c>v IN (SELECT json_extract_string(value, '$') FROM json_each(X) WHERE ... IS NOT NULL)</c>:
+    /// the value sought outside the subquery, where json_each's <c>key</c> and <c>value</c> cannot
+    /// hide a column of that name; false, as the literal form is, for a list holding a JSON null.
+    /// </summary>
+    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
+    {
+        if (nullIsFalse) w.Append("COALESCE(");
+        writeElem();
+        w.Append(" IN (SELECT json_extract_string(value, '$') FROM json_each(");
+        writeArray();
+        w.Append(") WHERE json_extract_string(value, '$') IS NOT NULL)");
+        if (nullIsFalse) w.Append(", FALSE)");
     }
 
     private static void WriteJsonEachMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
@@ -656,4 +727,9 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         writeJson();
         w.Append(isDouble ? " AS DOUBLE[])" : " AS BIGINT[])");
     }
+
+    /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
+    public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append('(').Append(iterVar).Append("->>'$')");
+
 }
