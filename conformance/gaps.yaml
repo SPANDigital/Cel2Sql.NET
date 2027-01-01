@@ -20,6 +20,876 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.33.0 that this library is asked to run passes. (The entries
-# the v0.33.0 sync added were fixed and removed with it.)
-[]
+# Defects found by v0.34.0: wrong rows or a failed query on an engine, a refusal where the suite
+# expects SQL, or (BigQuery, Spark) the same defect by the vendor's documentation.
+
+- id: json/json_array_objects_has_nested
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_dyn_column_key_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_column_key_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_int_map_key_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_map_key_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_map_key_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/has_corrupt_record_key
+  dialects: [spark]
+  reason: >-
+    Spark from_json with an outermost schema field named _corrupt_record lacks
+    map('columnNameOfCorruptRecord', '-'), and fails the query. SPEC.md, "has() on BigQuery and Spark",
+    "_corrupt_record".
+
+- id: key_chains/in_dyn_list_or_map
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_dyn_list_or_map_key
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_dyn_list_or_map_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key_bracket_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key_dot
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key_double_quote
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key_not_plain
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_map_key_single_quote
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/index_computed_int
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_int_negative_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_json
+  dialects: [postgresql, mysql, sqlite, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_json_not_has
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_json_number
+  dialects: [postgresql, mysql, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_json_trailing
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_json_trailing_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_double_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_fractional_literal_negated
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_in
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/index_index_not_equals_two_lists
+  dialects: [postgresql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/index_largest_int64_literal_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_negative_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_negative_literal_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_past_int32_literal
+  dialects: [postgresql, bigquery, spark]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_past_int64_uint_literal
+  dialects: [postgresql, mysql, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_size
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/index_uint_literal
+  dialects: [postgresql, mysql, bigquery, spark, opensearch]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/loop_has_dyn_index_field
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_has_index_field
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_has_index_field_json_column
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_not_has_index_field
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_tree_exists_has
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_tree_exists_has_one_key
+  dialects: [sqlite, spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_tree_exists_not_has
+  dialects: [sqlite, spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_tree_exists_not_has_one_key
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_tree_filter_has
+  dialects: [spark]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/not_has_corrupt_record_key
+  dialects: [spark]
+  reason: >-
+    Spark from_json with an outermost schema field named _corrupt_record lacks
+    map('columnNameOfCorruptRecord', '-'), and fails the query. SPEC.md, "has() on BigQuery and Spark",
+    "_corrupt_record".
+
+- id: key_chains/trailing_index_equals
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/trailing_index_equals_negated
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/trailing_index_not_equals
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+# Text-only differences found by v0.34.0.
+
+- id: comprehensions/exists_not_equals_json_list_index
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_array_objects_has_nested
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_dyn_list_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_list_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_list_membership_null_element_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: json/json_dyn_list_size_or_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_nested_list_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_nested_list_membership_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_nested_list_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_variable_list_index_equals_number
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_dyn_variable_list_index_equals_string
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_dyn_variable_list_index_greater
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_dyn_variable_list_index_null_element_equals_negated
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_dyn_variable_list_index_null_element_not_equals
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_dyn_variable_list_index_null_element_out_of_range
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_dyn_variable_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_dyn_variable_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: json/json_list_index
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_list_index_concat_column
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_null_value_computed_index_not_equals
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_null_value_missing_key_equals_negated
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_null_value_missing_key_not_equals
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_typed_int_list_index
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_typed_int_list_index_divided
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: json/json_untyped_list_index_equals_string
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/after_index_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/after_index_list_index
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/has_and_has_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/has_conditional
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/has_equals_false
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/has_equals_false_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/has_equals_true
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/has_in_list
+  dialects: [postgresql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/has_not_equals_false
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/has_not_equals_true
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/in_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_index_field_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_index_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_schema_index_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/in_schema_json_column_field_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/index_computed_json
+  dialects: [duckdb]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_json_not_has
+  dialects: [sqlite]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_computed_json_number
+  dialects: [sqlite]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_fractional_literal_negated
+  dialects: [sqlite]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_in
+  dialects: [mysql, sqlite]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/index_index_equals_two_lists
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/index_index_not_equals_two_lists
+  dialects: [mysql, duckdb]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/index_past_int32_literal
+  dialects: [mysql, sqlite, duckdb]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_past_int64_uint_literal
+  dialects: [sqlite]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/index_size
+  dialects: [bigquery, spark]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/index_uint_literal
+  dialects: [sqlite, duckdb]
+  reason: >-
+    A literal list index that is negative, fractional or 2^31 or more is refused or written raw, a uint
+    or whole double literal is written as such, and a computed index is written raw
+    (tree->>'rows'->tree->>'n'). SPEC.md, "JSON key chains", "List indexes that read nothing", and
+    "Computed list indexes", "An index into a JSON list".
+
+- id: key_chains/list_index_index_index
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/list_index_schema_index_field
+  dialects: [postgresql, mysql]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/loop_has_dyn_index_field
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_has_index_field
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_has_index_field_json_column
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_not_has_index_field
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_tree_all_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/loop_tree_exists_has
+  dialects: [sqlite]
+  reason: >-
+    has() on a loop element: SQLite tests r.value without r.type = 'object', so a string element holding
+    JSON text is read as an object; Spark converts it where it must fail with
+    unsupported-dialect-feature. SPEC.md, "JSON key chains", "has() on a loop element".
+
+- id: key_chains/loop_tree_exists_has_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/loop_tree_exists_one_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    has() inside an expression: the guarded form is parenthesised ((CASE ... END) IS FALSE, ((CASE ...
+    END)) != TRUE), a conditional is CASE (CASE ...) WHEN TRUE, and a comprehension predicate is SELECT
+    (CASE ... END). SPEC.md, "JSON key chains", "has() inside an expression".
+
+- id: key_chains/loop_tree_in_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/loop_tree_in_index_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/paren_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    in over a dyn value (or a JSON-held map) is written as list membership, which fails the query or
+    selects wrong rows on a string or an object. SPEC.md, "JSON lists", "Membership in a dyn value": a
+    CASE on the JSON type, elements for an array, keys for an object, NULL otherwise.
+
+- id: key_chains/trailing_index_equals_negated
+  dialects: [duckdb]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
+
+- id: key_chains/trailing_index_not_equals
+  dialects: [duckdb]
+  reason: >-
+    A list index that is the last step, or is followed by another index, is read without testing that
+    the list is an array, so PostgreSQL jsonb reads a scalar as a list of one and MySQL reads [0] of a
+    non-array as the value. SPEC.md, "JSON key chains", "An index reads only a list".
