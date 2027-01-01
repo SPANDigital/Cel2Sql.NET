@@ -6,8 +6,12 @@ namespace Cel2Sql.Dialects.OpenSearch;
 /// </summary>
 internal static class OpenSearchValidation
 {
-    /// <summary>OpenSearch documents no identifier length limit, so none is enforced (0).</summary>
-    internal const int MaxIdentifierLength = 0;
+    /// <summary>
+    /// The longest field name: <c>index.mapping.field_name_length.limit</c>, whose default is
+    /// 50,000 on 3.5.0, counted for each segment of a path (conformance SPEC.md, "Limits",
+    /// "Column names"; suite v0.31.0).
+    /// </summary>
+    internal const int MaxIdentifierLength = 50000;
 
     /// <summary>
     /// The OpenSearch list of the conformance suite's SPEC.md, appendix "Reserved words"

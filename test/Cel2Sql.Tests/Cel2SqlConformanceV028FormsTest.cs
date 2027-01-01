@@ -80,7 +80,7 @@ public class Cel2SqlConformanceV028FormsTest
 
     [Theory]
     [InlineData(TestDialects.MySql, 65)]
-    [InlineData(TestDialects.Spark, 129)]
+    [InlineData(TestDialects.BigQuery, 301)]
     public void AFieldKeepsTheColumnNameLimit(string dialect, int length)
     {
         // A column is a table column, so its name keeps the column-name limit.

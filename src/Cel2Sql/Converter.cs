@@ -3563,7 +3563,7 @@ internal sealed class Converter
             CelExprNode b = operand;
             while (b.Kind == CelExprKind.Select && !b.Select().TestOnly && ShouldUseJSONPath(b))
             {
-                _dialect.ValidateFieldName(b.Select().Field);
+                _dialect.ValidateJsonKey(b.Select().Field);
                 path.Insert(0, b.Select().Field);
                 b = b.Select().Operand;
             }
@@ -3652,7 +3652,7 @@ internal sealed class Converter
         if (IsStringLiteral(index))
         {
             string key = index.Constant().StringValue;
-            _dialect.ValidateFieldName(key);
+            _dialect.ValidateJsonKey(key);
             // If operand is a JSON field, use JSON access syntax
             if (ShouldUseJSONPath(operand))
             {
@@ -4028,7 +4028,7 @@ internal sealed class Converter
             CelExprNode list = b.Call().Args[0];
             while (list.Kind == CelExprKind.Select && !list.Select().TestOnly && ShouldUseJSONPath(list))
             {
-                _dialect.ValidateFieldName(list.Select().Field);
+                _dialect.ValidateJsonKey(list.Select().Field);
                 path.Insert(0, list.Select().Field);
                 list = list.Select().Operand;
             }
@@ -4061,7 +4061,7 @@ internal sealed class Converter
         }
         foreach (string key in path)
         {
-            _dialect.ValidateFieldName(key);
+            _dialect.ValidateJsonKey(key);
         }
         CelExprNode root = b;
         if (nullWhenMissing)
@@ -6450,7 +6450,7 @@ internal sealed class Converter
             }
             foreach (string key in comparison.Keys)
             {
-                _dialect.ValidateFieldName(key);
+                _dialect.ValidateJsonKey(key);
             }
             SqlWriter writePath = () =>
             {

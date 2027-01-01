@@ -26,6 +26,29 @@ internal static class FieldNameValidator
     /// <param name="maxIdentifierLength">Maximum identifier length; <c>0</c> means no limit (length check skipped).</param>
     /// <param name="reservedKeywords">The dialect's lowercased reserved-keyword set.</param>
     /// <exception cref="ConversionException">If the name is empty, too long, malformed, or a reserved keyword.</exception>
+    /// <summary>
+    /// Validates a JSON key written inside a quoted path: non-empty and a plain name
+    /// (<c>^[a-zA-Z_][a-zA-Z0-9_]*$</c>). No reserved word and no column-name limit applies to
+    /// it (conformance SPEC.md, "Reserved words", "JSON keys", and "Limits", "Column names";
+    /// suite v0.31.0). SPEC does not yet say what a port does with a key that is not a plain
+    /// name, so those stay refused as before.
+    /// </summary>
+    /// <exception cref="ConversionException">If the key is empty or not a plain name.</exception>
+    internal static void ValidatePlainName(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            throw ConversionException.Of("field name cannot be empty", "field name cannot be empty");
+        }
+        if (!FieldNamePattern.IsMatch(name))
+        {
+            string detail = string.Format(CultureInfo.InvariantCulture,
+                "field name \"{0}\" must start with a letter or underscore and contain only alphanumeric characters and underscores",
+                name);
+            throw ConversionException.Of("Invalid field name", detail);
+        }
+    }
+
     internal static void Validate(string? name, string engineDisplayName, int maxIdentifierLength, IReadOnlySet<string> reservedKeywords)
     {
         if (string.IsNullOrEmpty(name))
