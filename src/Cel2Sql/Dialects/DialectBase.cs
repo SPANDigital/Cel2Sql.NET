@@ -438,11 +438,90 @@ public abstract class DialectBase : IDialect
     protected static string JsonIndexPath(IReadOnlyList<string> path, long index, Func<string, string> escape)
     {
         var sb = new StringBuilder("$");
-        foreach (string key in path)
-        {
-            sb.Append('.').Append(escape(key));
-        }
+        AppendJsonSteps(sb, path, escape);
         return sb.Append('[').Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(']').ToString();
+    }
+
+    /// <summary>
+    /// Whether a step of a JSON path is a list index (<c>tree.rows[0].a</c>): the converter gives
+    /// an index step as its digits, which no key can be, since a key is a plain name that does
+    /// not start with a digit (conformance SPEC.md, "JSON key chains", "A chain after a list
+    /// index" and "Keys that are not plain names").
+    /// </summary>
+    public static bool IsJsonIndexStep(string step) => step.Length > 0 && step[0] is >= '0' and <= '9';
+
+    /// <summary>Whether <paramref name="path"/> holds a list index (<see cref="IsJsonIndexStep"/>).</summary>
+    public static bool HasJsonIndexStep(IReadOnlyList<string> path)
+    {
+        foreach (string step in path)
+        {
+            if (IsJsonIndexStep(step)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Appends the steps of a JSON path after its <c>$</c>: <c>.k</c> for a key, each escaped by
+    /// <paramref name="escape"/>, and <c>[i]</c> for a list index: <c>$.rows[0].a.b</c>.
+    /// </summary>
+    protected static void AppendJsonSteps(StringBuilder w, IEnumerable<string> path, Func<string, string> escape)
+    {
+        foreach (string step in path)
+        {
+            if (IsJsonIndexStep(step))
+            {
+                w.Append('[').Append(step).Append(']');
+            }
+            else
+            {
+                w.Append('.').Append(escape(step));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A list index step of a path written step by step (<see cref="WriteJsonPathAccess"/>):
+    /// <c>x-&gt;0</c>, <c>x-&gt;&gt;0</c> for the last step as text. OpenSearch overrides.
+    /// </summary>
+    public virtual void WriteJsonIndexStep(StringBuilder w, SqlWriter writeBase, string index, bool isFinal)
+    {
+        writeBase();
+        w.Append(isFinal ? "->>" : "->").Append(index);
+    }
+
+    /// <summary>Default: the form that ignores <paramref name="parentTested"/>. MySQL overrides.</summary>
+    public virtual void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot, bool parentTested) =>
+        WriteJsonExtractPath(w, isJsonb, pathSegments, writeRoot);
+
+    /// <summary>Default: false. PostgreSQL, MySQL, SQLite, DuckDB and BigQuery override.</summary>
+    public virtual bool GuardsJsonKeyPresence => false;
+
+    /// <summary>Default: throws; used only where <see cref="GuardsJsonKeyPresence"/> holds.</summary>
+    public virtual void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        throw new NotSupportedException("no JSON object test in the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes <paramref name="function"/><c>(&lt;value&gt;) = '</c><paramref name="objectType"/><c>'</c>,
+    /// the value the base itself for an empty path, and otherwise the path read as JSON
+    /// (<see cref="WriteJsonPathAccess"/>), in parentheses of its own when
+    /// <paramref name="parenthesizeChain"/> and the path has two or more steps (DuckDB).
+    /// </summary>
+    protected void WriteJsonTypeIs(StringBuilder w, string function, string objectType, SqlWriter writeBase,
+        IReadOnlyList<string> path, bool parenthesizeChain = false)
+    {
+        w.Append(function).Append('(');
+        if (path.Count == 0)
+        {
+            writeBase();
+        }
+        else
+        {
+            bool parens = parenthesizeChain && path.Count > 1;
+            if (parens) w.Append('(');
+            WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+            if (parens) w.Append(')');
+        }
+        w.Append(") = '").Append(objectType).Append('\'');
     }
 
     /// <summary>Default: false. MySQL and Spark override.</summary>
@@ -579,12 +658,14 @@ public abstract class DialectBase : IDialect
 
     private void WriteJsonPathStep(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, int length, bool isFinal)
     {
-        if (length == 1)
+        SqlWriter below = length == 1 ? writeBase : () => WriteJsonPathStep(w, writeBase, path, length - 1, false);
+        string step = path[length - 1];
+        if (IsJsonIndexStep(step))
         {
-            WriteJsonFieldAccess(w, writeBase, path[0], isFinal);
+            WriteJsonIndexStep(w, below, step, isFinal);
             return;
         }
-        WriteJsonFieldAccess(w, () => WriteJsonPathStep(w, writeBase, path, length - 1, false), path[length - 1], isFinal);
+        WriteJsonFieldAccess(w, below, step, isFinal);
     }
 
     /// <summary>Default: the presence test ignores whether the value is jsonb. PostgreSQL overrides.</summary>

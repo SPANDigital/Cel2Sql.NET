@@ -242,7 +242,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(field, TestDialects.DuckDb,
             "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE (i->'sku'->>'code') = 'A1')");
         yield return Case(hasOne, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i ? 'sku')");
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->'sku' IS NOT NULL)");
         yield return Case(hasOneJson, TestDialects.PostgreSql,
             "EXISTS (SELECT 1 FROM json_array_elements(product.parts) AS p WHERE p->'sku' IS NOT NULL)");
         yield return Case(hasOne, TestDialects.MySql,
@@ -251,12 +251,12 @@ public class Cel2SqlObjectTypeTest
         // (conformance SPEC.md, "Missing keys and JSON null"), guarded as the repeated JSON field
         // may be NULL (suite v0.22.1, "NULL list columns").
         yield return Case(allNested, TestDialects.PostgreSql,
-            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT p->'sku'->'code' IS NOT NULL FROM json_array_elements(product.parts) AS p) END");
+            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT (CASE WHEN json_typeof(p->'sku') = 'object' THEN p->'sku'->'code' IS NOT NULL END) FROM json_array_elements(product.parts) AS p) END");
         yield return Case(allNested, TestDialects.DuckDb,
-            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT json_exists(p, '$.sku.code') FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p)) END");
+            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT (CASE WHEN json_type(p->'sku') = 'OBJECT' THEN json_exists(p, '$.sku.code') END) FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p)) END");
         // An inner comprehension's variable of the same name hides the JSON element.
         yield return Case(shadowed, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i ? 'sku' AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS i WHERE i = 'a'))");
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->'sku' IS NOT NULL AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS i WHERE i = 'a'))");
         // A dyn list inside a JSON column: elements compared as they are stay text.
         yield return Case(dynNested, TestDialects.PostgreSql,
             "EXISTS (SELECT 1 FROM json_array_elements_text(product.attributes->'specs'->'finishes') AS f WHERE f = 'matte')");

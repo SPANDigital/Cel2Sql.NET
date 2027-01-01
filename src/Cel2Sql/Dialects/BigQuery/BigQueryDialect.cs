@@ -220,6 +220,26 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary>
+    /// A path with a list index in it is one path, <c>JSON_VALUE(tree, '$.rows[0].a.b')</c>, as
+    /// <c>JSON_VALUE(doc, '$.labels[0]')</c> is, and <c>JSON_QUERY</c> where it is read as JSON
+    /// (conformance SPEC.md, "JSON key chains", "A chain after a list index"). A path of keys
+    /// alone is one call per key, as before.
+    /// </summary>
+    public override void WriteJsonPathAccess(StringBuilder w, SqlWriter writeBase, IReadOnlyList<string> path, bool isFinal)
+    {
+        if (!HasJsonIndexStep(path))
+        {
+            base.WriteJsonPathAccess(w, writeBase, path, isFinal);
+            return;
+        }
+        w.Append(isFinal ? "JSON_VALUE(" : "JSON_QUERY(");
+        writeBase();
+        w.Append(", '$");
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
+        w.Append("')");
+    }
+
+    /// <summary>
     /// <c>JSON_QUERY(x, '$.k') IS NOT NULL</c>. On a <c>JSON</c> value <c>JSON_QUERY</c> gives the
     /// JSON value null for a key whose value is null, which is not SQL NULL, and SQL NULL for a
     /// missing key; <c>JSON_VALUE</c> gives SQL NULL for both, and <c>has()</c> is true of a key
@@ -271,15 +291,19 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     }
 
     /// <summary><c>JSON_QUERY(x, '$.a.b') IS NOT NULL</c>, as <see cref="WriteJsonExistence"/> for one key.</summary>
+    /// <summary>True (conformance SPEC.md, "has() where CEL fails").</summary>
+    public override bool GuardsJsonKeyPresence => true;
+
+    /// <summary><c>JSON_TYPE(JSON_QUERY(x, '$.a')) = 'object'</c>, <c>JSON_TYPE(x)</c> for the column itself.</summary>
+    public override void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        WriteJsonTypeIs(w, "JSON_TYPE", "object", writeBase, path);
+
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("JSON_QUERY(");
         writeRoot();
         w.Append(", '$");
-        foreach (string segment in pathSegments)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(segment));
-        }
+        AppendJsonSteps(w, pathSegments, EscapeJsonFieldName);
         w.Append("') IS NOT NULL");
     }
 
@@ -625,10 +649,7 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append("JSON_VALUE(");
         writeBase();
         w.Append(", '$");
-        foreach (string key in path)
-        {
-            w.Append('.').Append(EscapeJsonFieldName(key));
-        }
+        AppendJsonSteps(w, path, EscapeJsonFieldName);
         w.Append('[').Append(index).Append("]')");
     }
 

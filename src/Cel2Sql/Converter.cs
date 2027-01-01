@@ -321,6 +321,10 @@ internal sealed class Converter
         // The indexes whose chain's root identifier is bound, where they stand, by an iteration
         // or accumulator variable: one walk, each node with the names bound around it.
         var shadowed = new HashSet<long>();
+        // The indexes whose chain's root is the iteration variable of a comprehension over a
+        // JSON list of objects (conformance SPEC.md, "JSON key chains", "Chains on loop
+        // elements"): v["k"] is v.k there, as on a column.
+        var elementKeys = new HashSet<long>();
         var stack = new Stack<(CelExprNode Node, ScopeNames? Bound)>();
         stack.Push((expr, null));
         while (stack.Count != 0)
@@ -335,9 +339,9 @@ internal sealed class Converter
                 {
                     CelCallNode call = e.Call();
                     if (bound != null && call.Function == INDEX && call.Args.Count == 2 && IsStringLiteral(call.Args[1])
-                        && GetRootIdentName(call.Args[0]) is { } root && bound.Contains(root))
+                        && GetRootIdentName(call.Args[0]) is { } root && bound.Find(root) is { } binding)
                     {
-                        shadowed.Add(e.Id);
+                        (binding.JsonElement ? elementKeys : shadowed).Add(e.Id);
                     }
                     if (call.Target != null) stack.Push((call.Target, bound));
                     foreach (CelExprNode a in call.Args) stack.Push((a, bound));
@@ -357,7 +361,8 @@ internal sealed class Converter
                     CelComprehensionNode c = e.Comprehension();
                     stack.Push((c.IterRange, bound));
                     stack.Push((c.AccuInit, bound));
-                    var inner = new ScopeNames(c.AccuVar, new ScopeNames(c.IterVar, bound));
+                    var inner = new ScopeNames(c.AccuVar, false,
+                        new ScopeNames(c.IterVar, RangesOverJsonObjects(c, bound), bound));
                     stack.Push((c.LoopCondition, inner));
                     stack.Push((c.LoopStep, inner));
                     stack.Push((c.Result, inner));
@@ -368,9 +373,9 @@ internal sealed class Converter
         CelExprNode result = expr.ReplaceKeyIndexesWithFields(index =>
         {
             CelExprNode operand = index.Call().Args[0];
-            if (shadowed.Contains(index.Id) || !IsJsonValueNode(operand)) return false;
+            if (!elementKeys.Contains(index.Id) && (shadowed.Contains(index.Id) || !IsJsonValueNode(operand))) return false;
             // Typed as the field would be: a field of a dyn value is dyn.
-            if (GetType(operand)?.Kind == CelTypeKind.Dyn && GetType(index)?.Kind != CelTypeKind.Dyn)
+            if (IsDynThroughIndexes(operand) && GetType(index)?.Kind != CelTypeKind.Dyn)
             {
                 _keyFieldTypes[index.Id] = CelTypeRef.Dyn;
             }
@@ -381,16 +386,63 @@ internal sealed class Converter
         return result;
     }
 
-    /// <summary>The names bound around a node, innermost first (<see cref="FieldsForKeyIndexes"/>).</summary>
-    private sealed record ScopeNames(string Name, ScopeNames? Outer)
+    /// <summary>
+    /// Whether the iteration variable of <paramref name="c"/> is a JSON value, as
+    /// <see cref="JsonElementsOf"/> decides when the comprehension is written: it ranges over a
+    /// list held in JSON and reads a field or key of its element. The range's root is read in
+    /// the scope <paramref name="bound"/>: a root bound by an enclosing comprehension is JSON
+    /// only where that comprehension's element is.
+    /// </summary>
+    private bool RangesOverJsonObjects(CelComprehensionNode c, ScopeNames? bound)
     {
-        public bool Contains(string name)
+        CelExprNode range = c.IterRange;
+        if (!SelectsFieldOf(c.LoopStep, c.IterVar)) return false;
+        string? root = GetRootIdentName(range);
+        if (root != null && bound?.Find(root) is { } binding)
+        {
+            return binding.JsonElement && IsChainStep(range);
+        }
+        return IsJSONArrayRange(range)
+            || (GetType(range)?.Kind is CelTypeKind.Dyn or CelTypeKind.List && IsChainStep(range) && IsJsonValueNode(range));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="node"/> is a <c>dyn</c> value, where a list index of a <c>dyn</c>
+    /// value is <c>dyn</c> too: Cel.NET infers the type of each step from its use, so in
+    /// <c>product.attributes["variants"][0]["color"] != "x"</c> it types the index <c>[0]</c> as a
+    /// map. Each such index passed is typed <c>dyn</c> (<see cref="_keyFieldTypes"/>), so a run of
+    /// indexes is walked once.
+    /// </summary>
+    private bool IsDynThroughIndexes(CelExprNode node)
+    {
+        List<CelExprNode>? indexes = null;
+        CelExprNode cur = node;
+        while (IsListIndexStep(cur) && GetType(cur)?.Kind != CelTypeKind.Dyn)
+        {
+            (indexes ??= new List<CelExprNode>()).Add(cur);
+            cur = cur.Call().Args[0];
+        }
+        if (GetType(cur)?.Kind != CelTypeKind.Dyn) return false;
+        if (indexes != null)
+        {
+            foreach (CelExprNode i in indexes) _keyFieldTypes[i.Id] = CelTypeRef.Dyn;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The names bound around a node, innermost first (<see cref="FieldsForKeyIndexes"/>), each
+    /// with whether it is the element of a comprehension over a JSON list of objects.
+    /// </summary>
+    private sealed record ScopeNames(string Name, bool JsonElement, ScopeNames? Outer)
+    {
+        public ScopeNames? Find(string name)
         {
             for (ScopeNames? s = this; s != null; s = s.Outer)
             {
-                if (string.Equals(s.Name, name, StringComparison.Ordinal)) return true;
+                if (string.Equals(s.Name, name, StringComparison.Ordinal)) return s;
             }
-            return false;
+            return null;
         }
     }
 
@@ -1518,9 +1570,26 @@ internal sealed class Converter
     /// </summary>
     private void VisitHasField(CelExprNode expr)
     {
+        bool top = _exprAtTop;
+        int start = _str.Length;
+        VisitHasFieldForm(expr);
+        // A form that is a CASE (MySQL and Spark after a list index) is in parentheses of its
+        // own away from the top: NOT (CASE ... END).
+        if (!top && _str.Length - start > 5 && _str.ToString(start, 5) == "CASE ")
+        {
+            _str.Insert(start, '(');
+            _str.Append(')');
+        }
+    }
+
+    private void VisitHasFieldForm(CelExprNode expr)
+    {
         CelSelectNode sel = expr.Select();
         CelExprNode operand = sel.Operand;
         string field = sel.Field;
+        // Away from the top a has() of a JSON key is NULL where its parent is not an object
+        // (conformance SPEC.md, "JSON key chains", "has() where CEL fails").
+        bool guard = !_exprAtTop && _dialect.GuardsJsonKeyPresence;
 
         if (!_dialect.SupportsJsonKeyPresence && IsMapOrDyn(GetType(operand)))
         {
@@ -1533,7 +1602,7 @@ internal sealed class Converter
         string? rootName = GetRootIdentName(operand);
         if (rootName != null && IsJSONElementVar(rootName))
         {
-            WriteJsonKeyPresence(operand, field, _jsonElementVars[rootName]);
+            WriteJsonKeyPresence(operand, field, _jsonElementVars[rootName], guard);
             return;
         }
 
@@ -1547,7 +1616,7 @@ internal sealed class Converter
             CelExprNode root = CollectJsonKeyPath(operand, keys, _depth + 1);
             if (IsJsonValueNode(root))
             {
-                WriteJsonKeyPresence(operand, field, IsJsonbSource(root));
+                WriteJsonKeyPresence(operand, field, IsJsonbSource(root), guard);
                 return;
             }
         }
@@ -1569,7 +1638,9 @@ internal sealed class Converter
                     _dialect.WriteJsonExtractPath(_str, isJSONB, path, () => Visit(root));
                     return;
                 }
-                _dialect.WriteJsonExistence(_str, isJSONB, field, () => Visit(operand));
+                SqlWriter writeColumn = () => Visit(operand);
+                WriteGuardedKeyPresence(guard, isJSONB, writeColumn, Array.Empty<string>(),
+                    () => _dialect.WriteJsonExistence(_str, isJSONB, field, writeColumn));
                 return;
             }
         }
@@ -1586,23 +1657,50 @@ internal sealed class Converter
     /// dialect's key test for one key, its path probe for a path of two or more (the keys of
     /// the key steps above <paramref name="field"/>, <see cref="CollectJsonKeyPath"/>).
     /// </summary>
-    private void WriteJsonKeyPresence(CelExprNode operand, string field, bool isJsonb)
+    private void WriteJsonKeyPresence(CelExprNode operand, string field, bool isJsonb, bool guard)
     {
         _dialect.ValidateJsonKey(field);
         var path = new List<string>();
         CelExprNode root = CollectJsonKeyPath(operand, path, _depth + 1);
+        var parent = guard ? path.ToArray() : Array.Empty<string>();
         path.Add(field);
         // The has() node is this key step; the key steps above it are counted by the depth
         // at which the root is visited.
         SqlWriter writeRoot = VisitJsonRoot(root, _depth + path.Count - 1);
-        if (path.Count == 1)
+        WriteGuardedKeyPresence(guard, isJsonb, writeRoot, parent, () =>
         {
-            _dialect.WriteJsonExistence(_str, isJsonb, field, writeRoot);
-        }
-        else
+            if (path.Count == 1)
+            {
+                _dialect.WriteJsonExistence(_str, isJsonb, field, writeRoot);
+            }
+            else
+            {
+                _dialect.WriteJsonExtractPath(_str, isJsonb, path, writeRoot, guard);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Writes the <c>has()</c> form <paramref name="writeForm"/>, and where
+    /// <paramref name="guard"/>, guarded by the test that its parent, the value at
+    /// <paramref name="parentPath"/> below the root, is an object:
+    /// <c>(CASE WHEN jsonb_typeof(tree-&gt;'a') = 'object' THEN jsonb_extract_path(tree, 'a', 'b') IS NOT NULL END)</c>,
+    /// NULL where CEL fails (conformance SPEC.md, "JSON key chains", "has() where CEL fails").
+    /// For one key the parent is the root itself.
+    /// </summary>
+    private void WriteGuardedKeyPresence(bool guard, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> parentPath, Action writeForm)
+    {
+        if (!guard)
         {
-            _dialect.WriteJsonExtractPath(_str, isJsonb, path, writeRoot);
+            writeForm();
+            return;
         }
+        // In parentheses of its own: NOT (CASE ... END).
+        _str.Append("(CASE WHEN ");
+        _dialect.WriteJsonIsObject(_str, isJsonb, writeRoot, parentPath);
+        _str.Append(" THEN ");
+        writeForm();
+        _str.Append(" END)");
     }
 
     /// <summary>
@@ -6555,6 +6653,14 @@ internal sealed class Converter
             throw UnsupportedComprehension("exists() other than one comparison of the element, or of a field of "
                 + "it, with a constant over a field");
         }
+        // The element's keys are written in one go, never visited, but each is a node of the
+        // syntax tree below the comparison and counts toward the depth limit, as on the other
+        // dialects (conformance SPEC.md, "Limits", "Steps of a chain").
+        if (_depth + 1 + comparison.Keys.Count + 1 > _maxDepth)
+        {
+            throw ConversionException.Of(ErrorMessages.ConversionFailed,
+                "maximum recursion depth " + _maxDepth + " exceeded");
+        }
         ElementKind kind = GetElementKind(range);
         SqlWriter writeField;
         if (comparison.Keys.Count == 0)
@@ -7050,13 +7156,32 @@ internal sealed class Converter
         {
             return _jsonElementVars[root];
         }
-        TableAndField? tf = GetTableAndFieldFromSelectChain(expr);
+        TableAndField? tf = ColumnOfPath(expr);
         if (tf != null)
         {
             FieldSchema? fieldSchema = FindFieldSchema(tf.Table, tf.Field);
             if (fieldSchema != null) return fieldSchema.IsJsonb;
         }
         return true;
+    }
+
+    /// <summary>
+    /// The column a path of keys and list indexes starts from (<c>product.tree_json</c> in
+    /// <c>product.tree_json.rows[0].a.labels</c>), as <see cref="GetTableAndFieldFromSelectChain"/>
+    /// gives it for a path of fields alone; one walk down the path.
+    /// </summary>
+    private static TableAndField? ColumnOfPath(CelExprNode expr)
+    {
+        CelExprNode cur = expr;
+        while (IsPathStep(cur))
+        {
+            if (cur.Kind == CelExprKind.Select && cur.Select().Operand.Kind == CelExprKind.Ident)
+            {
+                return new TableAndField(cur.Select().Operand.Ident().Name, cur.Select().Field);
+            }
+            cur = ChainOperand(cur);
+        }
+        return cur.Kind == CelExprKind.Ident ? new TableAndField("", cur.Ident().Name) : null;
     }
 
     /// <summary>Enumeration of comprehension kinds.</summary>
@@ -8183,7 +8308,7 @@ internal sealed class Converter
     private bool IsJsonValueNode(CelExprNode expr)
     {
         if (RootIsJson(expr)) return true;
-        if (!IsChainStep(expr) || _schemas == null || _schemas.Count == 0) return false;
+        if (!IsPathStep(expr) || _schemas == null || _schemas.Count == 0) return false;
         SchemaChain c = SchemaChainOf(expr);
         return c.KeyStep || c.SchemaJson;
     }
@@ -8206,7 +8331,16 @@ internal sealed class Converter
             : expr.Kind == CelExprKind.Call && expr.Call().Function == INDEX && expr.Call().Args.Count == 2
                 && IsStringLiteral(expr.Call().Args[1]);
 
-    /// <summary>The operand of a chain step (<see cref="IsChainStep"/>).</summary>
+    /// <summary>A constant int index, <c>x[0]</c>: a list index step of a JSON path where <c>x</c> is JSON.</summary>
+    private static bool IsListIndexStep(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Call && expr.Call().Function == INDEX && expr.Call().Args.Count == 2
+            && expr.Call().Args[1].Kind == CelExprKind.Constant
+            && expr.Call().Args[1].Constant().Kind == CelConstantKind.Int64Value;
+
+    /// <summary>A step of a JSON path: a key (<see cref="IsChainStep"/>) or a list index (<see cref="IsListIndexStep"/>).</summary>
+    private static bool IsPathStep(CelExprNode expr) => IsChainStep(expr) || IsListIndexStep(expr);
+
+    /// <summary>The operand of a chain step (<see cref="IsPathStep"/>).</summary>
     private static CelExprNode ChainOperand(CelExprNode step) =>
         step.Kind == CelExprKind.Select ? step.Select().Operand : step.Call().Args[0];
 
@@ -8234,7 +8368,7 @@ internal sealed class Converter
         CelExprNode cur = step;
         SchemaChain below = default;
         bool belowIsStep = false;
-        while (IsChainStep(cur))
+        while (IsPathStep(cur))
         {
             if (_schemaChains.TryGetValue(cur.Key, out below))
             {
@@ -8260,12 +8394,12 @@ internal sealed class Converter
                 // A step into JSON: the operand is a JSON column or a value inside it, reached
                 // by fields, or a key step reached by an index.
                 bool keyStep = belowIsStep
-                    && (operand.Kind == CelExprKind.Select ? below.SchemaJson : below.KeyStep);
+                    && (operand.Kind == CelExprKind.Select ? below.SchemaJson || below.KeyStep : below.KeyStep);
                 c = new SchemaChain(keyStep, schemaJson);
             }
             else
             {
-                // A string index into a JSON value.
+                // A string index into a JSON value, or a list index into one.
                 c = new SchemaChain(belowIsStep && (below.KeyStep || below.SchemaJson), false);
             }
             _schemaChains[n.Key] = c;
@@ -8292,16 +8426,28 @@ internal sealed class Converter
         int start = path.Count;
         CelExprNode b = expr;
         int depth = exprDepth;
-        while (IsChainStep(b) && (rootJson || (schemas && SchemaChainOf(b).KeyStep)))
+        while (IsPathStep(b) && (rootJson || (schemas && SchemaChainOf(b).KeyStep)))
         {
             if (depth > _maxDepth)
             {
                 throw ConversionException.Of(ErrorMessages.ConversionFailed,
                     "maximum recursion depth " + _maxDepth + " exceeded");
             }
-            string key = b.Kind == CelExprKind.Select ? b.Select().Field : b.Call().Args[1].Constant().StringValue;
-            _dialect.ValidateJsonKey(key);
-            path.Add(key);
+            if (IsChainStep(b))
+            {
+                string key = b.Kind == CelExprKind.Select ? b.Select().Field : b.Call().Args[1].Constant().StringValue;
+                _dialect.ValidateJsonKey(key);
+                path.Add(key);
+            }
+            else
+            {
+                // A list index with more steps after it is a step of the one path, kept as JSON
+                // (conformance SPEC.md, "JSON key chains", "A chain after a list index"), given
+                // as its digits (DialectBase.IsJsonIndexStep).
+                CelExprNode index = b.Call().Args[1];
+                CheckConstantListIndex(index);
+                path.Add(index.Constant().Int64Value.ToString(CultureInfo.InvariantCulture));
+            }
             b = ChainOperand(b);
             depth++;
         }
@@ -8765,7 +8911,10 @@ internal sealed class Converter
 
     /// <summary>
     /// True when nothing of the current expression precedes the write position: the output is
-    /// empty, or its last character other than a space is <c>(</c> or <c>,</c>.
+    /// empty, or its last character other than a space is <c>(</c> or <c>,</c>, or it ends in the
+    /// <c>WHERE</c> of a comprehension's subquery, whose condition is a whole expression
+    /// (<see cref="VisitConditionWithElement"/>; <c>... WHERE v-&gt;&gt;'color' LIKE 're%'</c>,
+    /// conformance key_chains/loop_starts_with_field).
     /// </summary>
     private bool IsAtExpressionStart()
     {
@@ -8773,7 +8922,8 @@ internal sealed class Converter
         {
             char c = _str[i];
             if (c == ' ') continue;
-            return c == '(' || c == ',';
+            return c == '(' || c == ','
+                || (c == 'E' && i >= 5 && _str[i - 5] == ' ' && _str.ToString(i - 4, 5) == "WHERE");
         }
         return true;
     }

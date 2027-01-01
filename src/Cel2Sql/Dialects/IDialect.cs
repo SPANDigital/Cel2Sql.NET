@@ -379,6 +379,31 @@ public interface IDialect
     /// </summary>
     void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot);
 
+    /// <summary>
+    /// As <see cref="WriteJsonExtractPath(StringBuilder, bool, IReadOnlyList{string}, SqlWriter)"/>,
+    /// where <paramref name="parentTested"/> says that the form stands inside the guard of
+    /// <see cref="WriteJsonIsObject"/>, which tests what the form would otherwise test itself
+    /// (MySQL's test that each list indexed is an array). The default ignores it.
+    /// </summary>
+    void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot, bool parentTested);
+
+    /// <summary>
+    /// Whether <c>has()</c> of a JSON key away from the top of a condition is guarded by a test
+    /// that its parent is an object, <c>CASE WHEN &lt;parent is an object&gt; THEN &lt;has()&gt; END</c>,
+    /// so that it is NULL where CEL fails (conformance SPEC.md, "JSON key chains", "has() where
+    /// CEL fails"). False by default: Spark's form is NULL there already, and OpenSearch has no
+    /// <c>has()</c> of a JSON key. PostgreSQL, MySQL, SQLite, DuckDB and BigQuery override.
+    /// </summary>
+    bool GuardsJsonKeyPresence { get; }
+
+    /// <summary>
+    /// Writes the test that the JSON value at <paramref name="path"/> below
+    /// <paramref name="writeBase"/> (the base itself for an empty path) is an object, read as
+    /// <see cref="WriteJsonNullTest"/> reads a value: <c>jsonb_typeof(tree-&gt;'a') = 'object'</c>.
+    /// Used where <see cref="GuardsJsonKeyPresence"/> holds.
+    /// </summary>
+    void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path);
+
     /// <summary>Writes a JSON array membership test for the IN operator.</summary>
     void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
 
