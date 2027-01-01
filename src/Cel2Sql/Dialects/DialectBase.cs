@@ -59,6 +59,13 @@ public abstract class DialectBase : IDialect
     public abstract void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot);
     public abstract void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
     public abstract void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
+
+    /// <inheritdoc cref="IDialect.WriteJsonArrayMembershipOfExpression"/>
+    public virtual void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    {
+        if (nested) WriteNestedJsonArrayMembership(w, writeElem, writeArray);
+        else WriteJsonArrayMembership(w, jsonFunc, writeElem, writeArray);
+    }
     public abstract void WriteExtract(StringBuilder w, string part, SqlWriter writeExpr, SqlWriter writeTz);
     public abstract void WriteContains(StringBuilder w, SqlWriter writeHaystack, SqlWriter writeNeedle);
     public abstract void WriteSplit(StringBuilder w, SqlWriter writeStr, SqlWriter writeDelim);
@@ -716,7 +723,8 @@ public abstract class DialectBase : IDialect
 
     /// <summary>Default: fails with <c>unsupported-dialect-feature</c>. Every dialect but OpenSearch overrides.</summary>
     public virtual void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
-        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant = true, string? element = null) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
 

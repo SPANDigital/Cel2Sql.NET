@@ -367,7 +367,8 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// <c>JSON_KEYS</c> gives the keys as they are, so the key is never written into a path.
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
-        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element) =>
         WriteJsonTypeCase(w, () =>
         {
             w.Append("JSON_TYPE(");

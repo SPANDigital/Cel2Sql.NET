@@ -242,7 +242,8 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     /// <c>CASE json_type(X) WHEN 'ARRAY' THEN ... WHEN 'OBJECT' THEN list_contains(json_keys(X), 'q') END</c>.
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
-        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element) =>
         WriteJsonTypeCase(w, () =>
         {
             w.Append("json_type(");
@@ -385,6 +386,19 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     public override void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
     {
         WriteJsonEachMembership(w, writeElem, writeArray);
+    }
+
+    /// <summary>
+    /// <c>v IN (SELECT json_extract_string(value, '$') FROM json_each(X) WHERE ... IS NOT NULL)</c>:
+    /// the value sought outside the subquery, where json_each's <c>key</c> and <c>value</c> cannot
+    /// hide a column of that name; false, as the literal form is, for a list holding a JSON null.
+    /// </summary>
+    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    {
+        writeElem();
+        w.Append(" IN (SELECT json_extract_string(value, '$') FROM json_each(");
+        writeArray();
+        w.Append(") WHERE json_extract_string(value, '$') IS NOT NULL)");
     }
 
     private static void WriteJsonEachMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)

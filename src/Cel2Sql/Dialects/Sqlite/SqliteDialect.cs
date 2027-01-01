@@ -422,9 +422,17 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// FROM json_each(X) WHERE key = 'q') END</c>, the type read by the one path from the root.
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
-        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element) =>
         WriteJsonTypeCase(w, () =>
         {
+            if (element != null && path.Count == 0)
+            {
+                // The element's json_each type: json_type(r.value) reads a string element
+                // holding JSON text as that text's type.
+                w.Append(element).Append(".type");
+                return;
+            }
             w.Append("json_type(");
             writeRoot();
             if (path.Count != 0)
@@ -435,12 +443,33 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             w.Append(')');
         }, "array", "object", writeListForm, () =>
         {
+            if (!keyIsConstant)
+            {
+                writeKey();
+                w.Append(" IN (SELECT key FROM json_each(");
+                writeJson();
+                w.Append("))");
+                return;
+            }
             w.Append("EXISTS (SELECT 1 FROM json_each(");
             writeJson();
             w.Append(") WHERE key = ");
             writeKey();
             w.Append(')');
         }, mapOnly, coalesce);
+
+    /// <summary>
+    /// <c>v IN (SELECT value FROM json_each(X) WHERE value IS NOT NULL)</c>: the value sought
+    /// outside the subquery, where json_each's <c>key</c> and <c>value</c> cannot hide a column of
+    /// that name; false, as the literal form is, for a list holding a JSON null.
+    /// </summary>
+    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    {
+        writeElem();
+        w.Append(" IN (SELECT value FROM json_each(");
+        writeArray();
+        w.Append(") WHERE value IS NOT NULL)");
+    }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {

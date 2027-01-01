@@ -524,17 +524,34 @@ public interface IDialect
     /// from and the steps to <c>X</c> (empty where <c>X</c> is the root); <paramref name="writeJson"/>
     /// writes <c>X</c> read as JSON; <paramref name="writeListForm"/> the membership of the value
     /// in <c>X</c> as a JSON list; <paramref name="writeKey"/> the value sought, a string literal
-    /// or a placeholder, never written into a path. <paramref name="coalesce"/> asks for
-    /// <c>COALESCE(&lt;list form&gt;, FALSE)</c>. The default fails with
+    /// or a placeholder, or where not <paramref name="keyIsConstant"/> any other string
+    /// expression, which must be written outside any subquery (so that a column it names is not
+    /// taken for one of the subquery's); never written into a path. <paramref name="coalesce"/> asks for
+    /// <c>COALESCE(&lt;list form&gt;, FALSE)</c>. <paramref name="element"/> names the iteration
+    /// variable where <c>X</c> is the element of a comprehension over a JSON list itself. The default fails with
     /// <c>unsupported-dialect-feature</c>; every dialect but OpenSearch overrides.
     /// </summary>
     void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
-        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant = true, string? element = null) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
 
     /// <summary>Writes a JSON array membership test for the IN operator.</summary>
     void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
+
+    /// <summary>
+    /// As <see cref="WriteJsonArrayMembership"/> (or, where <paramref name="nested"/>,
+    /// <see cref="WriteNestedJsonArrayMembership"/>), for a value sought that is not a literal:
+    /// a column or an expression, written outside any subquery the dialect reads the list with,
+    /// so that a column named <c>value</c> or <c>key</c> is not taken for the subquery's. The
+    /// default is the literal form, whose value is already outside.
+    /// </summary>
+    void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    {
+        if (nested) WriteNestedJsonArrayMembership(w, writeElem, writeArray);
+        else WriteJsonArrayMembership(w, jsonFunc, writeElem, writeArray);
+    }
 
     /// <summary>Writes a nested JSON array membership test.</summary>
     void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);

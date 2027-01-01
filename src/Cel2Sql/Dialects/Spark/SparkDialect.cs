@@ -491,7 +491,8 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// "Membership in a dyn value").
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
-        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce)
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element)
     {
         int lastIndex = -1;
         for (int i = 0; i < path.Count; i++)
@@ -516,8 +517,8 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
             w.Append("CASE WHEN ");
             WriteJsonPathAccess(w, writeRoot, path.Take(lastIndex + 2).ToList(), isFinal: false);
             w.Append(" IS NOT NULL THEN ");
-            var element = path.Take(lastIndex + 1).ToList();
-            root = () => WriteJsonPathAccess(w, writeRoot, element, isFinal: false);
+            var elementPath = path.Take(lastIndex + 1).ToList();
+            root = () => WriteJsonPathAccess(w, writeRoot, elementPath, isFinal: false);
         }
         void FromJson(string leaf)
         {

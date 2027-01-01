@@ -49,6 +49,35 @@ public class Cel2SqlConformanceV034FormsTest
         }
     }
 
+    /// <summary>As <see cref="Convert"/>, in the default environment with more string variables (columns) and a depth limit.</summary>
+    private static string ConvertWith(string cel, string dialect, string[] columns, int? maxDepth = null, bool parameterized = false)
+    {
+        var env = new SuiteEnvironment
+        {
+            Dataset = Default.Dataset,
+            Variables = new Dictionary<string, string>(Default.Variables),
+            Functions = Default.Functions,
+        };
+        foreach (string c in columns) env.Variables[c] = "string";
+        try
+        {
+            CelAst ast = ConformanceEnvironments.Build(env, false).Compile(cel);
+            Action<ConvertOptions> baseOptions = ConformanceEnvironments.Options(env, DialectOf(dialect));
+            Action<ConvertOptions> options = o =>
+            {
+                baseOptions(o);
+                if (maxDepth is int d) o.WithMaxDepth(d);
+            };
+            return parameterized
+                ? Cel2SqlConverter.ConvertParameterized(ast, options).Sql
+                : Cel2SqlConverter.Convert(ast, options);
+        }
+        catch (ConversionException e)
+        {
+            return "ERR " + e.Message;
+        }
+    }
+
     private const string Age = "CASE WHEN age BETWEEN 0 AND 2147483647 THEN age END";
     private const string PgAge = "CASE WHEN age BETWEEN 0 AND 2147483647 THEN CAST(age AS INTEGER) END";
 
@@ -171,6 +200,8 @@ public class Cel2SqlConformanceV034FormsTest
     [InlineData("tree.labels[tree.n] != \"x\"", "tree[\"labels\"][tree[\"n\"]] != \"x\"")]
     [InlineData("tree.labels[-1] != \"x\"", "tree[\"labels\"][-1] != \"x\"")]
     [InlineData("has(tree.rows[age].a.b)", "has(tree[\"rows\"][age][\"a\"].b)")]
+    // An index read from JSON by key, and the keys after it.
+    [InlineData("tree.rows[tree.n].a.b == \"x\"", "tree.rows[tree[\"n\"]][\"a\"][\"b\"] == \"x\"")]
     // A list index of a key read by index is dyn, as in the field form, and takes the null test.
     [InlineData("tree.labels[0] != \"x\"", "tree[\"labels\"][0] != \"x\"")]
     // x in [] of a key of a loop element is not folded in either form.
@@ -260,6 +291,113 @@ public class Cel2SqlConformanceV034FormsTest
         string computed = DialectBase.JsonComputedIndexStep(() => w.Append('K'));
         Action write = () => TestDialects.Get(dialect).WriteJsonListIndex(w, () => w.Append('x'), new[] { "rows", computed }, 0);
         write.Should().Throw<ArgumentException>();
+    }
+
+    // --- Review follow-ups ---------------------------------------------------------------------
+
+    [Theory]
+    // A computed index that is a JSON value of a typed map takes the JSON number test: its text
+    // is never compared with the bounds (PostgreSQL "operator does not exist: text >= integer").
+    [InlineData(TestDialects.PostgreSql, "tree.labels[string_int_map[\"one\"]] == \"x\"",
+        "CASE WHEN jsonb_typeof(tree->'labels') = 'array' THEN tree->'labels'->>(CASE WHEN jsonb_typeof(string_int_map->'one') = 'number' THEN CASE WHEN (string_int_map->>'one')::numeric BETWEEN 0 AND 2147483647 AND (string_int_map->>'one')::numeric = FLOOR((string_int_map->>'one')::numeric) THEN CAST((string_int_map->>'one')::numeric AS INTEGER) END END) END = 'x'")]
+    [InlineData(TestDialects.BigQuery, "tree.labels[string_int_map.one] == \"x\"",
+        "JSON_VALUE(JSON_QUERY_ARRAY(tree, '$.labels')[SAFE_OFFSET(CASE WHEN JSON_TYPE(JSON_QUERY(string_int_map, '$.one')) = 'number' THEN CASE WHEN CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) BETWEEN 0 AND 2147483647 AND CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) = FLOOR(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64)) THEN CAST(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) AS INT64) END END)]) = 'x'")]
+    // An int index that reads JSON is written in its numeric form, not as text of the outer read.
+    [InlineData(TestDialects.PostgreSql, "tree.labels[nums_doc.nums[0]] == \"x\"",
+        "CASE WHEN jsonb_typeof(tree->'labels') = 'array' THEN tree->'labels'->>(CASE WHEN (CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->>0 END)::numeric BETWEEN 0 AND 2147483647 THEN CAST((CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->>0 END)::numeric AS INTEGER) END) END = 'x'")]
+    // Membership in the loop element itself: the element stays JSON and takes the dyn CASE;
+    // SQLite dispatches on the element's json_each type.
+    [InlineData(TestDialects.PostgreSql, "tree.rows.exists(r, \"q\" in r)",
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE CASE jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)")]
+    [InlineData(TestDialects.Sqlite, "tree.rows.exists(r, \"q\" in r)",
+        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE r.type WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE value = 'q') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE key = 'q') END)")]
+    [InlineData(TestDialects.MySql, "tree.rows.exists(r, \"q\" in r)",
+        "(SELECT COUNT(*) FROM JSON_TABLE(tree->>'$.rows', '$[*]' COLUMNS(value JSON PATH '$')) AS r WHERE CASE JSON_TYPE(r.value) WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('q'), r.value) WHEN 'OBJECT' THEN 'q' MEMBER OF(JSON_KEYS(r.value)) END) > 0")]
+    [InlineData(TestDialects.Sqlite, "tree.rows.exists(r, has(r.a) || \"a\" in r)",
+        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE WHEN r.type = 'object' THEN json_type(r.value, '$.a') IS NOT NULL END OR CASE r.type WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE value = 'a') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE key = 'a') END)")]
+    // A path below the element keeps the v0.34.0 form (loop_tree_in_field_field).
+    [InlineData(TestDialects.Sqlite, "tree.rows.exists(r, \"q\" in r.a)",
+        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE json_type(r.value, '$.a') WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(json_extract(r.value, '$.a')) WHERE value = 'q') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(json_extract(r.value, '$.a')) WHERE key = 'q') END)")]
+    // A key sought that is an expression: parenthesized where an operator could bind to the JSON read.
+    [InlineData(TestDialects.PostgreSql, "(name + \"x\") in page", "CASE WHEN jsonb_typeof(page) = 'object' THEN page->(name || 'x') IS NOT NULL END")]
+    [InlineData(TestDialects.Sqlite, "(name + \"x\") in page", "CASE WHEN json_type(page) = 'object' THEN (name || 'x') IN (SELECT key FROM json_each(page)) END")]
+    [InlineData(TestDialects.MySql, "(name + \"x\") in page", "CASE WHEN JSON_TYPE(page) = 'OBJECT' THEN (CONCAT(name, 'x')) MEMBER OF(JSON_KEYS(page)) END")]
+    [InlineData(TestDialects.PostgreSql, "name in page", "CASE WHEN jsonb_typeof(page) = 'object' THEN page->name IS NOT NULL END")]
+    public void TheReviewFormIs(string dialect, string cel, string expected)
+    {
+        Convert(cel, dialect).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(TestDialects.Sqlite, "key in tree",
+        "CASE json_type(tree) WHEN 'array' THEN key IN (SELECT value FROM json_each(tree) WHERE value IS NOT NULL) WHEN 'object' THEN key IN (SELECT key FROM json_each(tree)) END")]
+    [InlineData(TestDialects.Sqlite, "value in page", "CASE WHEN json_type(page) = 'object' THEN value IN (SELECT key FROM json_each(page)) END")]
+    [InlineData(TestDialects.Sqlite, "value in doc.labels", "value IN (SELECT value FROM json_each(json_extract(doc, '$.labels')) WHERE value IS NOT NULL)")]
+    [InlineData(TestDialects.DuckDb, "key in tree",
+        "CASE json_type(tree) WHEN 'ARRAY' THEN key IN (SELECT json_extract_string(value, '$') FROM json_each(tree) WHERE json_extract_string(value, '$') IS NOT NULL) WHEN 'OBJECT' THEN list_contains(json_keys(tree), key) END")]
+    [InlineData(TestDialects.DuckDb, "value in doc.labels",
+        "value IN (SELECT json_extract_string(value, '$') FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') IS NOT NULL)")]
+    [InlineData(TestDialects.PostgreSql, "key in tree",
+        "CASE jsonb_typeof(tree) WHEN 'array' THEN key = ANY(ARRAY(SELECT jsonb_array_elements_text(tree))) WHEN 'object' THEN tree->key IS NOT NULL END")]
+    [InlineData(TestDialects.BigQuery, "value in page", "CASE WHEN JSON_TYPE(page) = 'object' THEN page[value] IS NOT NULL END")]
+    [InlineData(TestDialects.Spark, "value in page", "map_contains_key(from_json(page, 'MAP<STRING, STRING>'), value)")]
+    public void AColumnSoughtIsNotTakenForASubquerysColumn(string dialect, string cel, string expected)
+    {
+        // A column named key or value is written outside the json_each subquery, whose key and
+        // value would otherwise hide it (WHERE key = key).
+        ConvertWith(cel, dialect, new[] { "key", "value" }).Should().Be(expected);
+        ConvertWith(cel, dialect, new[] { "key", "value" }, parameterized: true).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("tree.rows.exists(r, \"q\" in r)")]
+    [InlineData("tree.rows.exists(r, has(r.a) || \"a\" in r)")]
+    [InlineData("tree.grid.exists(g, !(\"a\" in g))")]
+    public void SparkRefusesMembershipInTheLoopElement(string cel)
+    {
+        Convert(cel, TestDialects.Spark).Should().Be("ERR " + ErrorMessages.UnsupportedDialectFeature);
+    }
+
+    [Theory]
+    [InlineData("tree[\"a-b\"][-1].x == \"q\"")]
+    [InlineData("tree.rows[-1][\"a-b\"] == \"q\"")]
+    [InlineData("tree.rows[-1][tree[\"a-b\"]] == \"q\"")]
+    [InlineData("tree[\"a-b\"][-1] != \"q\"")]
+    [InlineData("size(tree[\"a-b\"][-1].x) == 1")]
+    [InlineData("\"q\" in tree[\"a-b\"][-1].x")]
+    public void AKeyOfAPathThatReadsNothingIsStillChecked(string cel)
+    {
+        foreach (string dialect in AllDialects.Where(d => d != "OpenSearch"))
+        {
+            Convert(cel, dialect).Should().Be("ERR Invalid field name", "{0} on {1}", cel, dialect);
+        }
+        // OpenSearch may refuse the form (size(), a list index) before it reaches the key.
+        Convert(cel, "OpenSearch").Should().BeOneOf("ERR Invalid field name", "ERR " + ErrorMessages.UnsupportedDialectFeature);
+    }
+
+    public static IEnumerable<object[]> DepthBypasses()
+    {
+        string chain = string.Concat(Enumerable.Repeat(".a", 110));
+        yield return new object[] { "tree.rows[-1]" + chain + " == \"x\"", 100 };
+        yield return new object[] { "tree.rows[-1]" + chain + " != \"x\"", 100 };
+        yield return new object[] { "tree.rows[tree.n" + chain + "].b == \"x\"", 100 };
+        yield return new object[] { "tree.rows[age]" + chain + " == \"x\"", 100 };
+        yield return new object[] { "has(tree.a.b[1u].c)", 3 };
+        yield return new object[] { "has(tree.a.b[1.0].c)", 3 };
+        yield return new object[] { "has(tree.a.b[age].c)", 3 };
+        yield return new object[] { "tree.a.b.c[-1] == \"x\"", 4 };
+        yield return new object[] { "tree.a.b.c[-1] != \"x\"", 4 };
+        yield return new object[] { "size(tree.a.b[-1].c) == 1", 3 };
+    }
+
+    [Theory]
+    [MemberData(nameof(DepthBypasses))]
+    public void NoIndexFormBypassesTheDepthLimit(string cel, int maxDepth)
+    {
+        foreach (string dialect in AllDialects.Where(d => d != "OpenSearch"))
+        {
+            ConvertWith(cel, dialect, Array.Empty<string>(), maxDepth).Should().Be("ERR " + ErrorMessages.ConversionFailed, "{0} on {1}", cel, dialect);
+        }
     }
 
     // --- Limits -------------------------------------------------------------------------------

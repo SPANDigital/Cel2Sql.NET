@@ -332,7 +332,8 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     /// not found or <c>X</c> is not an object (GoogleSQL, "JSON subscript operator").
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
-        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce) =>
+        SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        bool keyIsConstant, string? element) =>
         WriteJsonTypeCase(w, () =>
         {
             w.Append("JSON_TYPE(");
