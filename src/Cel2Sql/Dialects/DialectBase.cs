@@ -61,7 +61,7 @@ public abstract class DialectBase : IDialect
     public abstract void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray);
 
     /// <inheritdoc cref="IDialect.WriteJsonArrayMembershipOfExpression"/>
-    public virtual void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    public virtual void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
     {
         if (nested) WriteNestedJsonArrayMembership(w, writeElem, writeArray);
         else WriteJsonArrayMembership(w, jsonFunc, writeElem, writeArray);
@@ -724,7 +724,7 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: fails with <c>unsupported-dialect-feature</c>. Every dialect but OpenSearch overrides.</summary>
     public virtual void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant = true, string? element = null) =>
+        bool keyIsConstant = true, string? element = null, bool keyNullIsFalse = false) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
 

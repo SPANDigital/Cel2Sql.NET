@@ -528,12 +528,14 @@ public interface IDialect
     /// expression, which must be written outside any subquery (so that a column it names is not
     /// taken for one of the subquery's); never written into a path. <paramref name="coalesce"/> asks for
     /// <c>COALESCE(&lt;list form&gt;, FALSE)</c>. <paramref name="element"/> names the iteration
-    /// variable where <c>X</c> is the element of a comprehension over a JSON list itself. The default fails with
+    /// variable where <c>X</c> is the element of a comprehension over a JSON list itself.
+    /// <paramref name="keyNullIsFalse"/> asks for FALSE where the value sought is NULL (a NULL
+    /// column, CEL's null), where a form with it outside a subquery would be NULL. The default fails with
     /// <c>unsupported-dialect-feature</c>; every dialect but OpenSearch overrides.
     /// </summary>
     void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant = true, string? element = null) =>
+        bool keyIsConstant = true, string? element = null, bool keyNullIsFalse = false) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
 
@@ -544,10 +546,11 @@ public interface IDialect
     /// As <see cref="WriteJsonArrayMembership"/> (or, where <paramref name="nested"/>,
     /// <see cref="WriteNestedJsonArrayMembership"/>), for a value sought that is not a literal:
     /// a column or an expression, written outside any subquery the dialect reads the list with,
-    /// so that a column named <c>value</c> or <c>key</c> is not taken for the subquery's. The
-    /// default is the literal form, whose value is already outside.
+    /// so that a column named <c>value</c> or <c>key</c> is not taken for the subquery's.
+    /// <paramref name="nullIsFalse"/> asks for FALSE where the value sought is NULL (a NULL
+    /// column). The default is the literal form.
     /// </summary>
-    void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
     {
         if (nested) WriteNestedJsonArrayMembership(w, writeElem, writeArray);
         else WriteJsonArrayMembership(w, jsonFunc, writeElem, writeArray);

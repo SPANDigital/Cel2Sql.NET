@@ -423,7 +423,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element) =>
+        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
         WriteJsonTypeCase(w, () =>
         {
             if (element != null && path.Count == 0)
@@ -445,10 +445,12 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         {
             if (!keyIsConstant)
             {
+                if (keyNullIsFalse) w.Append("COALESCE(");
                 writeKey();
                 w.Append(" IN (SELECT key FROM json_each(");
                 writeJson();
                 w.Append("))");
+                if (keyNullIsFalse) w.Append(", FALSE)");
                 return;
             }
             w.Append("EXISTS (SELECT 1 FROM json_each(");
@@ -463,12 +465,14 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// outside the subquery, where json_each's <c>key</c> and <c>value</c> cannot hide a column of
     /// that name; false, as the literal form is, for a list holding a JSON null.
     /// </summary>
-    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
     {
+        if (nullIsFalse) w.Append("COALESCE(");
         writeElem();
         w.Append(" IN (SELECT value FROM json_each(");
         writeArray();
         w.Append(") WHERE value IS NOT NULL)");
+        if (nullIsFalse) w.Append(", FALSE)");
     }
 
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)

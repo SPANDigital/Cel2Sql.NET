@@ -272,7 +272,7 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element) =>
+        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
         WriteJsonTypeCase(w, () =>
         {
             w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");

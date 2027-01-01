@@ -243,7 +243,7 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element) =>
+        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
         WriteJsonTypeCase(w, () =>
         {
             w.Append("json_type(");
@@ -251,11 +251,13 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
             w.Append(')');
         }, "ARRAY", "OBJECT", writeListForm, () =>
         {
+            if (keyNullIsFalse) w.Append("COALESCE(");
             w.Append("list_contains(json_keys(");
             writeJson();
             w.Append("), ");
             writeKey();
             w.Append(')');
+            if (keyNullIsFalse) w.Append(", FALSE)");
         }, mapOnly, coalesce);
 
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
@@ -393,12 +395,14 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     /// the value sought outside the subquery, where json_each's <c>key</c> and <c>value</c> cannot
     /// hide a column of that name; false, as the literal form is, for a list holding a JSON null.
     /// </summary>
-    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false)
+    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
     {
+        if (nullIsFalse) w.Append("COALESCE(");
         writeElem();
         w.Append(" IN (SELECT json_extract_string(value, '$') FROM json_each(");
         writeArray();
         w.Append(") WHERE json_extract_string(value, '$') IS NOT NULL)");
+        if (nullIsFalse) w.Append(", FALSE)");
     }
 
     private static void WriteJsonEachMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)

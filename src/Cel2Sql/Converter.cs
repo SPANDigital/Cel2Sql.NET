@@ -4270,7 +4270,13 @@ internal sealed class Converter
         // subquery's (json_each's key and value); an operator in it is parenthesized in the
         // key test (PostgreSQL's -> binds more tightly than ||).
         bool constant = IsStringLiteral(elem);
-        SqlWriter writeKey = constant || elem.Kind is CelExprKind.Ident or CelExprKind.Select
+        bool jsonValue = IsJsonValueAccess(elem);
+        // A NULL column sought is CEL's null, in no list and no map's keys: FALSE, as the
+        // literal forms give (conformance SPEC.md, "NULL columns"); a JSON value sought that is
+        // missing stays NULL, as CEL fails there.
+        bool nullIsFalse = !constant && !jsonValue;
+        SqlWriter writeKey = constant || elem.Kind == CelExprKind.Ident || (elem.Kind == CelExprKind.Select && !jsonValue)
+                || (jsonValue && _dialect.JsonAccessNeedsParentheses)
             ? () => VisitInElement(elem)
             : () =>
             {
@@ -4300,11 +4306,29 @@ internal sealed class Converter
                 }
             };
         string jsonFunc = GetJSONArrayFunction(isJsonb, true);
-        _dialect.WriteJsonDynMembership(_str, isJsonb, writeRoot, path, writeJson,
-            constant
-                ? () => _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => VisitInElement(elem), writeJson)
-                : () => _dialect.WriteJsonArrayMembershipOfExpression(_str, jsonFunc, () => VisitInElement(elem), writeJson),
-            writeKey, mapOnly, !top && _dialect.CoalescesJsonListMembership, constant, element);
+        SqlWriter listForm = constant
+            ? () => _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => VisitInElement(elem), writeJson)
+            : jsonValue && _dialect.JsonValueMembershipInJsonLists
+                ? () => _dialect.WriteJsonValueMembership(_str, () => VisitInElement(elem), writeJson)
+                : () => _dialect.WriteJsonArrayMembershipOfExpression(_str, jsonFunc, () => VisitInElement(elem), writeJson, nullIsFalse: nullIsFalse);
+        bool coalesce = !top && _dialect.CoalescesJsonListMembership;
+        if (coalesce && jsonValue)
+        {
+            // COALESCE(..., FALSE) is for a list holding a null, not for a value sought that is
+            // missing, where CEL fails: CASE WHEN v IS NOT NULL THEN COALESCE(...) END.
+            SqlWriter form = listForm;
+            listForm = () =>
+            {
+                _str.Append("CASE WHEN ");
+                VisitInElement(elem);
+                _str.Append(" IS NOT NULL THEN COALESCE(");
+                form();
+                _str.Append(", FALSE) END");
+            };
+            coalesce = false;
+        }
+        _dialect.WriteJsonDynMembership(_str, isJsonb, writeRoot, path, writeJson, listForm,
+            writeKey, mapOnly, coalesce, constant, element, nullIsFalse);
     }
 
     /// <summary>Whether <paramref name="expr"/> is <c>elem in collection</c> written by <see cref="WriteDynMembership"/>.</summary>
@@ -4315,11 +4339,12 @@ internal sealed class Converter
 
     /// <summary>
     /// Whether <paramref name="elem"/> is a value sought by <see cref="WriteDynMembership"/>: a
-    /// string literal, or any other expression of CEL type string that is not itself a JSON value
-    /// (which SPEC does not cover; a JSON value sought keeps the list forms).
+    /// string literal, or any other expression of CEL type string, or a dyn JSON value: the
+    /// CASE follows the type of the JSON value sought in, whatever the value sought.
     /// </summary>
     private bool IsDynMembershipValue(CelExprNode elem) =>
-        IsStringLiteral(elem) || (IsStringType(GetType(elem)) && !IsJsonValueAccess(elem));
+        IsStringLiteral(elem) || IsStringType(GetType(elem))
+            || (IsJsonValueAccess(elem) && GetType(elem)?.Kind == CelTypeKind.Dyn);
 
     /// <summary>
     /// Handles IN for JSON arrays: elem = ANY(ARRAY(SELECT jsonb_array_elements_text(...)))
@@ -4354,7 +4379,7 @@ internal sealed class Converter
                 if (IsStringLiteral(elem) || elem.Kind == CelExprKind.Constant || IsJsonValueAccess(elem))
                     _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => VisitInElement(elem), () => VisitJSONArray(collection));
                 else
-                    _dialect.WriteJsonArrayMembershipOfExpression(_str, jsonFunc, () => VisitInElement(elem), () => VisitJSONArray(collection));
+                    _dialect.WriteJsonArrayMembershipOfExpression(_str, jsonFunc, () => VisitInElement(elem), () => VisitJSONArray(collection), nullIsFalse: true);
                 return;
             }
         }
@@ -4367,7 +4392,7 @@ internal sealed class Converter
             if (IsStringLiteral(elem) || elem.Kind == CelExprKind.Constant || IsJsonValueAccess(elem))
                 _dialect.WriteNestedJsonArrayMembership(_str, () => VisitInElement(elem), () => VisitJSONArray(collection));
             else
-                _dialect.WriteJsonArrayMembershipOfExpression(_str, GetJSONArrayFunction(true, true), () => VisitInElement(elem), () => VisitJSONArray(collection), nested: true);
+                _dialect.WriteJsonArrayMembershipOfExpression(_str, GetJSONArrayFunction(true, true), () => VisitInElement(elem), () => VisitJSONArray(collection), nested: true, nullIsFalse: true);
             return;
         }
 

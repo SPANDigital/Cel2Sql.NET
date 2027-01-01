@@ -368,7 +368,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element) =>
+        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
         WriteJsonTypeCase(w, () =>
         {
             w.Append("JSON_TYPE(");
@@ -376,10 +376,12 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
             w.Append(')');
         }, "ARRAY", "OBJECT", writeListForm, () =>
         {
+            if (keyNullIsFalse) w.Append("COALESCE(");
             writeKey();
             w.Append(" MEMBER OF(JSON_KEYS(");
             writeJson();
             w.Append("))");
+            if (keyNullIsFalse) w.Append(", FALSE)");
         }, mapOnly, coalesce);
 
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)

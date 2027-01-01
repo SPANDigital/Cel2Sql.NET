@@ -492,7 +492,7 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element)
+        bool keyIsConstant, string? element, bool keyNullIsFalse)
     {
         int lastIndex = -1;
         for (int i = 0; i < path.Count; i++)
