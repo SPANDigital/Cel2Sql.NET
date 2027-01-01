@@ -170,6 +170,12 @@ internal sealed class Converter
     private readonly int _maxOutputLength;
     private readonly bool _parameterize;
     private readonly IReadOnlySet<string> _jsonVariables;
+
+    /// <summary>The root identifier of a chain of fields and indexes, by node (<see cref="GetRootIdentName"/>).</summary>
+    private readonly Dictionary<object, string?> _rootIdentNames = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What the schema says of a chain step, by node (<see cref="SchemaChainOf"/>).</summary>
+    private readonly Dictionary<object, SchemaChain> _schemaChains = new(ReferenceEqualityComparer.Instance);
     private readonly IReadOnlyDictionary<string, string> _columnAliases;
     private readonly List<object?> _parameters = new();
     // The ids of the list concatenations that are operands of a concatenation guarded by its NULL
@@ -1433,7 +1439,7 @@ internal sealed class Converter
             || IsJsonKeyStep(operand))
         {
             var keys = new List<string>();
-            CelExprNode root = CollectJsonKeyPath(operand, keys);
+            CelExprNode root = CollectJsonKeyPath(operand, keys, _depth + 1);
             if (IsJsonValueNode(root))
             {
                 WriteJsonKeyPresence(operand, field, IsJsonbSource(root));
@@ -1479,7 +1485,7 @@ internal sealed class Converter
     {
         _dialect.ValidateJsonKey(field);
         var path = new List<string>();
-        CelExprNode root = CollectJsonKeyPath(operand, path);
+        CelExprNode root = CollectJsonKeyPath(operand, path, _depth + 1);
         path.Add(field);
         // The has() node is this key step; the key steps above it are counted by the depth
         // at which the root is visited.
@@ -1509,7 +1515,7 @@ internal sealed class Converter
     private void VisitJSONSelect(CelExprNode expr, bool isFinal)
     {
         var path = new List<string>();
-        CelExprNode root = CollectJsonKeyPath(expr, path);
+        CelExprNode root = CollectJsonKeyPath(expr, path, _depth);
         _jsonAccessSteps += path.Count;
         // expr, the last key step, has been entered; each key step between it and the root is
         // a node of the syntax tree too, so the root is visited as deep as it lies.
@@ -3612,7 +3618,7 @@ internal sealed class Converter
             // elements takes the type of the value it is compared with.
             long idx = index.Constant().Int64Value;
             var path = new List<string>();
-            CelExprNode root = CollectJsonKeyPath(operand, path);
+            CelExprNode root = CollectJsonKeyPath(operand, path, _depth + 1);
             SqlWriter writeRoot = VisitJsonRoot(root, _depth + path.Count);
             WriteJsonValue(expr, () =>
             {
@@ -4066,7 +4072,7 @@ internal sealed class Converter
             CelExprNode index = b.Call().Args[1];
             CheckConstantListIndex(index);
             long idx = index.Constant().Int64Value;
-            CelExprNode listRoot = CollectJsonKeyPath(b.Call().Args[0], path);
+            CelExprNode listRoot = CollectJsonKeyPath(b.Call().Args[0], path, _depth + 2);
             // json or jsonb by the list's own source, the root of its key path: a schema field
             // resolves from its column, whatever index lies between (product.aliases is json,
             // and so is product.attributes["labels"]). value is a child of the node being
@@ -4083,7 +4089,7 @@ internal sealed class Converter
             }
             return;
         }
-        CelExprNode root = CollectJsonKeyPath(b, path);
+        CelExprNode root = CollectJsonKeyPath(b, path, _depth + 1);
         // json or jsonb by the root of the key path (product.attributes["specs"].k is json).
         bool jsonb = IsJsonbSource(root);
         SqlWriter writeRoot = VisitJsonRoot(root, _depth + path.Count);
@@ -7890,26 +7896,21 @@ internal sealed class Converter
         // A step into JSON: the operand is the JSON column itself or a value inside it,
         // reached by fields or by a string index (product.metadata["specs"].k). table.column
         // is the column, not a key of a JSON value called table.
+        if (!expr.Select().TestOnly)
+        {
+            return SchemaChainOf(expr).KeyStep;
+        }
         CelExprNode operand = expr.Select().Operand;
-        return IsSchemaJSONValue(operand)
-            || (operand.Kind == CelExprKind.Call && IsJsonKeyStep(operand));
+        return IsChainStep(operand)
+            && (operand.Kind == CelExprKind.Select ? SchemaChainOf(operand).SchemaJson : SchemaChainOf(operand).KeyStep);
     }
 
     /// <summary>
     /// True when the expression is a column that the schema marks as JSON
     /// (<c>table.column</c>), or a field reached through one (<c>table.column.key...</c>).
     /// </summary>
-    private bool IsSchemaJSONValue(CelExprNode expr)
-    {
-        if (expr.Kind != CelExprKind.Select || expr.Select().TestOnly) return false;
-        CelExprNode operand = expr.Select().Operand;
-        if (operand.Kind == CelExprKind.Ident)
-        {
-            FieldSchema? fieldSchema = FindFieldSchema(operand.Ident().Name, expr.Select().Field);
-            return fieldSchema != null && fieldSchema.IsJson;
-        }
-        return IsSchemaJSONValue(operand);
-    }
+    private bool IsSchemaJSONValue(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Select && !expr.Select().TestOnly && SchemaChainOf(expr).SchemaJson;
 
     /// <summary>Whether <paramref name="name"/> is the element variable of a comprehension whose elements are JSON values.</summary>
     private bool IsJSONElementVar(string name) =>
@@ -7945,34 +7946,47 @@ internal sealed class Converter
     /// </summary>
     private string? GetRootIdentName(CelExprNode expr)
     {
+        // Walked once for a chain: every node passed on the way down gets the same answer, so a
+        // later call for any of them is a lookup (linear in the chain, not quadratic).
+        List<CelExprNode>? passed = null;
+        string? name = null;
         CelExprNode? cur = expr;
         while (cur != null)
         {
+            if (_rootIdentNames.TryGetValue(cur.Key, out name))
+            {
+                break;
+            }
+            CelExprNode? next = null;
             switch (cur.Kind)
             {
                 case CelExprKind.Ident:
-                    return cur.Ident().Name;
+                    name = cur.Ident().Name;
+                    break;
                 case CelExprKind.Select:
-                    cur = cur.Select().Operand;
+                    next = cur.Select().Operand;
                     break;
                 case CelExprKind.Call:
                 {
                     CelCallNode call = cur.Call();
                     if (INDEX == call.Function && call.Args.Count != 0)
                     {
-                        cur = call.Args[0];
-                    }
-                    else
-                    {
-                        return null;
+                        next = call.Args[0];
                     }
                     break;
                 }
-                default:
-                    return null;
+            }
+            (passed ??= new List<CelExprNode>()).Add(cur);
+            cur = next;
+        }
+        if (passed != null)
+        {
+            foreach (CelExprNode n in passed)
+            {
+                _rootIdentNames[n.Key] = name;
             }
         }
-        return null;
+        return name;
     }
 
     /// <summary>Checks if the expression chain contains a JSON field access.</summary>
@@ -8045,16 +8059,9 @@ internal sealed class Converter
     /// </summary>
     private bool IsJsonKeyStep(CelExprNode expr)
     {
-        if (expr.Kind == CelExprKind.Select)
-        {
-            return !expr.Select().TestOnly && ShouldUseJSONPath(expr);
-        }
-        if (expr.Kind == CelExprKind.Call && expr.Call().Function == INDEX && expr.Call().Args.Count == 2
-            && IsStringLiteral(expr.Call().Args[1]))
-        {
-            return IsJsonValueNode(expr.Call().Args[0]);
-        }
-        return false;
+        if (!IsChainStep(expr)) return false;
+        if (RootIsJson(expr)) return true;
+        return _schemas != null && _schemas.Count != 0 && SchemaChainOf(expr).KeyStep;
     }
 
     /// <summary>
@@ -8063,47 +8070,130 @@ internal sealed class Converter
     /// </summary>
     private bool IsJsonValueNode(CelExprNode expr)
     {
-        // ShouldUseJSONPath holds for a JSON variable or element itself and anything indexed
-        // from one; IsSchemaJSONValue for a schema JSON column and fields below it. A chain of
-        // steps is walked without recursion so that its cost stays linear.
-        CelExprNode cur = expr;
-        while (true)
+        if (RootIsJson(expr)) return true;
+        if (!IsChainStep(expr) || _schemas == null || _schemas.Count == 0) return false;
+        SchemaChain c = SchemaChainOf(expr);
+        return c.KeyStep || c.SchemaJson;
+    }
+
+    /// <summary>
+    /// Whether the root variable of <paramref name="expr"/>'s chain is a JSON variable or the
+    /// element of a comprehension whose elements are JSON values, so that every field and index
+    /// below it is a key step. Read each time: which elements are JSON depends on the scope.
+    /// </summary>
+    private bool RootIsJson(CelExprNode expr)
+    {
+        string? root = GetRootIdentName(expr);
+        return root != null && (_jsonVariables.Contains(root) || IsJSONElementVar(root));
+    }
+
+    /// <summary>A node a chain of keys is made of: a field (not has()) or a constant string index.</summary>
+    private static bool IsChainStep(CelExprNode expr) =>
+        expr.Kind == CelExprKind.Select
+            ? !expr.Select().TestOnly
+            : expr.Kind == CelExprKind.Call && expr.Call().Function == INDEX && expr.Call().Args.Count == 2
+                && IsStringLiteral(expr.Call().Args[1]);
+
+    /// <summary>The operand of a chain step (<see cref="IsChainStep"/>).</summary>
+    private static CelExprNode ChainOperand(CelExprNode step) =>
+        step.Kind == CelExprKind.Select ? step.Select().Operand : step.Call().Args[0];
+
+    /// <summary>
+    /// What the schema says of a chain step, where its root is not a JSON variable or element:
+    /// <see cref="SchemaJson"/>, it is a JSON column of the schema or a field below one by
+    /// fields alone (<c>product.metadata</c>, <c>product.metadata.a</c>), and
+    /// <see cref="KeyStep"/>, it is a key step into a JSON value
+    /// (<c>product.metadata.a</c>, <c>product.metadata["a"]</c>,
+    /// <c>product.metadata["a"].b</c>).
+    /// </summary>
+    private readonly record struct SchemaChain(bool KeyStep, bool SchemaJson);
+
+    /// <summary>
+    /// The <see cref="SchemaChain"/> of <paramref name="step"/>, a chain step. The chain is
+    /// walked down once, to the first node already classified or the first node that is not a
+    /// chain step, and classified bottom up; every node on the way is cached (by node, as the
+    /// answer depends only on the structure and the schemas), so classifying a chain of n keys,
+    /// and asking again for any node of it, costs O(n) in all.
+    /// </summary>
+    private SchemaChain SchemaChainOf(CelExprNode step)
+    {
+        if (_schemaChains.TryGetValue(step.Key, out SchemaChain known)) return known;
+        var down = new List<CelExprNode>();
+        CelExprNode cur = step;
+        SchemaChain below = default;
+        bool belowIsStep = false;
+        while (IsChainStep(cur))
         {
-            if (ShouldUseJSONPath(cur) || IsSchemaJSONValue(cur)) return true;
-            if (cur.Kind == CelExprKind.Call && cur.Call().Function == INDEX && cur.Call().Args.Count == 2
-                && IsStringLiteral(cur.Call().Args[1]))
+            if (_schemaChains.TryGetValue(cur.Key, out below))
             {
-                cur = cur.Call().Args[0];
-                continue;
+                belowIsStep = true;
+                break;
             }
-            return false;
+            down.Add(cur);
+            cur = ChainOperand(cur);
         }
+        // cur is the node below the last one collected: a classified step (below), or the
+        // chain's base, which is no JSON value by itself here (an identifier, or a value the
+        // schema knows nothing of).
+        CelExprNode operand = cur;
+        for (int k = down.Count - 1; k >= 0; k--)
+        {
+            CelExprNode n = down[k];
+            SchemaChain c;
+            if (n.Kind == CelExprKind.Select)
+            {
+                bool schemaJson = operand.Kind == CelExprKind.Ident
+                    ? FindFieldSchema(operand.Ident().Name, n.Select().Field) is { IsJson: true }
+                    : belowIsStep && operand.Kind == CelExprKind.Select && below.SchemaJson;
+                // A step into JSON: the operand is a JSON column or a value inside it, reached
+                // by fields, or a key step reached by an index.
+                bool keyStep = belowIsStep
+                    && (operand.Kind == CelExprKind.Select ? below.SchemaJson : below.KeyStep);
+                c = new SchemaChain(keyStep, schemaJson);
+            }
+            else
+            {
+                // A string index into a JSON value.
+                c = new SchemaChain(belowIsStep && (below.KeyStep || below.SchemaJson), false);
+            }
+            _schemaChains[n.Key] = c;
+            below = c;
+            belowIsStep = true;
+            operand = n;
+        }
+        return _schemaChains[step.Key];
     }
 
     /// <summary>
     /// Collects the keys of the chain of JSON key steps ending at <paramref name="expr"/> into
     /// <paramref name="path"/> (outermost last), each checked with
     /// <see cref="IDialect.ValidateJsonKey"/>, and returns the JSON value they start from.
+    /// <paramref name="exprDepth"/> is the depth of <paramref name="expr"/> in the syntax tree:
+    /// each key step lies one deeper, and the depth limit is checked at each as it is reached,
+    /// so an over-deep chain fails before any more of it is read. The chain is classified once
+    /// (<see cref="RootIsJson"/>, <see cref="SchemaChainOf"/>), so the work is linear.
     /// </summary>
-    private CelExprNode CollectJsonKeyPath(CelExprNode expr, List<string> path)
+    private CelExprNode CollectJsonKeyPath(CelExprNode expr, List<string> path, int exprDepth)
     {
+        bool rootJson = RootIsJson(expr);
+        bool schemas = _schemas != null && _schemas.Count != 0;
+        int start = path.Count;
         CelExprNode b = expr;
-        while (IsJsonKeyStep(b))
+        int depth = exprDepth;
+        while (IsChainStep(b) && (rootJson || (schemas && SchemaChainOf(b).KeyStep)))
         {
-            string key;
-            if (b.Kind == CelExprKind.Select)
+            if (depth > _maxDepth)
             {
-                key = b.Select().Field;
-                b = b.Select().Operand;
+                throw ConversionException.Of(ErrorMessages.ConversionFailed,
+                    "maximum recursion depth " + _maxDepth + " exceeded");
             }
-            else
-            {
-                key = b.Call().Args[1].Constant().StringValue;
-                b = b.Call().Args[0];
-            }
+            string key = b.Kind == CelExprKind.Select ? b.Select().Field : b.Call().Args[1].Constant().StringValue;
             _dialect.ValidateJsonKey(key);
-            path.Insert(0, key);
+            path.Add(key);
+            b = ChainOperand(b);
+            depth++;
         }
+        path.Reverse(start, path.Count - start);
         return b;
     }
 

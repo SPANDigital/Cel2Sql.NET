@@ -373,4 +373,66 @@ public class Cel2SqlConformanceV031FormsTest
         // attributes is json, metadata jsonb: PostgreSQL has no jsonb_typeof(json).
         ConvertIn(cel, TestDialects.PostgreSql).Should().Be(expected);
     }
+
+    // --- A long chain of keys is refused in linear time ----------------------------------------
+
+    /// <summary>
+    /// <paramref name="cel"/>, a comparison whose left operand is one key step
+    /// (<c>x["a"] == "x"</c>), with that step repeated <paramref name="keys"/> times. Built on
+    /// the compiled tree: Cel.NET takes about 30 s to parse a 10,000-key chain, which the
+    /// converter does not need to see typed (the added nodes have no checked type).
+    /// </summary>
+    private static CelAst LongChain(CelAst compiled, int keys)
+    {
+        var root = ((Google.Api.Expr.V1Alpha1.Expr)compiled.Expr.Key).Clone();
+        var step = root.CallExpr.Args[0];
+        var chain = step.CallExpr.Args[0];
+        long id = 1_000_000;
+        for (int k = 0; k < keys; k++)
+        {
+            var next = step.Clone();
+            next.Id = id++;
+            next.CallExpr.Args[0] = chain;
+            chain = next;
+        }
+        root.CallExpr.Args[0] = chain;
+        return compiled.WithExpr(new CelExprNode(root));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TenThousandChainedKeysFailWithTheDepthErrorQuickly(bool schema)
+    {
+        CelAst ast;
+        Action<ConvertOptions> options;
+        if (schema)
+        {
+            ast = ConformanceEnvironments.Build(Product, false).Compile("product.metadata[\"a\"] == \"x\"");
+            options = ConformanceEnvironments.Options(Product, TestDialects.Get(TestDialects.PostgreSql));
+        }
+        else
+        {
+            ast = DynEnv.Compile("m[\"a\"] == \"x\"");
+            options = o => o.WithJsonVariables("m");
+        }
+        CelAst chain = LongChain(ast, 10_000);
+        string? details = null;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // The converter's recursive passes over the tree need more than a test thread's stack
+        // for 10,000 levels (on a small stack they refuse it as too deep for the stack, also a
+        // conversion error); with room for them, the key chain is what refuses it.
+        var thread = new Thread(() =>
+        {
+            try { Cel2SqlConverter.Convert(chain, options); }
+            catch (ConversionException e) { details = e.InternalDetails; }
+        }, 256 * 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        sw.Stop();
+        details.Should().Contain("maximum recursion depth 100 exceeded");
+        // Linear work: milliseconds. Classifying the chain again at each key, as before, took
+        // minutes. The bound is generous so that a slow machine does not fail it.
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+    }
 }

@@ -16,6 +16,12 @@ public sealed class CelExprNode
 
     internal CelExprNode(ProtoExpr expr) => _expr = expr;
 
+    /// <summary>
+    /// The identity of the underlying node, for caches of facts about its structure: a rewrite
+    /// clones the nodes it changes (keeping their ids), so a clone never shares a key.
+    /// </summary>
+    internal object Key => _expr;
+
     /// <summary>Unique node id, used for type lookups via <see cref="CelAst.GetType"/>.</summary>
     public long Id => _expr.Id;
 
