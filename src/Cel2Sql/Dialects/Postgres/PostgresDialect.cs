@@ -680,7 +680,7 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         {
             if (IsJsonIndexStep(step))
             {
-                w.Append("->").Append(step);
+                w.Append("->").Append(IndexDigits(step));
             }
             else
             {

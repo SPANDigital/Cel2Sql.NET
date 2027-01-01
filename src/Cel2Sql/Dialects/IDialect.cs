@@ -385,7 +385,8 @@ public interface IDialect
     /// <see cref="WriteJsonIsObject"/>, which tests what the form would otherwise test itself
     /// (MySQL's test that each list indexed is an array). The default ignores it.
     /// </summary>
-    void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot, bool parentTested);
+    void WriteJsonExtractPath(StringBuilder w, bool isJsonb, IReadOnlyList<string> pathSegments, SqlWriter writeRoot, bool parentTested) =>
+        WriteJsonExtractPath(w, isJsonb, pathSegments, writeRoot);
 
     /// <summary>
     /// Whether <c>has()</c> of a JSON key away from the top of a condition is guarded by a test
@@ -394,7 +395,7 @@ public interface IDialect
     /// CEL fails"). False by default: Spark's form is NULL there already, and OpenSearch has no
     /// <c>has()</c> of a JSON key. PostgreSQL, MySQL, SQLite, DuckDB and BigQuery override.
     /// </summary>
-    bool GuardsJsonKeyPresence { get; }
+    bool GuardsJsonKeyPresence => false;
 
     /// <summary>
     /// Writes the test that the JSON value at <paramref name="path"/> below
@@ -402,7 +403,18 @@ public interface IDialect
     /// <see cref="WriteJsonNullTest"/> reads a value: <c>jsonb_typeof(tree-&gt;'a') = 'object'</c>.
     /// Used where <see cref="GuardsJsonKeyPresence"/> holds.
     /// </summary>
-    void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path);
+    void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+        throw new NotSupportedException("the JSON object test is not implemented by this dialect");
+
+    /// <summary>
+    /// As <see cref="WriteJsonIsObject"/>, where the root is the element of a comprehension over
+    /// a JSON list, named <paramref name="iterVar"/> and written by <paramref name="writeElement"/>:
+    /// SQLite's <c>json_each</c> gives a string element unquoted in its <c>value</c>, so the
+    /// string <c>"{}"</c> would read as an object there, and it tests the element's
+    /// <c>type</c>. The default is <see cref="WriteJsonIsObject"/>.
+    /// </summary>
+    void WriteJsonElementIsObject(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement, IReadOnlyList<string> path) =>
+        WriteJsonIsObject(w, isJsonb, writeElement, path);
 
     /// <summary>Writes a JSON array membership test for the IN operator.</summary>
     void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);

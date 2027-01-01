@@ -823,7 +823,7 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     public IReadOnlyList<PatternType> SupportedPatterns() => Array.Empty<PatternType>();
 
     /// <summary>OpenSearch has no list index, in a path either (<c>tree.rows[0].a</c>).</summary>
-    public override void WriteJsonIndexStep(StringBuilder w, SqlWriter writeBase, string index, bool isFinal) =>
+    protected override void WriteJsonIndexStep(StringBuilder w, SqlWriter writeBase, string index, bool isFinal) =>
         throw Unsupported("list index");
 
     /// <summary>OpenSearch has no list index.</summary>

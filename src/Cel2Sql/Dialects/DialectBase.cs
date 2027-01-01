@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Cel2Sql.Errors;
 
@@ -442,13 +444,32 @@ public abstract class DialectBase : IDialect
         return sb.Append('[').Append(index.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(']').ToString();
     }
 
+    // The index steps JsonIndexStep made: each is its own string object, told apart from every
+    // key by reference, never by its text (a ConditionalWeakTable compares keys by reference).
+    private static readonly ConditionalWeakTable<string, object> IndexSteps = new();
+    private static readonly object IndexStepMark = new();
+
     /// <summary>
-    /// Whether a step of a JSON path is a list index (<c>tree.rows[0].a</c>): the converter gives
-    /// an index step as its digits, which no key can be, since a key is a plain name that does
-    /// not start with a digit (conformance SPEC.md, "JSON key chains", "A chain after a list
-    /// index" and "Keys that are not plain names").
+    /// A list index step of a JSON path (<c>tree.rows[0].a</c>), made only by the converter: a
+    /// new string object holding the index's digits, marked as an index by its identity. Every
+    /// other string in a path, whatever its text (<c>"0"</c>, <c>"0') OR 1=1 --"</c>), is a key,
+    /// written escaped, so a caller of the public path writers cannot have text read as an
+    /// index and written raw.
     /// </summary>
-    public static bool IsJsonIndexStep(string step) => step.Length > 0 && step[0] is >= '0' and <= '9';
+    internal static string JsonIndexStep(long index)
+    {
+        // new string(span) always allocates, so the step is never a cached or interned string.
+        string step = new string(index.ToString(CultureInfo.InvariantCulture).AsSpan());
+        IndexSteps.Add(step, IndexStepMark);
+        return step;
+    }
+
+    /// <summary>
+    /// Whether a step of a JSON path is a list index made by <see cref="JsonIndexStep"/> (its
+    /// identity, not its text; conformance SPEC.md, "JSON key chains", "A chain after a list
+    /// index"). A string that merely holds digits is a key.
+    /// </summary>
+    public static bool IsJsonIndexStep(string step) => IndexSteps.TryGetValue(step, out _);
 
     /// <summary>Whether <paramref name="path"/> holds a list index (<see cref="IsJsonIndexStep"/>).</summary>
     public static bool HasJsonIndexStep(IReadOnlyList<string> path)
@@ -470,7 +491,7 @@ public abstract class DialectBase : IDialect
         {
             if (IsJsonIndexStep(step))
             {
-                w.Append('[').Append(step).Append(']');
+                w.Append('[').Append(IndexDigits(step)).Append(']');
             }
             else
             {
@@ -483,10 +504,24 @@ public abstract class DialectBase : IDialect
     /// A list index step of a path written step by step (<see cref="WriteJsonPathAccess"/>):
     /// <c>x-&gt;0</c>, <c>x-&gt;&gt;0</c> for the last step as text. OpenSearch overrides.
     /// </summary>
-    public virtual void WriteJsonIndexStep(StringBuilder w, SqlWriter writeBase, string index, bool isFinal)
+    protected virtual void WriteJsonIndexStep(StringBuilder w, SqlWriter writeBase, string index, bool isFinal)
     {
         writeBase();
-        w.Append(isFinal ? "->>" : "->").Append(index);
+        w.Append(isFinal ? "->>" : "->").Append(IndexDigits(index));
+    }
+
+    /// <summary>
+    /// The text of an index step, checked to be ASCII digits before it is written raw: a step
+    /// is an index only by identity (<see cref="IsJsonIndexStep"/>), and this keeps any other
+    /// text out of the SQL even so.
+    /// </summary>
+    protected static string IndexDigits(string index)
+    {
+        if (index.Length == 0 || !IsJsonIndexStep(index) || index.Any(c => c is < '0' or > '9'))
+        {
+            throw new ArgumentException("Not a list index step of a JSON path.", nameof(index));
+        }
+        return index;
     }
 
     /// <summary>Default: the form that ignores <paramref name="parentTested"/>. MySQL overrides.</summary>
@@ -499,6 +534,10 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: throws; used only where <see cref="GuardsJsonKeyPresence"/> holds.</summary>
     public virtual void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
         throw new NotSupportedException("no JSON object test in the " + Name.Value() + " dialect");
+
+    /// <summary>Default: <see cref="WriteJsonIsObject"/> of the element. SQLite overrides.</summary>
+    public virtual void WriteJsonElementIsObject(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement, IReadOnlyList<string> path) =>
+        WriteJsonIsObject(w, isJsonb, writeElement, path);
 
     /// <summary>
     /// Writes <paramref name="function"/><c>(&lt;value&gt;) = '</c><paramref name="objectType"/><c>'</c>,
