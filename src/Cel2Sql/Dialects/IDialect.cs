@@ -857,6 +857,14 @@ public interface IDialect
     void WriteComprehensionElement(StringBuilder w, string iterVar);
 
     /// <summary>
+    /// Writes the element of a comprehension over a JSON list whose elements are JSON values, as
+    /// text, where it is used as a string (compared with one, or the target of a string
+    /// function). The default is <see cref="WriteComprehensionElement"/>, where the element is
+    /// already text.
+    /// </summary>
+    void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) => WriteComprehensionElement(w, iterVar);
+
+    /// <summary>
     /// True when a comprehension over the result of <c>map()</c> or <c>filter()</c> must read
     /// that result as a derived table, <c>(SELECT expr AS value FROM ... [WHERE ...]) AS y</c>,
     /// instead of unnesting the array the inner comprehension builds. On MySQL a subquery in

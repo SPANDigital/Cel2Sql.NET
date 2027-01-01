@@ -848,4 +848,9 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         WriteJsonListAsArray(w, isJsonb, writeJson);
         w.Append(isDouble ? " AS DOUBLE PRECISION[])" : " AS BIGINT[])");
     }
+
+    /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
+    public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append(iterVar).Append(" #>> '{}'");
+
 }

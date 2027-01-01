@@ -535,11 +535,20 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         }
         void MapContains()
         {
+            // A NULL value sought (a NULL column) is in no map's keys, where map_contains_key is
+            // NULL: FALSE where the value is a map.
+            if (keyNullIsFalse) w.Append("COALESCE(");
             w.Append("map_contains_key(");
             FromJson("MAP<STRING, STRING>");
             w.Append(", ");
             writeKey();
             w.Append(')');
+            if (keyNullIsFalse)
+            {
+                w.Append(", CASE WHEN ");
+                FromJson("MAP<STRING, STRING>");
+                w.Append(" IS NOT NULL THEN FALSE END)");
+            }
         }
         if (mapOnly)
         {

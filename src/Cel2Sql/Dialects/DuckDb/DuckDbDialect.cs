@@ -727,4 +727,9 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         writeJson();
         w.Append(isDouble ? " AS DOUBLE[])" : " AS BIGINT[])");
     }
+
+    /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
+    public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append('(').Append(iterVar).Append("->>'$')");
+
 }

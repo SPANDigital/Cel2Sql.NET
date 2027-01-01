@@ -1528,6 +1528,11 @@ internal sealed class Converter
             // column, so it meets the dialect's alias limit (conformance SPEC.md, "Limits",
             // Identifier length; suite v0.28.0).
             _dialect.ValidateLoopVariableName(name);
+            if (_elementTextUses.Contains(expr.Id) && IsJSONElementVar(name))
+            {
+                _dialect.WriteJsonElementText(_str, _jsonElementVars[name], name);
+                return;
+            }
             _dialect.WriteComprehensionElement(_str, name);
             return;
         }
@@ -7142,6 +7147,74 @@ internal sealed class Converter
     }
 
     /// <summary>
+    /// The identifiers of JSON loop elements used as a string: an operand of a comparison with a
+    /// string, or the target of a string function. Such an element is written as its text
+    /// (<see cref="IDialect.WriteJsonElementText"/>): <c>r = 'x'</c> compares a jsonb value with
+    /// a text that is not JSON on PostgreSQL.
+    /// </summary>
+    private readonly HashSet<long> _elementTextUses = new();
+
+    /// <summary>
+    /// Records in <see cref="_elementTextUses"/> each use of <paramref name="iterVar"/> as a string
+    /// in <paramref name="expr"/>, a loop step; a nested comprehension that binds the same name
+    /// hides it. One walk.
+    /// </summary>
+    private void MarkElementTextUses(CelExprNode expr, string iterVar)
+    {
+        var stack = new Stack<CelExprNode>();
+        stack.Push(expr);
+        bool IsElement(CelExprNode n) => n.Kind == CelExprKind.Ident && n.Ident().Name == iterVar;
+        while (stack.Count != 0)
+        {
+            CelExprNode e = stack.Pop();
+            switch (e.Kind)
+            {
+                case CelExprKind.Select:
+                    stack.Push(e.Select().Operand);
+                    break;
+                case CelExprKind.Call:
+                {
+                    CelCallNode call = e.Call();
+                    if (call.Function is "_==_" or "_!=_" or "_<_" or "_<=_" or "_>_" or "_>=_" && call.Args.Count == 2)
+                    {
+                        for (int i = 0; i < 2; i++)
+                        {
+                            if (IsElement(call.Args[i]) && IsStringType(GetType(call.Args[1 - i]))) _elementTextUses.Add(call.Args[i].Id);
+                        }
+                    }
+                    else if (call.Target != null && IsElement(call.Target)
+                        && call.Function is "startsWith" or "endsWith" or "contains" or "matches")
+                    {
+                        _elementTextUses.Add(call.Target.Id);
+                    }
+                    if (call.Target != null) stack.Push(call.Target);
+                    foreach (CelExprNode a in call.Args) stack.Push(a);
+                    break;
+                }
+                case CelExprKind.List:
+                    foreach (CelExprNode a in e.List().Elements) stack.Push(a);
+                    break;
+                case CelExprKind.Map:
+                    foreach (var entry in e.Map().Entries) { stack.Push(entry.Key); stack.Push(entry.Value); }
+                    break;
+                case CelExprKind.Comprehension:
+                {
+                    CelComprehensionNode c = e.Comprehension();
+                    stack.Push(c.IterRange);
+                    if (c.IterVar != iterVar && c.AccuVar != iterVar)
+                    {
+                        stack.Push(c.AccuInit);
+                        stack.Push(c.LoopCondition);
+                        stack.Push(c.LoopStep);
+                        stack.Push(c.Result);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Writes a comprehension with its element variable recorded in <see cref="_jsonElementVars"/>
     /// when its elements are JSON values, and not recorded otherwise (an outer variable of the
     /// same name is hidden), then restores what was recorded before.
@@ -7154,6 +7227,7 @@ internal sealed class Converter
         if (jsonb.HasValue)
         {
             _jsonElementVars[iterVar] = jsonb.Value;
+            MarkElementTextUses(comp.LoopStep, iterVar);
         }
         else
         {

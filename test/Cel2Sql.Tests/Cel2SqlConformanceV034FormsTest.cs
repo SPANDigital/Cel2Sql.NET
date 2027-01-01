@@ -323,6 +323,15 @@ public class Cel2SqlConformanceV034FormsTest
     [InlineData(TestDialects.Sqlite, "(name + \"x\") in page", "CASE WHEN json_type(page) = 'object' THEN COALESCE((name || 'x') IN (SELECT key FROM json_each(page)), FALSE) END")]
     [InlineData(TestDialects.MySql, "(name + \"x\") in page", "CASE WHEN JSON_TYPE(page) = 'OBJECT' THEN COALESCE((CONCAT(name, 'x')) MEMBER OF(JSON_KEYS(page)), FALSE) END")]
     [InlineData(TestDialects.PostgreSql, "name in page", "CASE WHEN jsonb_typeof(page) = 'object' THEN page->name IS NOT NULL END")]
+    // A JSON loop element used as a string is read as text (jsonb = 'x' fails on PostgreSQL).
+    [InlineData(TestDialects.PostgreSql, "tree.rows.exists(r, r == \"x\" || \"q\" in r)",
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE r #>> '{}' = 'x' OR CASE jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)")]
+    [InlineData(TestDialects.DuckDb, "tree.rows.exists(r, r.startsWith(\"x\") || has(r.a))",
+        "EXISTS (SELECT 1 FROM UNNEST(CAST(tree->'rows' AS JSON[])) AS _t(r) WHERE (r->>'$') LIKE 'x%' ESCAPE '\\' OR json_exists(r, '$.a'))")]
+    [InlineData(TestDialects.MySql, "tree.rows.exists(r, r == name || has(r.a))",
+        "(SELECT COUNT(*) FROM JSON_TABLE(tree->>'$.rows', '$[*]' COLUMNS(value JSON PATH '$')) AS r WHERE r.value->>'$' = name OR JSON_CONTAINS_PATH(r.value, 'one', '$.a')) > 0")]
+    [InlineData(TestDialects.BigQuery, "tree.rows.exists(r, r == \"x\" || \"q\" in r)",
+        "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(JSON_QUERY(tree, '$.rows'))) AS r WHERE JSON_VALUE(r) = 'x' OR CASE JSON_TYPE(r) WHEN 'array' THEN 'q' IN UNNEST(JSON_VALUE_ARRAY(r)) WHEN 'object' THEN r['q'] IS NOT NULL END)")]
     public void TheReviewFormIs(string dialect, string cel, string expected)
     {
         Convert(cel, dialect).Should().Be(expected);
@@ -340,7 +349,10 @@ public class Cel2SqlConformanceV034FormsTest
     [InlineData(TestDialects.PostgreSql, "key in tree",
         "CASE jsonb_typeof(tree) WHEN 'array' THEN key = ANY(ARRAY(SELECT jsonb_array_elements_text(tree))) WHEN 'object' THEN tree->key IS NOT NULL END")]
     [InlineData(TestDialects.BigQuery, "value in page", "CASE WHEN JSON_TYPE(page) = 'object' THEN page[value] IS NOT NULL END")]
-    [InlineData(TestDialects.Spark, "value in page", "map_contains_key(from_json(page, 'MAP<STRING, STRING>'), value)")]
+    [InlineData(TestDialects.Spark, "value in page", "COALESCE(map_contains_key(from_json(page, 'MAP<STRING, STRING>'), value), CASE WHEN from_json(page, 'MAP<STRING, STRING>') IS NOT NULL THEN FALSE END)")]
+    [InlineData(TestDialects.MySql, "value in doc.labels", "COALESCE(value MEMBER OF(doc->'$.labels'), CASE WHEN doc->'$.labels' IS NOT NULL THEN FALSE END)")]
+    [InlineData(TestDialects.MySql, "value in tree",
+        "CASE JSON_TYPE(tree) WHEN 'ARRAY' THEN COALESCE(value MEMBER OF(tree), CASE WHEN tree IS NOT NULL THEN FALSE END) WHEN 'OBJECT' THEN COALESCE(value MEMBER OF(JSON_KEYS(tree)), FALSE) END")]
     public void AColumnSoughtIsNotTakenForASubquerysColumn(string dialect, string cel, string expected)
     {
         // A column named key or value is written outside the json_each subquery, whose key and
@@ -433,6 +445,9 @@ public class Cel2SqlConformanceV034FormsTest
         yield return new object[] { "tree.a.b.c[-1] == \"x\"", 4 };
         yield return new object[] { "tree.a.b.c[-1] != \"x\"", 4 };
         yield return new object[] { "size(tree.a.b[-1].c) == 1", 3 };
+        // Through the right of membership, the deep subtree in a computed index.
+        yield return new object[] { "\"x\" in tree.rows[tree.n" + chain + "].b", 100 };
+        yield return new object[] { "\"x\" in tree.rows[age + age + age + age + age + age].b", 5 };
     }
 
     [Theory]
@@ -443,6 +458,21 @@ public class Cel2SqlConformanceV034FormsTest
         {
             ConvertWith(cel, dialect, Array.Empty<string>(), maxDepth).Should().Be("ERR " + ErrorMessages.ConversionFailed, "{0} on {1}", cel, dialect);
         }
+    }
+
+    [Fact]
+    public void AValueSoughtNestedInValuesSoughtStopsAtTheOutputLimit()
+    {
+        // The dyn CASE writes the value sought in both branches; nested, the output doubles at
+        // each level, and the output limit stops it at once.
+        string cel = "name";
+        for (int k = 0; k < 30; k++) cel = "((" + cel + " in tree) ? \"a\" : \"b\")";
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        foreach (string dialect in AllDialects.Where(d => d != "OpenSearch"))
+        {
+            Convert(cel + " in tree", dialect).Should().Be("ERR " + ErrorMessages.ConversionFailed, dialect);
+        }
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
     }
 
     // --- Limits -------------------------------------------------------------------------------

@@ -616,6 +616,28 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
             w.Append(") + 0");
         }, "SIGNED");
 
+    /// <summary>
+    /// <c>COALESCE(v MEMBER OF(X), CASE WHEN X IS NOT NULL THEN FALSE END)</c> for a value sought that is not a literal: a NULL
+    /// column is in no list, where <c>JSON_OVERLAPS(JSON_ARRAY(NULL), X)</c> is true of a list
+    /// holding a JSON null.
+    /// </summary>
+    public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
+    {
+        if (!nullIsFalse)
+        {
+            base.WriteJsonArrayMembershipOfExpression(w, jsonFunc, writeElem, writeArray, nested, nullIsFalse);
+            return;
+        }
+        w.Append("COALESCE(");
+        writeElem();
+        w.Append(" MEMBER OF(");
+        writeArray();
+        // NULL, as CEL fails, for a missing list.
+        w.Append("), CASE WHEN ");
+        writeArray();
+        w.Append(" IS NOT NULL THEN FALSE END)");
+    }
+
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)
     {
         w.Append("JSON_OVERLAPS(JSON_ARRAY(");
@@ -993,4 +1015,9 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     /// <summary>True: <c>JSON_MERGE_PRESERVE(a, b)</c>.</summary>
     public override bool ListConcatIsFunction => true;
+
+    /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
+    public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append(iterVar).Append(".value->>'$'");
+
 }

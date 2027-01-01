@@ -878,6 +878,9 @@ public abstract class DialectBase : IDialect
         w.Append(iterVar);
     }
 
+    /// <inheritdoc cref="IDialect.WriteJsonElementText"/>
+    public virtual void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) => WriteComprehensionElement(w, iterVar);
+
     /// <summary>Default: false. MySQL overrides.</summary>
     public virtual bool ComprehensionOverListComprehensionNeedsDerivedTable => false;
 

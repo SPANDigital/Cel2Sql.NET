@@ -795,4 +795,9 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         WriteJsonListAsArray(w, isJsonb, writeJson);
         w.Append(") AS e)");
     }
+
+    /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
+    public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append("JSON_VALUE(").Append(iterVar).Append(')');
+
 }
