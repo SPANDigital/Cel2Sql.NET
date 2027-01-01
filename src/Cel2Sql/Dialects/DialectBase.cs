@@ -126,6 +126,12 @@ public abstract class DialectBase : IDialect
     public abstract void ValidateFieldName(string name);
 
     /// <summary>
+    /// By default a plain name, with no reserved-word or length check: the six SQL dialects
+    /// write a key inside a quoted path (conformance SPEC.md, "Reserved words", "JSON keys").
+    /// </summary>
+    public virtual void ValidateJsonKey(string key) => FieldNameValidator.ValidatePlainName(key);
+
+    /// <summary>
     /// By default the field-name rules, which suit a dialect whose alias limit is its column
     /// limit (PostgreSQL, BigQuery) or that has none (SQLite, DuckDB).
     /// </summary>

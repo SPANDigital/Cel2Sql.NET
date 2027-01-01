@@ -731,8 +731,22 @@ public interface IDialect
     /// </summary>
     int MaxGeneratedNameLength { get; }
 
-    /// <summary>Validates a field name for this dialect.</summary>
+    /// <summary>
+    /// Validates a field name for this dialect: a plain name, not one of the dialect's reserved
+    /// words, and at most <see cref="MaxIdentifierLength"/> long, the dialect's limit for a
+    /// column name (conformance SPEC.md, "Limits", "Column names"; suite v0.31.0).
+    /// </summary>
     void ValidateFieldName(string name);
+
+    /// <summary>
+    /// Validates a key of a JSON value (<c>page.update</c>, <c>page["select"]</c>, each key of a
+    /// nested path, a key under <c>has()</c>, a key of a comprehension's element). A key is data
+    /// inside a quoted string or JSON path on the SQL dialects, so no reserved word and no
+    /// column-name limit applies to it: only a plain name is required (conformance SPEC.md,
+    /// "Reserved words", "JSON keys"; suite v0.31.0). OpenSearch writes a key bare, as a segment
+    /// of a dotted path, and checks it as a field name.
+    /// </summary>
+    void ValidateJsonKey(string key);
 
     /// <summary>
     /// Validates the name of an iteration variable, as it is written in the SQL (its CEL name or

@@ -31,6 +31,13 @@ public sealed class CelAst
     }
 
     /// <summary>
+    /// This tree's types and variables with <paramref name="expr"/> as its root: for tests that
+    /// build a tree larger than the CEL parser takes in reasonable time (a node with an id the
+    /// type map lacks has no known type).
+    /// </summary>
+    internal CelAst WithExpr(CelExprNode expr) => new(expr, _typeMap, VariableNames);
+
+    /// <summary>
     /// Returns the checked type of the node with the given id, or null if unknown.
     /// Equivalent to <c>ast.getType(exprId).orElse(null)</c>.
     /// </summary>

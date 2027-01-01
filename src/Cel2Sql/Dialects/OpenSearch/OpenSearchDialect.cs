@@ -772,13 +772,20 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
 
     // --- Validation ---
 
-    /// <summary>0: OpenSearch documents no identifier length limit.</summary>
+    /// <summary>50,000: <c>index.mapping.field_name_length.limit</c>.</summary>
     public override int MaxIdentifierLength => OpenSearchValidation.MaxIdentifierLength;
 
     public override void ValidateFieldName(string name)
     {
         OpenSearchValidation.ValidateFieldName(name);
     }
+
+    /// <summary>
+    /// A key is written bare, as a segment of a dotted path, which OpenSearch's grammar reads
+    /// as an identifier, so it is checked as a field name (conformance SPEC.md, "Reserved
+    /// words", "JSON keys"; suite v0.31.0).
+    /// </summary>
+    public override void ValidateJsonKey(string key) => ValidateFieldName(key);
 
     public override IReadOnlySet<string> ReservedKeywords => OpenSearchValidation.GetReservedKeywords();
 

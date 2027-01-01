@@ -199,7 +199,7 @@ public class OpenSearchDialectTest
         _d.SupportsJsonb.Should().BeFalse();
         _d.SupportsIndexAnalysis.Should().BeFalse();
         _d.SupportsSubqueryExpressions.Should().BeFalse();
-        _d.MaxIdentifierLength.Should().Be(0);
+        _d.MaxIdentifierLength.Should().Be(50000);
         _d.RecommendIndex(new IndexPattern("name", PatternType.Comparison)).Should().BeNull();
         _d.SupportedPatterns().Should().BeEmpty();
     }

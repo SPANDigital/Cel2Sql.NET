@@ -10,8 +10,12 @@ namespace Cel2Sql.Dialects.Spark;
 /// </summary>
 internal static class SparkValidation
 {
-    /// <summary>Spark / Hive identifier limit.</summary>
-    internal const int MaxIdentifierLength = 128;
+    /// <summary>
+    /// No limit (0): the Spark SQL Reference documents none for a column name, and Spark 3.5.3
+    /// and 4.3.0 create and read a column of 1,000 characters (conformance SPEC.md, "Limits",
+    /// "Column names"; suite v0.31.0). Before v0.31.0 this was 128.
+    /// </summary>
+    internal const int MaxIdentifierLength = 0;
 
     /// <summary>Pattern for valid Spark identifiers (unquoted form): letter or underscore start, alphanumeric or underscore body.</summary>
     private static readonly Regex FieldNamePattern = new("^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled);
@@ -22,27 +26,17 @@ internal static class SparkValidation
     /// </summary>
     private static readonly IReadOnlySet<string> ReservedSqlKeywords = ReservedWords.Spark;
 
-    internal static void ValidateFieldName(string? name) => ValidateFieldName(name, MaxIdentifierLength);
-
     /// <summary>
-    /// As <see cref="ValidateFieldName(string?)"/>, with <paramref name="maxLength"/> as the
-    /// length limit, or none where it is 0: a lambda variable has no limit (suite v0.28.0).
+    /// Validates a field name, or a lambda variable, which has no limit either (conformance
+    /// SPEC.md, "Limits", Identifier length; suite v0.28.0).
     /// </summary>
-    internal static void ValidateFieldName(string? name, int maxLength)
+    internal static void ValidateFieldName(string? name)
     {
         if (string.IsNullOrEmpty(name))
         {
             throw new ConversionException(
                 "Invalid field name",
                 "field name cannot be empty");
-        }
-        if (maxLength > 0 && name.Length > maxLength)
-        {
-            throw new ConversionException(
-                "Invalid field name",
-                string.Format(CultureInfo.InvariantCulture,
-                    "field name length {0} exceeds Spark limit of {1}",
-                    name.Length, maxLength));
         }
         if (!FieldNamePattern.IsMatch(name))
         {
