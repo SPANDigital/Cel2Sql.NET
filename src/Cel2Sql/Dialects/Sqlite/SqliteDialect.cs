@@ -377,6 +377,24 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'object'");
     }
 
+    /// <summary>
+    /// <c>json_each</c> gives a string element unquoted in <c>x.value</c>, so <c>json_type(x.value)</c>
+    /// reads the string <c>"{}"</c> as an object; the element is an object where its
+    /// <c>x.type</c> is <c>'object'</c>: <c>i.type = 'object'</c>. A parent below the element
+    /// keeps the suite's <c>json_type(i.value, '$.sku') = 'object'</c>
+    /// (<c>key_chains/loop_not_has_index_field</c>), which reads a string element holding an
+    /// object's text as that object too; no case has such an element.
+    /// </summary>
+    public override void WriteJsonElementIsObject(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement, IReadOnlyList<string> path)
+    {
+        if (path.Count != 0)
+        {
+            WriteJsonIsObject(w, isJsonb, writeElement, path);
+            return;
+        }
+        w.Append(iterVar).Append(".type = 'object'");
+    }
+
     public override void WriteJsonExtractPath(StringBuilder w, IReadOnlyList<string> pathSegments, SqlWriter writeRoot)
     {
         w.Append("json_type(");

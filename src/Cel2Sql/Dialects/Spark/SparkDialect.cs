@@ -400,7 +400,10 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         int lastIndex = -1;
         for (int i = 0; i < parent; i++)
         {
+            // Keys are written bare in backquotes in the schema and the accessor, so each is
+            // checked to be a plain name here too, whoever calls.
             if (IsJsonIndexStep(pathSegments[i])) lastIndex = i;
+            else ValidateJsonKey(pathSegments[i]);
         }
         if (lastIndex == parent - 1)
         {
