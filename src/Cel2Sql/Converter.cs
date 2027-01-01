@@ -1481,13 +1481,16 @@ internal sealed class Converter
         var path = new List<string>();
         CelExprNode root = CollectJsonKeyPath(operand, path);
         path.Add(field);
+        // The has() node is this key step; the key steps above it are counted by the depth
+        // at which the root is visited.
+        SqlWriter writeRoot = VisitJsonRoot(root, _depth + path.Count - 1);
         if (path.Count == 1)
         {
-            _dialect.WriteJsonExistence(_str, isJsonb, field, () => Visit(root));
+            _dialect.WriteJsonExistence(_str, isJsonb, field, writeRoot);
         }
         else
         {
-            _dialect.WriteJsonExtractPath(_str, isJsonb, path, () => Visit(root));
+            _dialect.WriteJsonExtractPath(_str, isJsonb, path, writeRoot);
         }
     }
 
@@ -1508,8 +1511,21 @@ internal sealed class Converter
         var path = new List<string>();
         CelExprNode root = CollectJsonKeyPath(expr, path);
         _jsonAccessSteps += path.Count;
-        _dialect.WriteJsonPathAccess(_str, () => Visit(root), path, isFinal);
+        // expr, the last key step, has been entered; each key step between it and the root is
+        // a node of the syntax tree too, so the root is visited as deep as it lies.
+        _dialect.WriteJsonPathAccess(_str, VisitJsonRoot(root, _depth + path.Count - 1), path, isFinal);
     }
+
+    /// <summary>
+    /// A writer that visits <paramref name="root"/>, the JSON value a collapsed chain of key
+    /// steps starts from, as a child of a node at depth <paramref name="parentDepth"/>: the key
+    /// steps the path writes in one go are never visited, but they count toward
+    /// <see cref="ConvertOptions.MaxDepth"/> (conformance SPEC.md, "Limits"), so
+    /// <c>m["a"]["b"]["c"]</c> is as deep as it would be visited step by step. The depth is
+    /// taken when the writer is made, where the path was collected.
+    /// </summary>
+    private SqlWriter VisitJsonRoot(CelExprNode root, int parentDepth) =>
+        () => AtDepth(parentDepth, () => Visit(root));
 
     /// <summary>
     /// Writes a list held in JSON as JSON, not as text (<c>doc-&gt;'labels'</c>), with the
@@ -1519,7 +1535,17 @@ internal sealed class Converter
     {
         if (expr.Kind == CelExprKind.Select && ShouldUseJSONPath(expr))
         {
-            WriteJsonAccess(expr, () => VisitJSONSelect(expr, asText));
+            // Written in place of Visit(expr), so the node is entered here.
+            _depth++;
+            try
+            {
+                CheckLimits();
+                WriteJsonAccess(expr, () => VisitJSONSelect(expr, asText));
+            }
+            finally
+            {
+                _depth--;
+            }
             return;
         }
         Visit(expr);
@@ -3587,10 +3613,11 @@ internal sealed class Converter
             long idx = index.Constant().Int64Value;
             var path = new List<string>();
             CelExprNode root = CollectJsonKeyPath(operand, path);
+            SqlWriter writeRoot = VisitJsonRoot(root, _depth + path.Count);
             WriteJsonValue(expr, () =>
             {
                 _jsonAccessSteps += path.Count + 1;
-                _dialect.WriteJsonListIndex(_str, () => Visit(root), path, idx);
+                _dialect.WriteJsonListIndex(_str, writeRoot, path, idx);
             });
             return;
         }
@@ -4040,26 +4067,33 @@ internal sealed class Converter
             CheckConstantListIndex(index);
             long idx = index.Constant().Int64Value;
             CelExprNode listRoot = CollectJsonKeyPath(b.Call().Args[0], path);
-            // json or jsonb by the list's own source: a schema field resolves from the select
-            // chain of the list, not from the index call (product.aliases is json).
+            // json or jsonb by the list's own source, the root of its key path: a schema field
+            // resolves from its column, whatever index lies between (product.aliases is json,
+            // and so is product.attributes["labels"]). value is a child of the node being
+            // written, the index call one level below it, and the key steps below that.
+            bool listJsonb = IsJsonbSource(listRoot);
+            SqlWriter writeList = VisitJsonRoot(listRoot, _depth + 1 + path.Count);
             if (nullWhenMissing)
             {
-                _dialect.WriteJsonListIndexNullTestNullWhenMissing(_str, IsJsonbSource(b.Call().Args[0]), () => Visit(listRoot), path, idx);
+                _dialect.WriteJsonListIndexNullTestNullWhenMissing(_str, listJsonb, writeList, path, idx);
             }
             else
             {
-                _dialect.WriteJsonListIndexNullTest(_str, IsJsonbSource(b.Call().Args[0]), () => Visit(listRoot), path, idx);
+                _dialect.WriteJsonListIndexNullTest(_str, listJsonb, writeList, path, idx);
             }
             return;
         }
         CelExprNode root = CollectJsonKeyPath(b, path);
+        // json or jsonb by the root of the key path (product.attributes["specs"].k is json).
+        bool jsonb = IsJsonbSource(root);
+        SqlWriter writeRoot = VisitJsonRoot(root, _depth + path.Count);
         if (nullWhenMissing)
         {
-            _dialect.WriteJsonNullTestNullWhenMissing(_str, IsJsonbSource(value), () => Visit(root), path);
+            _dialect.WriteJsonNullTestNullWhenMissing(_str, jsonb, writeRoot, path);
         }
         else
         {
-            _dialect.WriteJsonNullTest(_str, IsJsonbSource(value), () => Visit(root), path);
+            _dialect.WriteJsonNullTest(_str, jsonb, writeRoot, path);
         }
     }
 

@@ -290,4 +290,87 @@ public class Cel2SqlConformanceV031FormsTest
             .WithColumnAliases(new Dictionary<string, string> { ["nick"] = column }));
         convert.Should().Throw<ConversionException>().Which.InternalDetails.Should().Contain("exceeds");
     }
+
+    // --- A collapsed chain of keys counts toward the depth limit ------------------------------
+
+    private static readonly CelEnvironment DynEnv = CelEnvironment.NewBuilder()
+        .AddVariable("m", CelVarType.Dyn)
+        .AddVariable("n", CelVarType.Map(CelVarType.String,
+            CelVarType.Map(CelVarType.String, CelVarType.Map(CelVarType.String, CelVarType.String))))
+        .Build();
+
+    private static string Chain(int keys, bool index) =>
+        "m" + string.Concat(Enumerable.Repeat(index ? "[\"a\"]" : ".a", keys)) + " == \"x\"";
+
+    private static string ConvertDyn(string cel, int maxDepth = 100) =>
+        Cel2SqlConverter.Convert(DynEnv.Compile(cel), o => o.WithJsonVariables("m", "n").WithMaxDepth(maxDepth));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TwoHundredChainedKeysExceedTheDepthLimit(bool index)
+    {
+        // Each key is a node of the syntax tree, though the path writes them in one go.
+        Action convert = () => ConvertDyn(Chain(200, index));
+        convert.Should().Throw<ConversionException>()
+            .Which.InternalDetails.Should().Contain("maximum recursion depth 100 exceeded");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AChainJustUnderTheDepthLimitConverts(bool index)
+    {
+        // The comparison, 98 keys and the root: 100 nodes deep.
+        ConvertDyn(Chain(98, index)).Should().StartWith("m->'a'->'a'").And.EndWith("->>'a' = 'x'");
+        Action over = () => ConvertDyn(Chain(99, index));
+        over.Should().Throw<ConversionException>()
+            .Which.InternalDetails.Should().Contain("maximum recursion depth 100 exceeded");
+    }
+
+    [Theory]
+    [InlineData("n[\"a\"][\"b\"][\"c\"] == \"x\"")]
+    [InlineData("n.a.b.c == \"x\"")]
+    [InlineData("n.a[\"b\"].c == \"x\"")]
+    public void ThreeKeysAreDeeperThanThree(string cel)
+    {
+        Action convert = () => ConvertDyn(cel, 3);
+        convert.Should().Throw<ConversionException>()
+            .Which.InternalDetails.Should().Contain("maximum recursion depth 3 exceeded");
+        // The comparison, three keys and the root.
+        ConvertDyn(cel, 5).Should().Be("n->'a'->'b'->>'c' = 'x'");
+    }
+
+    [Theory]
+    [InlineData("has(n[\"a\"][\"b\"].c)")]
+    [InlineData("has(n.a.b.c)")]
+    public void HasOfAChainCountsItsKeys(string cel)
+    {
+        // has() is the node of the last key: it, two keys and the root are four deep.
+        Action convert = () => ConvertDyn(cel, 3);
+        convert.Should().Throw<ConversionException>()
+            .Which.InternalDetails.Should().Contain("maximum recursion depth 3 exceeded");
+        ConvertDyn(cel, 4).Should().Be("jsonb_extract_path(n, 'a', 'b', 'c') IS NOT NULL");
+    }
+
+    // --- The JSON null test reads json or jsonb from the root of the key path -----------------
+
+    [Theory]
+    [InlineData("product.attributes[\"specs\"].lateral != \"no\"",
+        "CASE WHEN json_typeof(product.attributes->'specs'->'lateral') = 'null' THEN TRUE ELSE product.attributes->'specs'->>'lateral' != 'no' END")]
+    [InlineData("product.attributes.specs.lateral != \"no\"",
+        "CASE WHEN json_typeof(product.attributes->'specs'->'lateral') = 'null' THEN TRUE ELSE product.attributes->'specs'->>'lateral' != 'no' END")]
+    [InlineData("product.metadata[\"specs\"].lateral != \"no\"",
+        "CASE WHEN jsonb_typeof(product.metadata->'specs'->'lateral') = 'null' THEN TRUE ELSE product.metadata->'specs'->>'lateral' != 'no' END")]
+    [InlineData("product.metadata.specs.lateral != \"no\"",
+        "CASE WHEN jsonb_typeof(product.metadata->'specs'->'lateral') = 'null' THEN TRUE ELSE product.metadata->'specs'->>'lateral' != 'no' END")]
+    [InlineData("product.attributes.labels[0] != \"x\"",
+        "CASE WHEN json_typeof(product.attributes->'labels'->0) = 'null' THEN TRUE ELSE product.attributes->'labels'->>0 != 'x' END")]
+    [InlineData("product.metadata.labels[0] != \"x\"",
+        "CASE WHEN jsonb_typeof(product.metadata->'labels'->0) = 'null' THEN TRUE ELSE product.metadata->'labels'->>0 != 'x' END")]
+    public void TheNullTestOfAJsonColumnIsJsonTypeof(string cel, string expected)
+    {
+        // attributes is json, metadata jsonb: PostgreSQL has no jsonb_typeof(json).
+        ConvertIn(cel, TestDialects.PostgreSql).Should().Be(expected);
+    }
 }
