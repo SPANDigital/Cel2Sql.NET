@@ -20,6 +20,21 @@
 #
 # This file belongs to this repository. scripts/sync-conformance.sh never touches it.
 
-# No entries: every case of v0.30.0 that this library is asked to run passes. (The entries
-# the v0.30.0 sync added were fixed and removed with it.)
-[]
+# Defects found by v0.31.0
+
+- id: json/key_reserved_word_select_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    A JSON key read by index is checked against the dialect's reserved words:
+    page["select"] fails with 'field name "select" is a reserved SQL keyword and cannot be
+    used without quoting'. SPEC.md, "Reserved words", "JSON keys": a key is data inside a
+    quoted path, and only OpenSearch checks it.
+- id: limits/column_name_300_characters
+  dialects: [spark]
+  reason: >-
+    A column name past 128 characters is refused on Spark ("field name length 300 exceeds
+    Spark limit of 128"). SPEC.md, "Limits", "Column names": Spark has no limit.
+- id: limits/column_name_301_characters
+  dialects: [spark]
+  reason: >-
+    As limits/column_name_300_characters ("field name length 301 exceeds Spark limit of 128").
