@@ -763,6 +763,10 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > is a number too. A literal index into a list column that is negative or 2^31 or more reads
 > nothing, `NULL = 'good'`.
 >
+> Suite v0.35.1: a value sought in a map that may fail is tested in the DuckDB guard too,
+> `CASE WHEN json_type(page) = 'OBJECT' AND v IS NOT NULL THEN list_contains(json_keys(page), v) END`,
+> as DuckDB 2.0.1's `list_contains` of a NULL in an empty list is false.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -1105,7 +1109,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.35.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.35.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.35.1](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.35.1) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

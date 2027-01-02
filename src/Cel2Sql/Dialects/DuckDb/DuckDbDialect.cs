@@ -256,7 +256,7 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
             w.Append("), ");
             writeKey();
             w.Append(')');
-        }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: true, guardsFailingKey: false);
+        }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: true, guardsFailingKey: true);
 
     /// <summary>
     /// <c>EXISTS (SELECT 1 FROM (SELECT value AS "$value" FROM json_each(X)) WHERE ...)</c>:
