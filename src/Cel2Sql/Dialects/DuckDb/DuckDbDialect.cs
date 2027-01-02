@@ -301,6 +301,26 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         w.Append(", '$.").Append(escapedField).Append("')");
     }
 
+    /// <summary><c>json_type(r) = 'ARRAY'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append("json_type(").Append(iterVar).Append(") = 'ARRAY'");
+
+    /// <summary><c>json_type(r, '$[0]') IN ('BIGINT', 'UBIGINT', 'DOUBLE')</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append("json_type(").Append(iterVar).Append(", '$[").Append(index).Append("]')")
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('BIGINT', 'UBIGINT', 'DOUBLE')",
+                JsonElementKind.String => " = 'VARCHAR'",
+                JsonElementKind.Bool => " = 'BOOLEAN'",
+                _ => " = 'NULL'",
+            });
+
+    /// <summary><c>json_extract_string(r, '$[0]')::DOUBLE</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind) =>
+        w.Append("json_extract_string(").Append(iterVar).Append(", '$[").Append(index).Append("]')")
+            .Append(kind switch { JsonElementKind.Number => "::DOUBLE", JsonElementKind.Bool => "::BOOLEAN", _ => "" });
+
     /// <summary>
     /// <c>json_type(r) IN ('BIGINT', 'UBIGINT', 'DOUBLE')</c>, <c>= 'VARCHAR'</c>, <c>= 'BOOLEAN'</c>
     /// (conformance SPEC.md, "Loop elements compared with a value").

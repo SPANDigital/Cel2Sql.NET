@@ -392,6 +392,23 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(", '$.").Append(escapedField).Append("') IS NOT NULL");
     }
 
+    /// <summary><c>JSON_TYPE(r) = 'array'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append("JSON_TYPE(").Append(iterVar).Append(") = 'array'");
+
+    /// <summary><c>JSON_TYPE(JSON_QUERY(r, '$[0]')) = 'number'</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append("JSON_TYPE(JSON_QUERY(").Append(iterVar).Append(", '$[").Append(index).Append("]')) = '")
+            .Append(kind switch { JsonElementKind.Number => "number", JsonElementKind.String => "string", JsonElementKind.Bool => "boolean", _ => "null" })
+            .Append('\'');
+
+    /// <summary><c>CAST(JSON_VALUE(r, '$[0]') AS FLOAT64)</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind)
+    {
+        w.Append(kind == JsonElementKind.String ? "JSON_VALUE(" : "CAST(JSON_VALUE(").Append(iterVar).Append(", '$[").Append(index).Append("]')");
+        w.Append(kind switch { JsonElementKind.Number => " AS FLOAT64)", JsonElementKind.Bool => " AS BOOL)", _ => ")" });
+    }
+
     /// <summary>
     /// <c>JSON_TYPE(r) = 'number'</c>, <c>'string'</c>, <c>'boolean'</c> (conformance SPEC.md,
     /// "Loop elements compared with a value").

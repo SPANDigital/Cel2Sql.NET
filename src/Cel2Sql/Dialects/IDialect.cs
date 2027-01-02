@@ -980,6 +980,32 @@ public interface IDialect
     /// <c>r == null</c> (or, where <paramref name="negated"/>, <c>r != null</c>) of the loop element
     /// <paramref name="iterVar"/> read as JSON: <c>jsonb_typeof(r) = 'null'</c>. The default fails.
     /// </summary>
+    /// <summary>
+    /// Writes the test that the loop element <paramref name="iterVar"/> is a JSON array, the
+    /// guard of a comparison of an index of it (<c>jsonb_typeof(r) = 'array'</c>).
+    /// </summary>
+    void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes the test that element <paramref name="index"/> of the loop element
+    /// <paramref name="iterVar"/>, an array, is a JSON value of <paramref name="kind"/>, or JSON
+    /// null where <paramref name="kind"/> is null (<c>jsonb_typeof(r-&gt;0) = 'number'</c>;
+    /// conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes element <paramref name="index"/> of the loop element <paramref name="iterVar"/> as
+    /// a value of <paramref name="kind"/>, a number or a bool (<c>(r-&gt;&gt;0)::numeric</c>).
+    /// </summary>
+    void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
     void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "a loop element compared with a value is not supported by the " + Name.Value() + " dialect");

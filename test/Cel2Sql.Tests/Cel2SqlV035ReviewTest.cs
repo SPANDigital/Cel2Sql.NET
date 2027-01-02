@@ -145,4 +145,47 @@ public class Cel2SqlV035ReviewTest
         ConvertIn(CelEnvironment.NewBuilder().AddVariable("labels", CelVarType.List(CelVarType.String)).Build(),
                 "\"q\" in labels", TestDialects.Sqlite, new() { ["labels"] = "value" })
             .Should().Contain("(SELECT value AS \"$json\"), json_each(\"$json\")");
+
+    // --- D: an index of a loop element is compared under the test of its JSON type ----------
+
+    [Theory]
+    [InlineData(TestDialects.PostgreSql, "r[0] == 1",
+        "CASE WHEN jsonb_typeof(r) = 'array' THEN CASE WHEN jsonb_typeof(r->0) = 'number' THEN (r->>0)::numeric = 1 ELSE FALSE END END")]
+    [InlineData(TestDialects.PostgreSql, "r[0] != 1",
+        "CASE WHEN jsonb_typeof(r) = 'array' THEN CASE WHEN jsonb_typeof(r->0) = 'number' THEN (r->>0)::numeric != 1 ELSE TRUE END END")]
+    [InlineData(TestDialects.PostgreSql, "1 < r[0]",
+        "CASE WHEN jsonb_typeof(r) = 'array' THEN CASE WHEN jsonb_typeof(r->0) = 'number' THEN 1 < (r->>0)::numeric END END")]
+    [InlineData(TestDialects.PostgreSql, "r[0] == true",
+        "CASE WHEN jsonb_typeof(r) = 'array' THEN CASE WHEN jsonb_typeof(r->0) = 'boolean' THEN (r->>0)::boolean = TRUE ELSE FALSE END END")]
+    [InlineData(TestDialects.PostgreSql, "r[0] != null",
+        "CASE WHEN jsonb_typeof(r) = 'array' THEN NOT (jsonb_typeof(r->0) = 'null') END")]
+    [InlineData(TestDialects.MySql, "r[0] == 1",
+        "CASE WHEN JSON_TYPE(r.`$value`) = 'ARRAY' THEN CASE WHEN JSON_TYPE(r.`$value`->'$[0]') IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL') THEN r.`$value`->>'$[0]' + 0 = 1 ELSE FALSE END END")]
+    [InlineData(TestDialects.Sqlite, "r[0] == 1",
+        "CASE WHEN r.\"$type\" = 'array' THEN CASE WHEN json_type(r.\"$value\", '$[0]') IN ('integer', 'real') THEN json_extract(r.\"$value\", '$[0]') = 1 ELSE FALSE END END")]
+    [InlineData(TestDialects.DuckDb, "r[0] == 1",
+        "CASE WHEN json_type(r) = 'ARRAY' THEN CASE WHEN json_type(r, '$[0]') IN ('BIGINT', 'UBIGINT', 'DOUBLE') THEN json_extract_string(r, '$[0]')::DOUBLE = 1 ELSE FALSE END END")]
+    [InlineData(TestDialects.BigQuery, "r[0] == 1",
+        "CASE WHEN JSON_TYPE(r) = 'array' THEN CASE WHEN JSON_TYPE(JSON_QUERY(r, '$[0]')) = 'number' THEN CAST(JSON_VALUE(r, '$[0]') AS FLOAT64) = 1 ELSE FALSE END END")]
+    public void AnIndexOfALoopElementIsComparedUnderItsJsonType(string dialect, string predicate, string expected) =>
+        Convert("tree.rows.exists(r, " + predicate + ")", dialect).Should().Contain("WHERE " + expected);
+
+    [Fact]
+    public void AnIndexOfALoopElementComparedWithAStringKeepsTheTextRead() =>
+        Convert("tree.rows.exists(r, r[0] == \"x\")", TestDialects.PostgreSql)
+            .Should().Contain("WHERE CASE WHEN jsonb_typeof(r) = 'array' THEN r->>0 END = 'x'");
+
+    [Fact]
+    public void SparkRefusesAnIndexOfALoopElementComparedWithANumber() =>
+        Convert("tree.rows.exists(r, r[0] == 1)", TestDialects.Spark).Should().StartWith("ERR Unsupported dialect feature");
+
+    // --- I: PostgreSQL gives a bound number sought in a dyn list its type -------------------
+
+    [Fact]
+    public void ABoundNumberSoughtInADynListIsTyped()
+    {
+        Convert("1 in tree.a", TestDialects.PostgreSql, parameterized: true)
+            .Should().Contain("@> jsonb_build_array($1::numeric)");
+        Convert("1 in tree.a", TestDialects.PostgreSql).Should().Contain("@> jsonb_build_array(1)");
+    }
 }

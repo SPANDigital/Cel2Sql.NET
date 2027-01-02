@@ -970,6 +970,20 @@ public abstract class DialectBase : IDialect
     /// <inheritdoc cref="IDialect.WriteDerivedTableElement(StringBuilder, string, bool)"/>
     public virtual void WriteDerivedTableElement(StringBuilder w, string iterVar, bool privateColumn) => WriteDerivedTableElement(w, iterVar);
 
+    private ConversionException ElementIndexUnsupported() => ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+        "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIsArray"/>
+    public virtual void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) => throw ElementIndexUnsupported();
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIndexIsType"/>
+    public virtual void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        throw ElementIndexUnsupported();
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIndexAs"/>
+    public virtual void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind) =>
+        throw ElementIndexUnsupported();
+
     /// <inheritdoc cref="IDialect.JsonListMembershipOfNullIsTrueForNull"/>
     public virtual bool JsonListMembershipOfNullIsTrueForNull => false;
 

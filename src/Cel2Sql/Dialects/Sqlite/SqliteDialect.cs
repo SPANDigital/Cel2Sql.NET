@@ -104,6 +104,32 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
                 _ => " IN ('true', 'false')",
             });
 
+    /// <summary><c>r."$type" = 'array'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append(iterVar).Append(".\"$type\" = 'array'");
+
+    /// <summary><c>json_type(r."$value", '$[0]') IN ('integer', 'real')</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append("json_type(").Append(iterVar).Append(".\"$value\", '$[").Append(index).Append("]')")
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('integer', 'real')",
+                JsonElementKind.String => " = 'text'",
+                JsonElementKind.Bool => " IN ('true', 'false')",
+                _ => " = 'null'",
+            });
+
+    /// <summary><c>json_extract(r."$value", '$[0]')</c>, <c>(json_type(r."$value", '$[0]') = 'true')</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind)
+    {
+        if (kind == JsonElementKind.Bool)
+        {
+            w.Append("(json_type(").Append(iterVar).Append(".\"$value\", '$[").Append(index).Append("]') = 'true')");
+            return;
+        }
+        w.Append("json_extract(").Append(iterVar).Append(".\"$value\", '$[").Append(index).Append("]')");
+    }
+
     /// <summary><c>r."$value"</c>, and for a boolean <c>(r."$type" = 'true')</c>: json_each gives <c>true</c> as 1.</summary>
     public override void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind)
     {

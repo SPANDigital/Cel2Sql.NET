@@ -7521,6 +7521,91 @@ internal sealed class Converter
     /// <c>==</c>, <c>ELSE TRUE</c> for <c>!=</c>, and no <c>ELSE</c>, NULL, for an ordering;
     /// <c>r == null</c> is the test of a JSON null.
     /// </summary>
+    /// <summary>
+    /// Writes a comparison of a literal index of a loop element read as JSON (<c>r[0]</c>) with
+    /// a number, a bool or null, and returns true; returns false, writing nothing, otherwise.
+    /// As for the element itself the comparison is made where the JSON value read is of the
+    /// other value's type, inside the test that the element is an array:
+    /// <c>CASE WHEN jsonb_typeof(r) = 'array' THEN CASE WHEN jsonb_typeof(r-&gt;0) = 'number'
+    /// THEN (r-&gt;&gt;0)::numeric = 1 ELSE FALSE END END</c>, <c>ELSE TRUE</c> for <c>!=</c> and no
+    /// <c>ELSE</c> for an ordering. A comparison with a string keeps the text read
+    /// (conformance SPEC.md, "Loop elements compared with a value"; key_chains/loop_element_index_equals).
+    /// </summary>
+    private bool TryWriteJsonElementIndexComparison(string fun, CelExprNode lhs, CelExprNode rhs, Func<CelExprNode, bool> isJsonElement)
+    {
+        bool IsElementIndex(CelExprNode n) => n.Kind == CelExprKind.Call && n.Call().Function == INDEX
+            && n.Call().Args.Count == 2 && isJsonElement(n.Call().Args[0])
+            && n.Call().Args[1].Kind == CelExprKind.Constant && LiteralIndexOf(n.Call().Args[1]) is not null;
+        bool indexLeft = IsElementIndex(lhs);
+        if (!indexLeft && !IsElementIndex(rhs)) return false;
+        CelExprNode indexed = indexLeft ? lhs : rhs;
+        CelExprNode other = indexLeft ? rhs : lhs;
+        bool equality = fun is EQUALS or NOT_EQUALS;
+        JsonElementKind? kind;
+        if (IsNullLiteral(other))
+        {
+            if (!equality) return false;
+            kind = null;
+        }
+        else
+        {
+            switch (GetType(other)?.Kind)
+            {
+                case CelTypeKind.Int or CelTypeKind.Uint or CelTypeKind.Double: kind = JsonElementKind.Number; break;
+                case CelTypeKind.Bool: kind = JsonElementKind.Bool; break;
+                default: return false;
+            }
+        }
+        string name = indexed.Call().Args[0].Ident().Name;
+        long index = LiteralIndexOf(indexed.Call().Args[1])!.Value;
+        _dialect.ValidateLoopVariableName(name);
+        if (!_dialect.SupportsJsonElementComparison)
+        {
+            throw UnsupportedFeature("an index into a loop element of a JSON list is not supported by the "
+                + _dialect.Name.Value() + " dialect (its elements are read as text of any JSON type)");
+        }
+        bool isJsonb = _jsonElementVars[name];
+        _jsonAccessSteps += 2;
+        _str.Append("CASE WHEN ");
+        _dialect.WriteJsonElementIsArray(_str, isJsonb, name);
+        _str.Append(" THEN ");
+        if (kind == null)
+        {
+            if (fun == NOT_EQUALS) _str.Append("NOT (");
+            _dialect.WriteJsonElementIndexIsType(_str, isJsonb, name, index, null);
+            _str.Append(fun == NOT_EQUALS ? ") END" : " END");
+            return true;
+        }
+        string sqlOp = REVERSE_BINARY_OP_MAP[fun];
+        _str.Append("CASE WHEN ");
+        _dialect.WriteJsonElementIndexIsType(_str, isJsonb, name, index, kind);
+        _str.Append(" THEN ");
+        if (indexLeft)
+        {
+            _dialect.WriteJsonElementIndexAs(_str, isJsonb, name, index, kind.Value);
+            _str.Append(' ').Append(sqlOp).Append(' ');
+            Visit(other);
+        }
+        else
+        {
+            Visit(other);
+            _str.Append(' ').Append(sqlOp).Append(' ');
+            _dialect.WriteJsonElementIndexAs(_str, isJsonb, name, index, kind.Value);
+        }
+        _str.Append(fun switch { EQUALS => " ELSE FALSE END END", NOT_EQUALS => " ELSE TRUE END END", _ => " END END" });
+        return true;
+    }
+
+    /// <summary>A literal int or uint index from 0 to int.MaxValue, or null.</summary>
+    private static long? LiteralIndexOf(CelExprNode index)
+    {
+        if (index.Kind != CelExprKind.Constant) return null;
+        var c = index.Constant();
+        if (c.Kind == CelConstantKind.Int64Value && c.Int64Value is >= 0 and <= int.MaxValue) return c.Int64Value;
+        if (c.Kind == CelConstantKind.Uint64Value && c.Uint64Value <= int.MaxValue) return (long)c.Uint64Value;
+        return null;
+    }
+
     private bool TryWriteJsonElementComparison(CelExprNode expr)
     {
         CelCallNode call = expr.Call();
@@ -7530,6 +7615,7 @@ internal sealed class Converter
         CelExprNode rhs = call.Args[1];
         bool IsJsonElement(CelExprNode n) => n.Kind == CelExprKind.Ident && IsJSONElementVar(n.Ident().Name)
             && GetType(n)?.Kind == CelTypeKind.Dyn;
+        if (TryWriteJsonElementIndexComparison(fun, lhs, rhs, IsJsonElement)) return true;
         bool elementLeft = IsJsonElement(lhs);
         if (!elementLeft && !IsJsonElement(rhs)) return false;
         CelExprNode element = elementLeft ? lhs : rhs;

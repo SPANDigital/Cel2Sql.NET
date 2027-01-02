@@ -290,6 +290,14 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
             w.Append(" IS NOT NULL");
         }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: true, guardsFailingKey: true);
 
+    // Whether what was written from start is one placeholder, $n.
+    private static bool IsPlaceholder(StringBuilder w, int start)
+    {
+        if (w.Length - start < 2 || w[start] != '$') return false;
+        for (int i = start + 1; i < w.Length; i++) if (!char.IsAsciiDigit(w[i])) return false;
+        return true;
+    }
+
     /// <summary>
     /// <c>X @&gt; jsonb_build_array(v)</c>: <c>@&gt;</c> matches a JSON value of the same type only,
     /// null with null, a number with a number of another type (<c>[1.0] @&gt; [1]</c>); a
@@ -308,7 +316,11 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
             w.Append(")::jsonb");
         }
         w.Append(" @> jsonb_build_array(");
+        int start = w.Length;
         writeValue();
+        // jsonb_build_array takes "any": a bound number is given its type, so a driver that
+        // binds a parameter without one can prepare it ($1::numeric); inline stays 1.
+        if (sought == JsonSought.Number && IsPlaceholder(w, start)) w.Append("::numeric");
         w.Append(')');
     }
 
@@ -887,6 +899,21 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     /// <summary>True: <c>jsonb_array_elements_text(x) AS page</c> names the row; its column is <c>value</c>.</summary>
     public override bool JsonArrayElementsAliasNamesRowOnly => true;
+
+    /// <summary><c>jsonb_typeof(r) = 'array'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(").Append(iterVar).Append(") = 'array'");
+
+    /// <summary><c>jsonb_typeof(r-&gt;0) = 'number'</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(").Append(iterVar).Append("->").Append(index).Append(") = '")
+            .Append(kind switch { JsonElementKind.Number => "number", JsonElementKind.String => "string", JsonElementKind.Bool => "boolean", _ => "null" })
+            .Append('\'');
+
+    /// <summary><c>(r-&gt;&gt;0)::numeric</c>, <c>(r-&gt;&gt;0)::boolean</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind) =>
+        w.Append('(').Append(iterVar).Append("->>").Append(index).Append(')')
+            .Append(kind switch { JsonElementKind.Number => "::numeric", JsonElementKind.Bool => "::boolean", _ => "" });
 
     /// <summary>
     /// <c>jsonb_typeof(r) = 'number'</c>, <c>'string'</c>, <c>'boolean'</c>; <c>json_typeof</c> for

@@ -877,6 +877,29 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override bool ComprehensionOverListComprehensionNeedsDerivedTable => true;
 
+    /// <summary><c>JSON_TYPE(r.`$value`) = 'ARRAY'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append("JSON_TYPE(").Append(iterVar).Append(".`$value`) = 'ARRAY'");
+
+    /// <summary><c>JSON_TYPE(r.`$value`-&gt;'$[0]') IN ('INTEGER', ...)</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append("JSON_TYPE(").Append(iterVar).Append(".`$value`->'$[").Append(index).Append("]')")
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')",
+                JsonElementKind.String => " = 'STRING'",
+                JsonElementKind.Bool => " = 'BOOLEAN'",
+                _ => " = 'NULL'",
+            });
+
+    /// <summary><c>r.`$value`-&gt;&gt;'$[0]' + 0</c>, <c>(r.`$value`-&gt;&gt;'$[0]' = 'true')</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind)
+    {
+        if (kind == JsonElementKind.Bool) w.Append('(');
+        w.Append(iterVar).Append(".`$value`->>'$[").Append(index).Append("]'");
+        w.Append(kind switch { JsonElementKind.Number => " + 0", JsonElementKind.Bool => " = 'true')", _ => "" });
+    }
+
     /// <summary>
     /// <c>JSON_TYPE(r.`$value`) IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')</c>,
     /// <c>= 'STRING'</c>, <c>= 'BOOLEAN'</c> (conformance SPEC.md, "Loop elements compared with a value").

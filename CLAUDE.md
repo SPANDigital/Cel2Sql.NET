@@ -256,6 +256,7 @@ Conditionals (conformance SPEC.md, "Conditionals"): `c ? a : b` is `CASE c WHEN 
 - A loop element read as JSON (`ReadsElementAsJson`: compared or ordered with a number, bool or null, indexed, or the step seeks in a dyn ident) is compared by `TryWriteJsonElementComparison` under `WriteJsonElementIsType`; `SupportsJsonElementComparison` is false on Spark and OpenSearch. An index of such an element goes through `WriteJsonElementIndexGuarded`, and its read compares as any JSON field read does.
 - Computed indexes: a double is `WriteJsonIndexOfDouble` (`JsonIndexIntType`), `dyn()` is unwrapped, and an index read through a list index takes the number form with guards. A literal index into a list column that is negative or past `int.MaxValue` is `WriteJsonNothingRead` (after `ValidateUnwritten`).
 - Suite v0.35.1: DuckDB passes `guardsFailingKey: true` to `WriteJsonDynCase`, as `list_contains(json_keys('{}'), NULL)` is false on 2.0.1.
+- A literal index of a JSON loop element compared with a number, a bool or null (`r[0] == 1`) is `TryWriteJsonElementIndexComparison`: `CASE WHEN <WriteJsonElementIsArray> THEN CASE WHEN <WriteJsonElementIndexIsType> THEN <WriteJsonElementIndexAs> = 1 ELSE FALSE END END` (`ELSE TRUE` for `!=`, no ELSE for an ordering); a comparison with a string keeps the text read. PostgreSQL writes a bound number sought in a dyn list as `jsonb_build_array($1::numeric)`, so untyped binding can prepare it.
 - `Cel2SqlV035ReviewTest` covers the review checklist forms the cases do not reach.
 
 ### Error Handling
