@@ -541,9 +541,14 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     {
         w.Append("EXISTS (SELECT 1 FROM ");
         WriteJsonEachRenamed(w, ElementColumns, writeJson);
-        w.Append(sought == JsonSought.Number
-            ? " WHERE \"$type\" IN ('integer', 'real') AND \"$value\" = "
-            : " WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS ");
+        // json_each gives a JSON null as NULL, true as 1 of type 'true', and 1.0 as a real equal to 1.
+        w.Append(sought switch
+        {
+            JsonSought.Number => " WHERE \"$type\" IN ('integer', 'real') AND \"$value\" = ",
+            JsonSought.NumberValue => " WHERE \"$type\" IN ('integer', 'real', 'null') AND \"$value\" IS ",
+            JsonSought.BoolValue => " WHERE \"$type\" IN ('true', 'false', 'null') AND \"$value\" IS ",
+            _ => " WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS ",
+        });
         writeValue();
         w.Append(')');
     }

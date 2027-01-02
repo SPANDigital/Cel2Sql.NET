@@ -386,8 +386,25 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// <c>JSON_OVERLAPS(JSON_ARRAY(v), X)</c>, which compares JSON values: true for a NULL
     /// <c>v</c> and a list holding a JSON null, false for <c>JSON_ARRAY('1')</c> and <c>[1]</c>.
     /// </summary>
-    public override void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson) =>
+    /// <summary>True: <c>JSON_OVERLAPS(JSON_ARRAY(NULL), '[null]')</c> is true.</summary>
+    public override bool JsonListMembershipOfNullIsTrueForNull => true;
+
+    public override void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson)
+    {
+        if (sought == JsonSought.BoolValue)
+        {
+            // MySQL's bool is an int, and JSON_ARRAY(1) matches [1], not [true]: the value is
+            // made a JSON boolean, NULL staying NULL, JSON_ARRAY(NULL) being [null].
+            WriteJsonArrayMembership(w, "", () =>
+            {
+                w.Append("CAST(CASE ");
+                writeValue();
+                w.Append(" WHEN TRUE THEN 'true' WHEN FALSE THEN 'false' END AS JSON)");
+            }, writeJson);
+            return;
+        }
         WriteJsonArrayMembership(w, "", writeValue, writeJson);
+    }
 
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
@@ -897,6 +914,14 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// <summary><c>y.value</c>: the derived table of a map() or filter() names its column <c>value</c>.</summary>
     public override void WriteDerivedTableElement(StringBuilder w, string iterVar) =>
         w.Append(iterVar).Append(".value");
+
+    /// <summary><c>y.value</c>, or <c>y.`$value`</c> where the expression reads an outer column named <c>value</c>.</summary>
+    public override void WriteDerivedTableElement(StringBuilder w, string iterVar, bool privateColumn) =>
+        w.Append(iterVar).Append(privateColumn ? ".`$value`" : ".value");
+
+    /// <summary><c>value</c>, or <c>`$value`</c>: MySQL's column names ignore case, so <c>VALUE</c> is taken too.</summary>
+    public override void WriteDerivedTableColumn(StringBuilder w, bool privateColumn) =>
+        w.Append(privateColumn ? "`$value`" : "value");
 
     /// <summary>
     /// <c>JSON_TABLE(doc-&gt;&gt;'$.k', ...) AS v</c>: JSON_TABLE takes the array as JSON text.

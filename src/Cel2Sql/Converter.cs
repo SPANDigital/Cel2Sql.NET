@@ -4362,11 +4362,18 @@ internal sealed class Converter
         // the value names is never taken for one of them (SPEC.md, "Columns of a loop source").
         bool constant = IsStringLiteral(elem);
         bool jsonValue = IsJsonValueAccess(elem);
+        CelTypeKind? elemKind = GetType(elem)?.Kind;
         JsonSought sought = constant ? JsonSought.Literal
             : IsNumberLiteral(elem) ? JsonSought.Number
             : jsonValue ? JsonSought.JsonValue
+            : elemKind is CelTypeKind.Int or CelTypeKind.Uint or CelTypeKind.Double ? JsonSought.NumberValue
+            : elemKind is CelTypeKind.Bool ? JsonSought.BoolValue
             : IsNullableColumn(elem) ? JsonSought.Column
             : JsonSought.Expression;
+        // A typed value that is neither a column nor a literal may fail, and its NULL is a
+        // failure, never CEL's null: the whole membership is NULL there.
+        bool failingTyped = sought is JsonSought.NumberValue or JsonSought.BoolValue
+            && elem.Kind != CelExprKind.Constant && !IsNullableColumn(elem);
         SqlWriter writeKey = () => VisitInElement(elem);
         var path = new List<string>();
         // collection is a child of the in node, at _depth + 1.
@@ -4402,13 +4409,34 @@ internal sealed class Converter
         SqlWriter listForm = sought switch
         {
             JsonSought.Literal => () => _dialect.WriteJsonArrayMembership(_str, jsonFunc, () => VisitInElement(elem), writeJson),
-            JsonSought.Column or JsonSought.Number => () => _dialect.WriteJsonListMembershipTyped(_str, isJsonb, sought, () => VisitInElement(elem), writeJson),
+            JsonSought.Column or JsonSought.Number or JsonSought.NumberValue or JsonSought.BoolValue
+                => () => _dialect.WriteJsonListMembershipTyped(_str, isJsonb, sought, () => VisitInElement(elem), writeJson),
             JsonSought.JsonValue when _dialect.JsonValueMembershipInJsonLists => () => _dialect.WriteJsonValueMembership(_str, () => VisitInElement(elem), writeJson),
             _ => () => _dialect.WriteJsonArrayMembershipOfExpression(_str, jsonFunc, () => VisitInElement(elem), writeJson),
         };
         // The typed forms of a column and a number are never NULL for a list holding a null.
-        bool coalesce = !top && _dialect.CoalescesJsonListMembership && sought is not (JsonSought.Column or JsonSought.Number);
-        if (coalesce && jsonValue)
+        bool coalesce = !top && _dialect.CoalescesJsonListMembership
+            && sought is not (JsonSought.Column or JsonSought.Number or JsonSought.NumberValue or JsonSought.BoolValue);
+        if (sought == JsonSought.Expression && (coalesce || _dialect.JsonListMembershipOfNullIsTrueForNull))
+        {
+            // An expression that may fail is NULL where CEL fails, and the membership must be
+            // NULL there, at the top too: MySQL's JSON_OVERLAPS(JSON_ARRAY(NULL), X) is true for a
+            // list holding a JSON null, and COALESCE(..., FALSE) would make it false.
+            SqlWriter form = listForm;
+            bool inner = coalesce;
+            listForm = () =>
+            {
+                _str.Append("CASE WHEN ");
+                VisitInElement(elem);
+                _str.Append(" IS NOT NULL THEN ");
+                if (inner) _str.Append("COALESCE(");
+                form();
+                if (inner) _str.Append(", FALSE)");
+                _str.Append(" END");
+            };
+            coalesce = false;
+        }
+        else if (coalesce && jsonValue)
         {
             // COALESCE(..., FALSE) is for a list holding a null, not for a value sought that is
             // missing, where CEL fails: CASE WHEN v IS NOT NULL THEN COALESCE(...) END.
@@ -4425,8 +4453,15 @@ internal sealed class Converter
         }
         try
         {
+            if (failingTyped)
+            {
+                _str.Append("CASE WHEN ");
+                VisitInElement(elem);
+                _str.Append(" IS NOT NULL THEN ");
+            }
             _dialect.WriteJsonDynMembership(_str, isJsonb, writeRoot, path, writeJson, listForm,
                 writeKey, mapOnly, coalesce, element, sought, top);
+            if (failingTyped) _str.Append(" END");
         }
         finally
         {
@@ -4448,6 +4483,7 @@ internal sealed class Converter
     /// </summary>
     private bool IsDynMembershipValue(CelExprNode elem) =>
         IsStringLiteral(elem) || IsStringType(GetType(elem)) || IsNumberLiteral(elem)
+            || GetType(elem)?.Kind is CelTypeKind.Int or CelTypeKind.Uint or CelTypeKind.Double or CelTypeKind.Bool
             || (IsJsonValueAccess(elem) && GetType(elem)?.Kind == CelTypeKind.Dyn);
 
     /// <summary>
@@ -7635,6 +7671,19 @@ internal sealed class Converter
     // columns of the dialect's loop source (SourceArgument); worked out on first use.
     private bool? _freeSourceColumnNames;
 
+    // Whether a free name of the expression is written as a column named value, ignoring
+    // ASCII case, which the column value of a derived table (MySQL's map() or filter() source)
+    // would capture; worked out on first use.
+    private bool? _freeValueColumn;
+
+    /// <summary>
+    /// Whether the column of the derived table of a map() or filter() takes a private name:
+    /// the expression reads an outer column named <c>value</c>, which a bare name inside the
+    /// comprehension over the derived table would find as the derived table's column.
+    /// </summary>
+    private bool DerivedTableColumnIsPrivate =>
+        _freeValueColumn ??= _freeIdents.Any(n => string.Equals(SqlColumnNameOf(n), "value", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
     /// <paramref name="write"/>, the writer of <paramref name="node"/> as the argument of a
     /// loop source, marked (<see cref="SourceColumnArgument"/>) where the dialect reads such an
@@ -7729,7 +7778,7 @@ internal sealed class Converter
     /// </summary>
     private void WriteElementOf(string iterVar)
     {
-        if (_derivedTableVars.Contains(iterVar)) _dialect.WriteDerivedTableElement(_str, iterVar);
+        if (_derivedTableVars.Contains(iterVar)) _dialect.WriteDerivedTableElement(_str, iterVar, DerivedTableColumnIsPrivate);
         else _dialect.WriteComprehensionElement(_str, iterVar);
     }
 
@@ -7855,7 +7904,9 @@ internal sealed class Converter
                         {
                             WriteElementOf(inner.IterVar);
                         }
-                        _str.Append(" AS value FROM ");
+                        _str.Append(" AS ");
+                        _dialect.WriteDerivedTableColumn(_str, DerivedTableColumnIsPrivate);
+                        _str.Append(" FROM ");
                         WriteComprehensionSource(inner.IterRange, inner.IterVar);
                         if (kind == ComprehensionKind.FILTER)
                         {

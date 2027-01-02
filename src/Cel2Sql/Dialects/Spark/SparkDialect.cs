@@ -519,10 +519,11 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     {
         // array_contains is NULL for a NULL value sought, and ARRAY<STRING> reads 1 and "1"
         // alike (conformance SPEC.md, "A value sought that is not a string literal").
-        if (sought == JsonSought.Number || (sought == JsonSought.Column && !mapOnly))
+        if (sought is JsonSought.Number or JsonSought.NumberValue or JsonSought.BoolValue
+            || (sought == JsonSought.Column && !mapOnly))
         {
             throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
-                (sought == JsonSought.Number ? "a number" : "a column")
+                SoughtName(sought)
                 + " sought in a dyn JSON value is not supported by the spark dialect");
         }
         int lastIndex = -1;

@@ -791,7 +791,7 @@ public abstract class DialectBase : IDialect
         bool guardKey = guardsFailingKey && !top && sought is JsonSought.Expression or JsonSought.JsonValue;
         SqlWriter writeObject = () =>
         {
-            if (sought == JsonSought.Number)
+            if (sought is JsonSought.Number or JsonSought.NumberValue or JsonSought.BoolValue)
             {
                 w.Append("FALSE");
                 return;
@@ -827,8 +827,17 @@ public abstract class DialectBase : IDialect
     /// <inheritdoc cref="IDialect.WriteJsonListMembershipTyped"/>
     public virtual void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
-            (sought == JsonSought.Number ? "a number" : "a column") + " sought in a dyn JSON value is not supported by the "
+            SoughtName(sought) + " sought in a dyn JSON value is not supported by the "
             + Name.Value() + " dialect");
+
+    /// <summary>What <paramref name="sought"/> is called in a message.</summary>
+    protected static string SoughtName(JsonSought sought) => sought switch
+    {
+        JsonSought.Number => "a number",
+        JsonSought.NumberValue => "a number value",
+        JsonSought.BoolValue => "a bool value",
+        _ => "a column",
+    };
 
     /// <summary>Default: true. Spark overrides.</summary>
     public virtual bool SupportsJsonElementKeyPresence => true;
@@ -957,6 +966,15 @@ public abstract class DialectBase : IDialect
 
     /// <inheritdoc cref="IDialect.WriteDerivedTableElement"/>
     public virtual void WriteDerivedTableElement(StringBuilder w, string iterVar) => WriteComprehensionElement(w, iterVar);
+
+    /// <inheritdoc cref="IDialect.WriteDerivedTableElement(StringBuilder, string, bool)"/>
+    public virtual void WriteDerivedTableElement(StringBuilder w, string iterVar, bool privateColumn) => WriteDerivedTableElement(w, iterVar);
+
+    /// <inheritdoc cref="IDialect.JsonListMembershipOfNullIsTrueForNull"/>
+    public virtual bool JsonListMembershipOfNullIsTrueForNull => false;
+
+    /// <inheritdoc cref="IDialect.WriteDerivedTableColumn"/>
+    public virtual void WriteDerivedTableColumn(StringBuilder w, bool privateColumn) => w.Append("value");
 
     /// <inheritdoc cref="IDialect.LoopSourceArgumentsReadOwnColumns"/>
     public virtual bool LoopSourceArgumentsReadOwnColumns => false;

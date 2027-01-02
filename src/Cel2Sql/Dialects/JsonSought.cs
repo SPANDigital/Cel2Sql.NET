@@ -23,4 +23,14 @@ public enum JsonSought
 
     /// <summary>A number literal: equal to no string, and so in no map's keys.</summary>
     Number,
+
+    /// <summary>
+    /// Any other value of CEL type int, uint or double, a column or an expression: equal to
+    /// JSON numbers only, and so in no map's keys. A NULL column is CEL's <c>null</c>, in a list
+    /// that holds a JSON null; the converter guards an expression that may fail.
+    /// </summary>
+    NumberValue,
+
+    /// <summary>A value of CEL type bool, as <see cref="NumberValue"/> but equal to JSON booleans only.</summary>
+    BoolValue,
 }

@@ -275,6 +275,19 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
             w.Append(" ELSE FALSE END)");
             return;
         }
+        if (sought is JsonSought.NumberValue or JsonSought.BoolValue)
+        {
+            // A NULL value is CEL's null, equal to a JSON null element only.
+            bool number = sought == JsonSought.NumberValue;
+            w.Append(number
+                ? ")) WHERE CASE WHEN json_type(\"$value\") IN ('BIGINT', 'UBIGINT', 'DOUBLE') THEN (\"$value\"->>'$')::DOUBLE = "
+                : ")) WHERE CASE WHEN json_type(\"$value\") = 'BOOLEAN' THEN (\"$value\"->>'$')::BOOLEAN = ");
+            writeValue();
+            w.Append(" WHEN json_type(\"$value\") = 'NULL' THEN ");
+            writeValue();
+            w.Append(" IS NULL ELSE FALSE END)");
+            return;
+        }
         w.Append(")) WHERE json_type(\"$value\") IN ('VARCHAR', 'NULL') AND json_extract_string(\"$value\", '$') IS NOT DISTINCT FROM ");
         writeValue();
         w.Append(')');

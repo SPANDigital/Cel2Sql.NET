@@ -905,6 +905,27 @@ public interface IDialect
     void WriteDerivedTableElement(StringBuilder w, string iterVar) => WriteComprehensionElement(w, iterVar);
 
     /// <summary>
+    /// <see cref="WriteDerivedTableElement(StringBuilder, string)"/> where
+    /// <paramref name="privateColumn"/> names the column of the derived table as no CEL
+    /// identifier can be (<see cref="WriteDerivedTableColumn"/>): the expression reads an outer
+    /// column named as the derived table's own, which a bare name would find first.
+    /// </summary>
+    void WriteDerivedTableElement(StringBuilder w, string iterVar, bool privateColumn) => WriteDerivedTableElement(w, iterVar);
+
+    /// <summary>
+    /// The name of the column of the derived table of a map() or filter(): <c>value</c>, and
+    /// where <paramref name="privateColumn"/> a name no CEL identifier can be. Default <c>value</c>.
+    /// </summary>
+    void WriteDerivedTableColumn(StringBuilder w, bool privateColumn) => w.Append("value");
+
+    /// <summary>
+    /// Whether <see cref="WriteJsonArrayMembershipOfExpression"/> is true, not NULL, for a NULL
+    /// value sought in a list holding a JSON null: MySQL's <c>JSON_OVERLAPS(JSON_ARRAY(NULL), X)</c>.
+    /// A value sought that fails is then tested first. Default false.
+    /// </summary>
+    bool JsonListMembershipOfNullIsTrueForNull => false;
+
+    /// <summary>
     /// Whether the dialect's loop source (SQLite's <c>json_each</c>) reads its argument as a
     /// constraint on its own columns, so an argument that reads a column named as one of them
     /// is written through a derived table (<see cref="SourceColumnArgument"/>; conformance

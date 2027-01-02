@@ -365,6 +365,15 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
             w.Append("JSON_TYPE(`$value`) = 'number' THEN CAST(JSON_VALUE(`$value`) AS FLOAT64) = ");
             writeValue();
         }
+        else if (sought is JsonSought.NumberValue or JsonSought.BoolValue)
+        {
+            w.Append("JSON_TYPE(`$value`) = 'null' THEN ");
+            writeValue();
+            w.Append(sought == JsonSought.NumberValue
+                ? " IS NULL WHEN JSON_TYPE(`$value`) = 'number' THEN CAST(JSON_VALUE(`$value`) AS FLOAT64) = "
+                : " IS NULL WHEN JSON_TYPE(`$value`) = 'boolean' THEN CAST(JSON_VALUE(`$value`) AS BOOL) = ");
+            writeValue();
+        }
         else
         {
             w.Append("JSON_TYPE(`$value`) = 'null' THEN ");
