@@ -42,7 +42,7 @@ public class Cel2SqlConformanceV024FormsTest
             .Should().Contain("AS unused(unused)");
         // A name the environment does not declare keeps the bare alias.
         ConvertDyn("m.labels.exists(v, v == \"x\")", TestDialects.PostgreSql)
-            .Should().Contain("jsonb_array_elements_text(m->'labels') AS v WHERE");
+            .Should().Contain("jsonb_array_elements_text(m->'labels') AS v(v) WHERE");
     }
 
     [Fact]
@@ -132,7 +132,7 @@ public class Cel2SqlConformanceV024FormsTest
         }) });
         CelAst ast = CelAst.FromCelNet(env.Compile("m.labels.exists(unused, unused == \"x\")").Ast!);
         Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("m"))
-            .Should().Contain("AS unused WHERE");
+            .Should().Contain("AS unused(unused) WHERE");
         Cel2SqlConverter.Convert(ast, o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("m").WithVariables("m", "unused"))
             .Should().Contain("AS unused(unused) WHERE");
     }

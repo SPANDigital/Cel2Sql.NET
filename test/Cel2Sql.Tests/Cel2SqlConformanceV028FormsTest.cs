@@ -107,6 +107,6 @@ public class Cel2SqlConformanceV028FormsTest
     {
         ConvertAliased("labels.exists(x, x == \"x\")", TestDialects.PostgreSql,
                 new Dictionary<string, string> { ["name"] = "usr_name" })
-            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS x WHERE x = 'x')");
+            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS x(x) WHERE x = 'x')");
     }
 }

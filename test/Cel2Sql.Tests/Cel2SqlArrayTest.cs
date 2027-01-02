@@ -55,10 +55,7 @@ public class Cel2SqlArrayTest
     {
         string[] expressions =
         {
-            "string_list[-1] == \"a\"",
-            "int_list[-2] == 1",
             "[1, 2, 3][-1] == 3",
-            "string_list[9223372036854775807] == \"a\"",
             "[1, 2, 3][9223372036854775807] == 3",
         };
         foreach (string dialect in TestDialects.Available)
@@ -68,8 +65,9 @@ public class Cel2SqlArrayTest
 
     /// <summary>
     /// CEL fails on a negative index, and no list reaches index long.MaxValue (on the 1-based
-    /// dialects adding 1 to it wrapped to long.MinValue). A constant index of either kind is
-    /// rejected on every dialect, by both conversions.
+    /// dialects adding 1 to it wrapped to long.MinValue). A constant index of either kind into a
+    /// list literal is rejected on every dialect, by both conversions; into a list column it
+    /// reads nothing (<see cref="ConstantIndexOutOfRange_ReadsNothingOnListColumns"/>).
     /// </summary>
     [Theory]
     [MemberData(nameof(OutOfRangeIndexCases))]
@@ -84,6 +82,40 @@ public class Cel2SqlArrayTest
 
         var parameterized = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect));
         parameterized.Should().Throw<Cel2Sql.Errors.ConversionException>();
+    }
+
+    public static IEnumerable<object[]> OutOfRangeColumnIndexCases()
+    {
+        (string Cel, string Sql)[] expressions =
+        {
+            ("string_list[-1] == \"a\"", "NULL = 'a'"),
+            ("int_list[-2] == 1", "NULL = 1"),
+            ("string_list[9223372036854775807] == \"a\"", "NULL = 'a'"),
+            ("string_list[2147483648] == \"a\"", "NULL = 'a'"),
+            ("!(string_list[-1] == \"a\")", "NOT (NULL = 'a')"),
+        };
+        // TestDialects.Available has no OpenSearch, which has no list index.
+        foreach (string dialect in TestDialects.Available)
+        {
+            foreach (var (cel, sql) in expressions)
+                yield return new object[] { cel, dialect, sql };
+        }
+    }
+
+    /// <summary>
+    /// A literal index into a list column that is negative or 2147483648 or more fails in CEL
+    /// on every list, and reads nothing: the read is NULL on every dialect but OpenSearch
+    /// (conformance SPEC.md, "List indexes that read nothing", suite v0.35.0), where the
+    /// library refused it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(OutOfRangeColumnIndexCases))]
+    public void ConstantIndexOutOfRange_ReadsNothingOnListColumns(string celExpr, string dialectName, string expected)
+    {
+        var ast = CelTestEnv.Compile(celExpr);
+        var dialect = TestDialects.Get(dialectName);
+        Cel2SqlConverter.Convert(ast, o => o.WithDialect(dialect)).Should().Be(expected);
+        Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(dialect)).Sql.Should().NotContain("[");
     }
 
     /// <summary>

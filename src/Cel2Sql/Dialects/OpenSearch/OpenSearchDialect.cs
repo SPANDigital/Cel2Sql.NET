@@ -37,6 +37,12 @@ public sealed class OpenSearchDialect : DialectBase, IIndexAdvisor
     {
     }
 
+    /// <summary>
+    /// False: a loop element compared with a value fails with <c>unsupported-dialect-feature</c>
+    /// (conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    public override bool SupportsJsonElementComparison => false;
+
     public override DialectName Name => DialectName.OpenSearch;
 
     private static ConversionException Unsupported(string feature) =>

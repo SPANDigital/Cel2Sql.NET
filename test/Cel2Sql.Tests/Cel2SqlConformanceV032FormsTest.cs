@@ -104,11 +104,11 @@ public class Cel2SqlConformanceV032FormsTest
     [InlineData(TestDialects.MySql, "\"q\" in tree.a.labels",
         "CASE JSON_TYPE(tree->'$.a.labels') WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('q'), tree->'$.a.labels') WHEN 'OBJECT' THEN 'q' MEMBER OF(JSON_KEYS(tree->'$.a.labels')) END")]
     [InlineData(TestDialects.DuckDb, "\"q\" in tree[\"a\"][\"labels\"]",
-        "CASE json_type((tree->'a'->'labels')) WHEN 'ARRAY' THEN EXISTS (SELECT 1 FROM json_each((tree->'a'->'labels')) WHERE json_extract_string(value, '$') = 'q') WHEN 'OBJECT' THEN list_contains(json_keys((tree->'a'->'labels')), 'q') END")]
+        "CASE json_type((tree->'a'->'labels')) WHEN 'ARRAY' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each((tree->'a'->'labels'))) WHERE json_extract_string(\"$value\", '$') = 'q') WHEN 'OBJECT' THEN list_contains(json_keys((tree->'a'->'labels')), 'q') END")]
     [InlineData(TestDialects.BigQuery, "\"q\" in tree[\"a\"].labels",
         "CASE JSON_TYPE(JSON_QUERY(JSON_QUERY(tree, '$.a'), '$.labels')) WHEN 'array' THEN 'q' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(JSON_QUERY(tree, '$.a'), '$.labels'))) WHEN 'object' THEN JSON_QUERY(JSON_QUERY(tree, '$.a'), '$.labels')['q'] IS NOT NULL END")]
     [InlineData(TestDialects.PostgreSql, "product.tree_json[\"a\"].labels.exists(l, l == \"p\")",
-        "EXISTS (SELECT 1 FROM json_array_elements_text(product.tree_json->'a'->'labels') AS l WHERE l = 'p')")]
+        "EXISTS (SELECT 1 FROM json_array_elements_text(product.tree_json->'a'->'labels') AS l(l) WHERE l = 'p')")]
     [InlineData(TestDialects.PostgreSql, "size(product.tree_json[\"a\"][\"labels\"]) > 0",
         "json_array_length(product.tree_json->'a'->'labels') > 0")]
     [InlineData(TestDialects.PostgreSql, "product.tree[\"a\"].c.d == \"deep\"",

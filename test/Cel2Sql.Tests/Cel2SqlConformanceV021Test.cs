@@ -278,9 +278,9 @@ public class Cel2SqlConformanceV021Test
 
     [Theory]
     [InlineData("size([1].filter(x, x > 1) + [2]) == 1",
-        "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_ARRAY(1), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value > 1), JSON_ARRAY()), JSON_ARRAY(2))) = 1")]
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(JSON_ARRAY(1), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` > 1), JSON_ARRAY()), JSON_ARRAY(2))) = 1")]
     [InlineData("size(tags.filter(x, x != \"a\") + string_list) == 0",
-        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN tags IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'a')), JSON_ARRAY()) END, string_list)) = 0")]
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN tags IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(tags, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'a')), JSON_ARRAY()) END, string_list)) = 0")]
     public void MySqlEmptyFilterInAConcatenationIsAnEmptyArray(string cel, string want) =>
         Convert(cel, TestDialects.MySql).Should().Be(want);
 

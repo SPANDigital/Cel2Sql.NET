@@ -132,9 +132,9 @@ public class Cel2SqlV033ReviewTest
     [InlineData("OpenSearch", "has(product.tree_json.rows[0].a)", "ERR Unsupported dialect feature")]
     // SQLite's json_each gives a string element unquoted: the element's type is tested.
     [InlineData(TestDialects.Sqlite, "product.items.exists(i, !has(i.sku))",
-        "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE NOT (CASE WHEN i.type = 'object' THEN json_type(i.value, '$.sku') IS NOT NULL END))")]
+        "EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(product.items)) AS i WHERE NOT (CASE WHEN i.\"$type\" = 'object' THEN json_type(i.\"$value\", '$.sku') IS NOT NULL END))")]
     [InlineData(TestDialects.PostgreSql, "product.items.exists(i, !has(i.sku))",
-        "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE NOT (CASE WHEN jsonb_typeof(i) = 'object' THEN i->'sku' IS NOT NULL END))")]
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i(i) WHERE NOT (CASE WHEN jsonb_typeof(i) = 'object' THEN i->'sku' IS NOT NULL END))")]
     // A loop variable that hides the JSON variable tree is a native value.
     [InlineData(TestDialects.PostgreSql, "[matrix].exists(tree, tree[0][0] == \"q\")",
         "EXISTS (SELECT 1 FROM UNNEST(ARRAY[matrix]) AS tree WHERE tree[1][1] = 'q')")]

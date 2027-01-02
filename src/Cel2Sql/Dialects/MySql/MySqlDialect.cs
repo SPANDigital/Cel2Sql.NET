@@ -368,21 +368,26 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
-        WriteJsonTypeCase(w, () =>
+        string? element, JsonSought sought, bool top) =>
+        WriteJsonDynCase(w, () =>
         {
             w.Append("JSON_TYPE(");
             writeJson();
             w.Append(')');
         }, "ARRAY", "OBJECT", writeListForm, () =>
         {
-            if (keyNullIsFalse) w.Append("COALESCE(");
             writeKey();
             w.Append(" MEMBER OF(JSON_KEYS(");
             writeJson();
             w.Append("))");
-            if (keyNullIsFalse) w.Append(", FALSE)");
-        }, mapOnly, coalesce);
+        }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: true, guardsFailingKey: false);
+
+    /// <summary>
+    /// <c>JSON_OVERLAPS(JSON_ARRAY(v), X)</c>, which compares JSON values: true for a NULL
+    /// <c>v</c> and a list holding a JSON null, false for <c>JSON_ARRAY('1')</c> and <c>[1]</c>.
+    /// </summary>
+    public override void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson) =>
+        WriteJsonArrayMembership(w, "", writeValue, writeJson);
 
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
@@ -397,7 +402,7 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         // A TEXT column is NULL for an element that is an object; a JSON column keeps it.
         w.Append("JSON_TABLE(");
         writeExpr();
-        w.Append(asText ? ", '$[*]' COLUMNS(value TEXT PATH '$'))" : ", '$[*]' COLUMNS(value JSON PATH '$'))");
+        w.Append(asText ? ", '$[*]' COLUMNS(`$value` TEXT PATH '$'))" : ", '$[*]' COLUMNS(`$value` JSON PATH '$'))");
     }
 
     /// <summary>
@@ -599,6 +604,9 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'NULL'");
     }
 
+    /// <summary><c>SIGNED</c>.</summary>
+    protected override string JsonIndexIntType => "SIGNED";
+
     /// <summary>
     /// <c>CASE WHEN JSON_TYPE(tree-&gt;'$.n') IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')
     /// THEN CASE WHEN (tree-&gt;&gt;'$.n') + 0 BETWEEN 0 AND 2147483647 AND ... END END</c>.
@@ -611,6 +619,14 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
             w.Append(") IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')");
         }, () =>
         {
+            if (HasJsonIndexStep(path))
+            {
+                // Through a list index, the guarded JSON read unquoted (suite v0.35.0).
+                w.Append("JSON_UNQUOTE(");
+                WriteJsonPathAccess(w, writeBase, path, isFinal: false);
+                w.Append(") + 0");
+                return;
+            }
             w.Append('(');
             WriteJsonPathAccess(w, writeBase, path, isFinal: true);
             w.Append(") + 0");
@@ -623,19 +639,10 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonArrayMembershipOfExpression(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray, bool nested = false, bool nullIsFalse = false)
     {
-        if (!nullIsFalse)
-        {
-            base.WriteJsonArrayMembershipOfExpression(w, jsonFunc, writeElem, writeArray, nested, nullIsFalse);
-            return;
-        }
-        w.Append("COALESCE(");
-        writeElem();
-        w.Append(" MEMBER OF(");
-        writeArray();
-        // NULL, as CEL fails, for a missing list.
-        w.Append("), CASE WHEN ");
-        writeArray();
-        w.Append(" IS NOT NULL THEN FALSE END)");
+        // JSON_OVERLAPS(JSON_ARRAY(v), X), which is true for a NULL v and a list holding a JSON
+        // null, as CEL's null in [null] is; v MEMBER OF(X) is NULL there (conformance SPEC.md,
+        // "NULL columns", suite v0.35.0).
+        base.WriteJsonArrayMembershipOfExpression(w, jsonFunc, writeElem, writeArray, nested, nullIsFalse);
     }
 
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)
@@ -834,16 +841,17 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     {
         w.Append("JSON_TABLE(");
         writeSource();
-        w.Append(", '$[*]' COLUMNS(value TEXT PATH '$'))");
+        w.Append(", '$[*]' COLUMNS(`$value` TEXT PATH '$'))");
     }
 
     /// <summary>
-    /// <c>JSON_TABLE(...) AS x</c> names a row whose column <c>value</c> is the element, so
-    /// the element is <c>x.value</c>.
+    /// <c>JSON_TABLE(...) AS x</c> names a row whose column <c>`$value`</c> is the element, so
+    /// the element is <c>x.`$value`</c>: a name no CEL identifier can be, so a bare column of
+    /// the outer row is never taken for it (conformance SPEC.md, "Columns of a loop source").
     /// </summary>
     public override void WriteComprehensionElement(StringBuilder w, string iterVar)
     {
-        w.Append(iterVar).Append(".value");
+        w.Append(iterVar).Append(".`$value`");
     }
 
     /// <summary>
@@ -851,6 +859,44 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
     /// comprehension over map() or filter() reads their result as a derived table.
     /// </summary>
     public override bool ComprehensionOverListComprehensionNeedsDerivedTable => true;
+
+    /// <summary>
+    /// <c>JSON_TYPE(r.`$value`) IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')</c>,
+    /// <c>= 'STRING'</c>, <c>= 'BOOLEAN'</c> (conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    public override void WriteJsonElementIsType(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        w.Append("JSON_TYPE(").Append(iterVar).Append(".`$value`)")
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')",
+                JsonElementKind.String => " = 'STRING'",
+                _ => " = 'BOOLEAN'",
+            });
+
+    /// <summary><c>JSON_UNQUOTE(r.`$value`) + 0</c>, <c>JSON_UNQUOTE(r.`$value`)</c>, <c>(JSON_UNQUOTE(r.`$value`) = 'true')</c>.</summary>
+    public override void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind)
+    {
+        if (kind == JsonElementKind.Bool) w.Append('(');
+        w.Append("JSON_UNQUOTE(").Append(iterVar).Append(".`$value`)");
+        w.Append(kind switch { JsonElementKind.Number => " + 0", JsonElementKind.Bool => " = 'true')", _ => "" });
+    }
+
+    /// <summary><c>JSON_UNQUOTE(r.`$value`) = 'true'</c>: the text of a JSON boolean.</summary>
+    public override bool WriteJsonElementBoolLiteralComparison(StringBuilder w, bool isJsonb, string iterVar, bool literal, bool equals)
+    {
+        w.Append("JSON_UNQUOTE(").Append(iterVar).Append(".`$value`)").Append(equals ? " = '" : " != '")
+            .Append(literal ? "true" : "false").Append('\'');
+        return true;
+    }
+
+    /// <summary><c>r.`$value` IS NULL</c>: <c>JSON_TABLE</c> gives SQL NULL for a JSON null element.</summary>
+    public override void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
+        w.Append(iterVar).Append(".`$value`").Append(negated ? " IS NOT NULL" : " IS NULL");
+
+
+    /// <summary><c>y.value</c>: the derived table of a map() or filter() names its column <c>value</c>.</summary>
+    public override void WriteDerivedTableElement(StringBuilder w, string iterVar) =>
+        w.Append(iterVar).Append(".value");
 
     /// <summary>
     /// <c>JSON_TABLE(doc-&gt;&gt;'$.k', ...) AS v</c>: JSON_TABLE takes the array as JSON text.
@@ -1018,6 +1064,6 @@ public sealed class MySqlDialect : DialectBase, IIndexAdvisor
 
     /// <summary>The JSON element as text, where it is used as a string (<see cref="IDialect.WriteJsonElementText"/>).</summary>
     public override void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) =>
-        w.Append(iterVar).Append(".value->>'$'");
+        w.Append(iterVar).Append(".`$value`->>'$'");
 
 }

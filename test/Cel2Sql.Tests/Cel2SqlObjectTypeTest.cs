@@ -69,7 +69,7 @@ public class Cel2SqlObjectTypeTest
         Convert("product.price > 1.5 && product.metadata.specs.color == \"red\" && product.items.exists(i, has(i.sku.code))",
                 TestDialects.PostgreSql)
             .Should().Be("product.price > 1.5 AND product.metadata->'specs'->>'color' = 'red' AND EXISTS (SELECT 1 FROM "
-                + "jsonb_array_elements(product.items) AS i WHERE jsonb_extract_path(i, 'sku', 'code') IS NOT NULL)");
+                + "jsonb_array_elements(product.items) AS i(i) WHERE jsonb_extract_path(i, 'sku', 'code') IS NOT NULL)");
     }
 
     [Theory]
@@ -205,13 +205,13 @@ public class Cel2SqlObjectTypeTest
         const string json = "product.labels.exists(l, l == \"a\")";
         const string filter = "size(product.tags.filter(t, t != \"x\")) > 0";
         yield return Case(json, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM json_array_elements_text(product.labels) AS l WHERE l = 'a')");
+            "EXISTS (SELECT 1 FROM json_array_elements_text(product.labels) AS l(l) WHERE l = 'a')");
         yield return Case(filter, TestDialects.PostgreSql,
-            "CASE WHEN product.tags IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM jsonb_array_elements_text(product.tags) AS t WHERE t IS DISTINCT FROM 'x'), 1), 0) END > 0");
+            "CASE WHEN product.tags IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM jsonb_array_elements_text(product.tags) AS t(t) WHERE t IS DISTINCT FROM 'x'), 1), 0) END > 0");
         yield return Case(filter, TestDialects.DuckDb,
             "CASE WHEN product.tags IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT t FROM UNNEST(CAST(product.tags AS VARCHAR[])) AS _t(t) WHERE t IS DISTINCT FROM 'x')), 0) END > 0");
         yield return Case(filter, TestDialects.MySql,
-            "CASE WHEN product.tags IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(t.value) FROM JSON_TABLE(product.tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS t WHERE NOT (t.value <=> 'x'))), 0) END > 0");
+            "CASE WHEN product.tags IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(t.`$value`) FROM JSON_TABLE(product.tags, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS t WHERE NOT (t.`$value` <=> 'x'))), 0) END > 0");
         yield return Case(filter, TestDialects.BigQuery,
             "CASE WHEN product.tags IS NOT NULL THEN ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(JSON_VALUE_ARRAY(product.tags)) AS t WHERE t IS DISTINCT FROM 'x')) END > 0");
         yield return Case(filter, TestDialects.Spark,
@@ -234,34 +234,34 @@ public class Cel2SqlObjectTypeTest
         const string dynNested = "product.attributes.specs.finishes.exists(f, f == \"matte\")";
         const string dynOne = "product.metadata.labels.exists_one(l, l == \"new\")";
         yield return Case(field, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->'sku'->>'code' = 'A1')");
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i(i) WHERE i->'sku'->>'code' = 'A1')");
         yield return Case(field, TestDialects.MySql,
-            "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE i.value->>'$.sku.code' = 'A1') > 0");
+            "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(`$value` JSON PATH '$')) AS i WHERE i.`$value`->>'$.sku.code' = 'A1') > 0");
         yield return Case(field, TestDialects.Sqlite,
-            "EXISTS (SELECT 1 FROM json_each(product.items) AS i WHERE json_extract(i.value, '$.sku.code') = 'A1')");
+            "EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(product.items)) AS i WHERE json_extract(i.\"$value\", '$.sku.code') = 'A1')");
         yield return Case(field, TestDialects.DuckDb,
             "EXISTS (SELECT 1 FROM UNNEST(CAST(product.items AS JSON[])) AS _t(i) WHERE (i->'sku'->>'code') = 'A1')");
         yield return Case(hasOne, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->'sku' IS NOT NULL)");
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i(i) WHERE i->'sku' IS NOT NULL)");
         yield return Case(hasOneJson, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM json_array_elements(product.parts) AS p WHERE p->'sku' IS NOT NULL)");
+            "EXISTS (SELECT 1 FROM json_array_elements(product.parts) AS p(p) WHERE p->'sku' IS NOT NULL)");
         yield return Case(hasOne, TestDialects.MySql,
-            "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE JSON_CONTAINS_PATH(i.value, 'one', '$.sku')) > 0");
+            "(SELECT COUNT(*) FROM JSON_TABLE(product.items, '$[*]' COLUMNS(`$value` JSON PATH '$')) AS i WHERE JSON_CONTAINS_PATH(i.`$value`, 'one', '$.sku')) > 0");
         // all() whose predicate reads a field of the element is FALSE NOT IN (SELECT p ...)
         // (conformance SPEC.md, "Missing keys and JSON null"), guarded as the repeated JSON field
         // may be NULL (suite v0.22.1, "NULL list columns").
         yield return Case(allNested, TestDialects.PostgreSql,
-            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN json_typeof(p->'sku') = 'object' THEN p->'sku'->'code' IS NOT NULL END FROM json_array_elements(product.parts) AS p) END");
+            "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN json_typeof(p->'sku') = 'object' THEN p->'sku'->'code' IS NOT NULL END FROM json_array_elements(product.parts) AS p(p)) END");
         yield return Case(allNested, TestDialects.DuckDb,
             "CASE WHEN product.parts IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN json_type(p->'sku') = 'OBJECT' THEN json_exists(p, '$.sku.code') END FROM UNNEST(CAST(product.parts AS JSON[])) AS _t(p)) END");
         // An inner comprehension's variable of the same name hides the JSON element.
         yield return Case(shadowed, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i WHERE i->'sku' IS NOT NULL AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS i WHERE i = 'a'))");
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(product.items) AS i(i) WHERE i->'sku' IS NOT NULL AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS i WHERE i = 'a'))");
         // A dyn list inside a JSON column: elements compared as they are stay text.
         yield return Case(dynNested, TestDialects.PostgreSql,
-            "EXISTS (SELECT 1 FROM json_array_elements_text(product.attributes->'specs'->'finishes') AS f WHERE f = 'matte')");
+            "EXISTS (SELECT 1 FROM json_array_elements_text(product.attributes->'specs'->'finishes') AS f(f) WHERE f = 'matte')");
         yield return Case(dynNested, TestDialects.MySql,
-            "(SELECT COUNT(*) FROM JSON_TABLE(product.attributes->>'$.specs.finishes', '$[*]' COLUMNS(value TEXT PATH '$')) AS f WHERE f.value = 'matte') > 0");
+            "(SELECT COUNT(*) FROM JSON_TABLE(product.attributes->>'$.specs.finishes', '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS f WHERE f.`$value` = 'matte') > 0");
         yield return Case(dynNested, TestDialects.DuckDb,
             "EXISTS (SELECT 1 FROM UNNEST(CAST((product.attributes->'specs'->'finishes') AS VARCHAR[])) AS _t(f) WHERE f = 'matte')");
         yield return Case(dynNested, TestDialects.BigQuery,
@@ -269,7 +269,7 @@ public class Cel2SqlObjectTypeTest
         yield return Case(dynNested, TestDialects.Spark,
             "exists(from_json(get_json_object(product.attributes, '$.specs.finishes'), 'ARRAY<STRING>'), f -> f = 'matte')");
         yield return Case(dynOne, TestDialects.PostgreSql,
-            "(SELECT COUNT(*) FROM jsonb_array_elements_text(product.metadata->'labels') AS l WHERE l = 'new') = 1");
+            "(SELECT COUNT(*) FROM jsonb_array_elements_text(product.metadata->'labels') AS l(l) WHERE l = 'new') = 1");
         // has() on a path: jsonb_extract_path on jsonb, a chain of -> on json.
         yield return Case("has(product.attributes.specs.color)", TestDialects.PostgreSql,
             "product.attributes->'specs'->'color' IS NOT NULL");

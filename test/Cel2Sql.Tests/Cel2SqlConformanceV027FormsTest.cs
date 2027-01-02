@@ -37,7 +37,7 @@ public class Cel2SqlConformanceV027FormsTest
         // lists", Column names).
         ConvertAliased("labels.exists(usr_name, usr_name == name)", TestDialects.PostgreSql,
                 new Dictionary<string, string> { ["name"] = "usr_name" })
-            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS usr_name_1 WHERE usr_name_1 IS NOT DISTINCT FROM usr_name)");
+            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS usr_name_1(usr_name_1) WHERE usr_name_1 IS NOT DISTINCT FROM usr_name)");
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public class Cel2SqlConformanceV027FormsTest
     {
         ConvertAliased("labels.exists(x, x == name)", TestDialects.PostgreSql,
                 new Dictionary<string, string> { ["name"] = "name" })
-            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS x WHERE x IS NOT DISTINCT FROM name)");
+            .Should().Be("EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS x(x) WHERE x IS NOT DISTINCT FROM name)");
     }
 
     // --- Limits of generated names ------------------------------------------------------------
@@ -77,7 +77,7 @@ public class Cel2SqlConformanceV027FormsTest
     {
         string inner = new string('a', 62);
         string sql = Convert("default", LongNested(inner, inner.ToUpperInvariant()), TestDialects.PostgreSql);
-        sql.Should().Contain("AS " + new string('a', 61) + "_1 WHERE");
+        sql.Should().Contain("AS " + new string('a', 61) + "_1(" + new string('a', 61) + "_1) WHERE");
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public class Cel2SqlConformanceV027FormsTest
         string taken = new string('a', 61) + "_1";
         string cel = "[\"q\"].exists(" + taken + ", " + taken + " == \"q\") || " + LongNested(inner, inner.ToUpperInvariant());
         string sql = Convert("default", cel, TestDialects.PostgreSql);
-        sql.Should().Contain("AS " + new string('a', 61) + "_2 WHERE");
+        sql.Should().Contain("AS " + new string('a', 61) + "_2(" + new string('a', 61) + "_2) WHERE");
     }
 
     [Fact]
@@ -98,8 +98,8 @@ public class Cel2SqlConformanceV027FormsTest
         string inner = new string('b', 62);
         var parts = Enumerable.Repeat(LongNested(inner, inner.ToUpperInvariant()), 10);
         string sql = Convert("default", string.Join(" || ", parts), TestDialects.PostgreSql);
-        sql.Should().Contain("AS " + new string('b', 61) + "_9 WHERE");
-        sql.Should().Contain("AS " + new string('b', 60) + "_10 WHERE");
+        sql.Should().Contain("AS " + new string('b', 61) + "_9(" + new string('b', 61) + "_9) WHERE");
+        sql.Should().Contain("AS " + new string('b', 60) + "_10(" + new string('b', 60) + "_10) WHERE");
     }
 
     [Fact]

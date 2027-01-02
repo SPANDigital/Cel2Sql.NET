@@ -259,7 +259,7 @@ public class Cel2SqlConformanceV020Test
 
     /// <summary>A dyn element concatenated with a string is a string concatenation, not +.</summary>
     [Theory]
-    [InlineData(TestDialects.PostgreSql, "EXISTS (SELECT 1 FROM jsonb_array_elements_text(page->'labels') AS y WHERE y || '!' = 'a!')")]
+    [InlineData(TestDialects.PostgreSql, "EXISTS (SELECT 1 FROM jsonb_array_elements_text(page->'labels') AS y(y) WHERE y || '!' = 'a!')")]
     [InlineData(TestDialects.MySql, "CONCAT(")]
     public void DynElementPlusString_IsConcatenation(string dialect, string expected)
     {

@@ -272,8 +272,8 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
-        WriteJsonTypeCase(w, () =>
+        string? element, JsonSought sought, bool top) =>
+        WriteJsonDynCase(w, () =>
         {
             w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
             writeJson();
@@ -282,9 +282,35 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
         {
             writeJson();
             w.Append("->");
+            // -> binds more tightly than ||, and than ->> in a JSON value sought.
+            bool parens = sought is JsonSought.Expression or JsonSought.JsonValue;
+            if (parens) w.Append('(');
             writeKey();
+            if (parens) w.Append(')');
             w.Append(" IS NOT NULL");
-        }, mapOnly, coalesce);
+        }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: true, guardsFailingKey: true);
+
+    /// <summary>
+    /// <c>X @&gt; jsonb_build_array(v)</c>: <c>@&gt;</c> matches a JSON value of the same type only,
+    /// null with null, a number with a number of another type (<c>[1.0] @&gt; [1]</c>); a
+    /// <c>json</c> value is cast to <c>jsonb</c>, which alone has <c>@&gt;</c>.
+    /// </summary>
+    public override void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson)
+    {
+        if (isJsonb)
+        {
+            writeJson();
+        }
+        else
+        {
+            w.Append('(');
+            writeJson();
+            w.Append(")::jsonb");
+        }
+        w.Append(" @> jsonb_build_array(");
+        writeValue();
+        w.Append(')');
+    }
 
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
@@ -370,7 +396,27 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
     /// <c>CASE WHEN jsonb_typeof(tree-&gt;'n') = 'number' THEN CASE WHEN (tree-&gt;&gt;'n')::numeric
     /// BETWEEN 0 AND 2147483647 AND ... THEN CAST((tree-&gt;&gt;'n')::numeric AS INTEGER) END END</c>.
     /// </summary>
-    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path) =>
+    public override void WriteJsonIndexOfJsonNumber(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        if (HasJsonIndexStep(path))
+        {
+            // A number read through a list index, the read guarded (WriteJsonIndexGuarded):
+            // jsonb_typeof(G) = 'number', ((G) #>> '{}')::numeric (suite v0.35.0).
+            void Guarded() => WriteJsonIndexGuarded(w, isJsonb, writeBase, path,
+                () => WriteJsonPathAccess(w, writeBase, path, isFinal: false));
+            WriteJsonIndexOfNumber(w, () =>
+            {
+                w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
+                Guarded();
+                w.Append(") = 'number'");
+            }, () =>
+            {
+                w.Append("((");
+                Guarded();
+                w.Append(") #>> '{}')::numeric");
+            }, "INTEGER");
+            return;
+        }
         WriteJsonIndexOfNumber(w, () =>
         {
             w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(");
@@ -383,6 +429,7 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
             WriteJsonPathAccess(w, writeBase, path, isFinal: true);
             w.Append(")::numeric");
         }, "INTEGER");
+    }
 
     /// <summary>The null test of the whole path, the read guarded as <see cref="WriteJsonIndexGuarded"/> guards it.</summary>
     public override void WriteJsonIndexNullTest(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path, bool nullWhenMissing)
@@ -840,6 +887,25 @@ public sealed class PostgresDialect : DialectBase, IIndexAdvisor
 
     /// <summary>True: <c>jsonb_array_elements_text(x) AS page</c> names the row; its column is <c>value</c>.</summary>
     public override bool JsonArrayElementsAliasNamesRowOnly => true;
+
+    /// <summary>
+    /// <c>jsonb_typeof(r) = 'number'</c>, <c>'string'</c>, <c>'boolean'</c>; <c>json_typeof</c> for
+    /// a <c>json</c> column (conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    public override void WriteJsonElementIsType(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(").Append(iterVar).Append(") = '")
+            .Append(kind switch { JsonElementKind.Number => "number", JsonElementKind.String => "string", _ => "boolean" })
+            .Append('\'');
+
+    /// <summary><c>(r #&gt;&gt; '{}')::numeric</c>, <c>(r #&gt;&gt; '{}')</c>, <c>(r #&gt;&gt; '{}')::boolean</c>.</summary>
+    public override void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        w.Append('(').Append(iterVar).Append(" #>> '{}')")
+            .Append(kind switch { JsonElementKind.Number => "::numeric", JsonElementKind.Bool => "::boolean", _ => "" });
+
+    /// <summary><c>jsonb_typeof(r) = 'null'</c>: the element of <c>jsonb_array_elements</c> is never SQL NULL.</summary>
+    public override void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
+        w.Append(isJsonb ? "jsonb_typeof(" : "json_typeof(").Append(iterVar).Append(negated ? ") != 'null'" : ") = 'null'");
+
 
     /// <summary><c>CAST(ARRAY(SELECT jsonb_array_elements_text(x)) AS BIGINT[])</c>, or <c>DOUBLE PRECISION[]</c>.</summary>
     public override void WriteJsonNumberListAsArray(StringBuilder w, bool isJsonb, SqlWriter writeJson, bool isDouble)

@@ -93,10 +93,10 @@ public class Cel2SqlConformanceV022FormsTest
         "'z' = ANY(CASE WHEN string_list IS NOT NULL THEN ARRAY(SELECT x FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'a')) AS _t(x)) END || ['z'])")]
     // A map() of a literal list has no test, so it is not guarded; on MySQL it is still an empty array.
     [InlineData(TestDialects.MySql, "size([\"a\"].map(x, x) + tags) == 1",
-        "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(value TEXT PATH '$')) AS x), JSON_ARRAY()), tags)) = 1")]
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x), JSON_ARRAY()), tags)) = 1")]
     // An empty concatenation does not hide a built-list operand: it is guarded as an operand.
     [InlineData(TestDialects.MySql, "size((string_list.filter(x, x != \"unique\") + []) + [\"z\"]) == 1",
-        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'unique')), JSON_ARRAY()) END, JSON_ARRAY('z'))) = 1")]
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'unique')), JSON_ARRAY()) END, JSON_ARRAY('z'))) = 1")]
     [InlineData(TestDialects.DuckDb, "size((string_list.filter(x, x != \"unique\") + []) + [\"z\"]) == 1",
         "array_length(CASE WHEN string_list IS NOT NULL THEN ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'unique') END || ['z']) = 1")]
     [InlineData(TestDialects.PostgreSql, "size((string_list.filter(x, x != \"unique\") + []) + [\"z\"]) == 1",
@@ -239,7 +239,7 @@ public class Cel2SqlConformanceV022FormsTest
     [InlineData(TestDialects.DuckDb, "!(\"a\" in string_list + [])",
         "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' = ANY(string_list) END)")]
     [InlineData(TestDialects.Sqlite, "(string_list + []).all(x, x != \"a\")",
-        "CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE NOT (x.value IS NOT 'a')) END")]
+        "CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(string_list)) AS x WHERE NOT (x.\"$value\" IS NOT 'a')) END")]
     [InlineData(TestDialects.PostgreSql, "!(string_list + []).exists(x, x == \"a\")",
         "NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE x = 'a') END)")]
     public void EmptyConcatenationIsItsOtherOperandForGuards(string dialect, string cel, string want) =>
