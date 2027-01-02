@@ -68,9 +68,9 @@ public class Cel2SqlJsonAccessTest
             "age > 30 AND CASE WHEN (doc->'labels') IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(l) WHERE NOT (l IS DISTINCT FROM 'x')) END");
         // The value column of json_each is JSON; json_extract_string gives the element as text.
         yield return Case("age > 30 && \"x\" in doc.labels",
-            "age > 30 AND EXISTS (SELECT 1 FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') = 'x')");
+            "age > 30 AND EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(doc->'labels')) WHERE json_extract_string(\"$value\", '$') = 'x')");
         yield return Case("page.title in doc.labels",
-            "EXISTS (SELECT 1 FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') = (page->>'title'))");
+            "EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(doc->'labels')) WHERE json_extract_string(\"$value\", '$') = (page->>'title'))");
     }
 
     private static object[] Case(string cel, string sql) => new object[] { cel, sql };

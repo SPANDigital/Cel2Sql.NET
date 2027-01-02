@@ -87,7 +87,7 @@ public class Cel2SqlConformanceV034FormsTest
     // Membership in a map held in JSON is the object branch alone.
     [InlineData(TestDialects.PostgreSql, "\"title\" in page", "CASE WHEN jsonb_typeof(page) = 'object' THEN page->'title' IS NOT NULL END")]
     [InlineData(TestDialects.MySql, "\"title\" in page", "CASE WHEN JSON_TYPE(page) = 'OBJECT' THEN 'title' MEMBER OF(JSON_KEYS(page)) END")]
-    [InlineData(TestDialects.Sqlite, "\"title\" in page", "CASE WHEN json_type(page) = 'object' THEN EXISTS (SELECT 1 FROM json_each(page) WHERE key = 'title') END")]
+    [InlineData(TestDialects.Sqlite, "\"title\" in page", "CASE WHEN json_type(page) = 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(page)) WHERE \"$key\" = 'title') END")]
     [InlineData(TestDialects.DuckDb, "\"title\" in page", "CASE WHEN json_type(page) = 'OBJECT' THEN list_contains(json_keys(page), 'title') END")]
     [InlineData(TestDialects.BigQuery, "\"title\" in page", "CASE WHEN JSON_TYPE(page) = 'object' THEN page['title'] IS NOT NULL END")]
     [InlineData(TestDialects.Spark, "\"title\" in page", "map_contains_key(from_json(page, 'MAP<STRING, STRING>'), 'title')")]
@@ -105,7 +105,7 @@ public class Cel2SqlConformanceV034FormsTest
         "NOT (CASE JSON_TYPE(tree->'$.labels') WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('it''s'), tree->'$.labels') WHEN 'OBJECT' THEN 'it''s' MEMBER OF(JSON_KEYS(tree->'$.labels')) END)")]
     // A loop element's key.
     [InlineData(TestDialects.PostgreSql, "tree.rows.exists(r, \"q\" in r.a)",
-        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE CASE jsonb_typeof(r->'a') WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r->'a'))) WHEN 'object' THEN r->'a'->'q' IS NOT NULL END)")]
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r(r) WHERE CASE jsonb_typeof(r->'a') WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r->'a'))) WHEN 'object' THEN r->'a'->'q' IS NOT NULL END)")]
     // The trailing index guard: jsonb only, each list indexed by a last step or before another index.
     [InlineData(TestDialects.PostgreSql, "product.tree.labels[0] == \"x\"",
         "CASE WHEN jsonb_typeof(product.tree->'labels') = 'array' THEN product.tree->'labels'->>0 END = 'x'")]
@@ -171,25 +171,39 @@ public class Cel2SqlConformanceV034FormsTest
     }
 
     [Theory]
-    // An index that is neither an int nor a key of a JSON value, and an index read from JSON
-    // through another computed index, are not covered.
-    [InlineData("tree.labels[double(age)] == \"x\"")]
-    [InlineData("tree.labels[dyn(age)] == \"x\"")]
-    [InlineData("tree.rows[tree.rows[tree.n].m].a == \"x\"")]
-    public void AComputedIndexThatIsNotCoveredIsRefused(string cel)
+    // From v0.35.0 an index that is a double or dyn() of an int, and an index read from JSON
+    // through another computed index, are read (conformance SPEC.md, "Computed list indexes").
+    [InlineData("tree.labels[double(age)] == \"x\"",
+        "CASE WHEN jsonb_typeof(tree->'labels') = 'array' THEN tree->'labels'->>(CASE WHEN CAST(age AS DOUBLE PRECISION) BETWEEN 0 AND 2147483647 AND CAST(age AS DOUBLE PRECISION) = FLOOR(CAST(age AS DOUBLE PRECISION)) THEN CAST(CAST(age AS DOUBLE PRECISION) AS INTEGER) END) END = 'x'")]
+    [InlineData("tree.labels[dyn(age)] == \"x\"",
+        "CASE WHEN jsonb_typeof(tree->'labels') = 'array' THEN tree->'labels'->>(CASE WHEN age BETWEEN 0 AND 2147483647 THEN CAST(age AS INTEGER) END) END = 'x'")]
+    public void AComputedIndexOfADoubleOrOfDynIsRead(string cel, string expected)
     {
+        Convert(cel, TestDialects.PostgreSql).Should().Be(expected);
         foreach (string dialect in AllDialects.Where(d => d != "OpenSearch"))
         {
-            Convert(cel, dialect).Should().Be("ERR " + ErrorMessages.UnsupportedExpression, "{0} on {1}", cel, dialect);
+            Convert(cel, dialect).Should().NotStartWith("ERR", "{0} on {1}", cel, dialect);
         }
     }
 
     [Fact]
-    public void ANegativeIndexIntoANativeListIsStillRefused()
+    public void AnIndexReadThroughAComputedIndexIsReadButOnSpark()
     {
+        const string cel = "tree.rows[tree.rows[tree.n].m].a == \"x\"";
+        foreach (string dialect in AllDialects.Where(d => d != "OpenSearch" && d != TestDialects.Spark))
+        {
+            Convert(cel, dialect).Should().NotStartWith("ERR", "{0} on {1}", cel, dialect);
+        }
+        Convert(cel, TestDialects.Spark).Should().Be("ERR " + ErrorMessages.UnsupportedDialectFeature);
+    }
+
+    [Fact]
+    public void ANegativeIndexIntoANativeListReadsNothing()
+    {
+        // From v0.35.0 (conformance SPEC.md, "List indexes that read nothing").
         foreach (string dialect in AllDialects.Where(d => d != "OpenSearch"))
         {
-            Convert("string_list[-1] == \"x\"", dialect).Should().Be("ERR " + ErrorMessages.InvalidArguments);
+            Convert("string_list[-1] == \"x\"", dialect).Should().Be("NULL = 'x'");
         }
     }
 
@@ -304,34 +318,34 @@ public class Cel2SqlConformanceV034FormsTest
         "JSON_VALUE(JSON_QUERY_ARRAY(tree, '$.labels')[SAFE_OFFSET(CASE WHEN JSON_TYPE(JSON_QUERY(string_int_map, '$.one')) = 'number' THEN CASE WHEN CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) BETWEEN 0 AND 2147483647 AND CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) = FLOOR(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64)) THEN CAST(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) AS INT64) END END)]) = 'x'")]
     // An int index that reads JSON is written in its numeric form, not as text of the outer read.
     [InlineData(TestDialects.PostgreSql, "tree.labels[nums_doc.nums[0]] == \"x\"",
-        "CASE WHEN jsonb_typeof(tree->'labels') = 'array' THEN tree->'labels'->>(CASE WHEN (CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->>0 END)::numeric BETWEEN 0 AND 2147483647 THEN CAST((CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->>0 END)::numeric AS INTEGER) END) END = 'x'")]
+        "CASE WHEN jsonb_typeof(tree->'labels') = 'array' THEN tree->'labels'->>(CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->0 END) = 'number' THEN CASE WHEN ((CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->0 END) #>> '{}')::numeric BETWEEN 0 AND 2147483647 AND ((CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->0 END) #>> '{}')::numeric = FLOOR(((CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->0 END) #>> '{}')::numeric) THEN CAST(((CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->0 END) #>> '{}')::numeric AS INTEGER) END END) END = 'x'")]
     // Membership in the loop element itself: the element stays JSON and takes the dyn CASE;
     // SQLite dispatches on the element's json_each type.
     [InlineData(TestDialects.PostgreSql, "tree.rows.exists(r, \"q\" in r)",
-        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE CASE jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)")]
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r(r) WHERE CASE jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)")]
     [InlineData(TestDialects.Sqlite, "tree.rows.exists(r, \"q\" in r)",
-        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE r.type WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE value = 'q') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE key = 'q') END)")]
+        "EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(json_extract(tree, '$.rows'))) AS r WHERE CASE r.\"$type\" WHEN 'array' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(r.\"$value\")) WHERE \"$value\" = 'q') WHEN 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(r.\"$value\")) WHERE \"$key\" = 'q') END)")]
     [InlineData(TestDialects.MySql, "tree.rows.exists(r, \"q\" in r)",
-        "(SELECT COUNT(*) FROM JSON_TABLE(tree->>'$.rows', '$[*]' COLUMNS(value JSON PATH '$')) AS r WHERE CASE JSON_TYPE(r.value) WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('q'), r.value) WHEN 'OBJECT' THEN 'q' MEMBER OF(JSON_KEYS(r.value)) END) > 0")]
+        "(SELECT COUNT(*) FROM JSON_TABLE(tree->>'$.rows', '$[*]' COLUMNS(`$value` JSON PATH '$')) AS r WHERE CASE JSON_TYPE(r.`$value`) WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('q'), r.`$value`) WHEN 'OBJECT' THEN 'q' MEMBER OF(JSON_KEYS(r.`$value`)) END) > 0")]
     [InlineData(TestDialects.Sqlite, "tree.rows.exists(r, has(r.a) || \"a\" in r)",
-        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE WHEN r.type = 'object' THEN json_type(r.value, '$.a') IS NOT NULL END OR CASE r.type WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE value = 'a') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE key = 'a') END)")]
+        "EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(json_extract(tree, '$.rows'))) AS r WHERE CASE WHEN r.\"$type\" = 'object' THEN json_type(r.\"$value\", '$.a') IS NOT NULL END OR CASE r.\"$type\" WHEN 'array' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(r.\"$value\")) WHERE \"$value\" = 'a') WHEN 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(r.\"$value\")) WHERE \"$key\" = 'a') END)")]
     // A path below the element keeps the v0.34.0 form (loop_tree_in_field_field).
     [InlineData(TestDialects.Sqlite, "tree.rows.exists(r, \"q\" in r.a)",
-        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE json_type(r.value, '$.a') WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(json_extract(r.value, '$.a')) WHERE value = 'q') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(json_extract(r.value, '$.a')) WHERE key = 'q') END)")]
+        "EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(json_extract(tree, '$.rows'))) AS r WHERE CASE json_type(r.\"$value\", '$.a') WHEN 'array' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(json_extract(r.\"$value\", '$.a'))) WHERE \"$value\" = 'q') WHEN 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(json_extract(r.\"$value\", '$.a'))) WHERE \"$key\" = 'q') END)")]
     // A key sought that is an expression: parenthesized where an operator could bind to the JSON read.
     [InlineData(TestDialects.PostgreSql, "(name + \"x\") in page", "CASE WHEN jsonb_typeof(page) = 'object' THEN page->(name || 'x') IS NOT NULL END")]
-    [InlineData(TestDialects.Sqlite, "(name + \"x\") in page", "CASE WHEN json_type(page) = 'object' THEN COALESCE((name || 'x') IN (SELECT key FROM json_each(page)), FALSE) END")]
-    [InlineData(TestDialects.MySql, "(name + \"x\") in page", "CASE WHEN JSON_TYPE(page) = 'OBJECT' THEN COALESCE((CONCAT(name, 'x')) MEMBER OF(JSON_KEYS(page)), FALSE) END")]
+    [InlineData(TestDialects.Sqlite, "(name + \"x\") in page", "CASE WHEN json_type(page) = 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(page)) WHERE \"$key\" = name || 'x') END")]
+    [InlineData(TestDialects.MySql, "(name + \"x\") in page", "CASE WHEN JSON_TYPE(page) = 'OBJECT' THEN CONCAT(name, 'x') MEMBER OF(JSON_KEYS(page)) END")]
     [InlineData(TestDialects.PostgreSql, "name in page", "CASE WHEN jsonb_typeof(page) = 'object' THEN page->name IS NOT NULL END")]
     // A JSON loop element used as a string is read as text (jsonb = 'x' fails on PostgreSQL).
     [InlineData(TestDialects.PostgreSql, "tree.rows.exists(r, r == \"x\" || \"q\" in r)",
-        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE r #>> '{}' = 'x' OR CASE jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)")]
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r(r) WHERE CASE WHEN jsonb_typeof(r) = 'string' THEN (r #>> '{}') = 'x' ELSE FALSE END OR CASE jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)")]
     [InlineData(TestDialects.DuckDb, "tree.rows.exists(r, r.startsWith(\"x\") || has(r.a))",
         "EXISTS (SELECT 1 FROM UNNEST(CAST(tree->'rows' AS JSON[])) AS _t(r) WHERE (r->>'$') LIKE 'x%' ESCAPE '\\' OR json_exists(r, '$.a'))")]
     [InlineData(TestDialects.MySql, "tree.rows.exists(r, r == name || has(r.a))",
-        "(SELECT COUNT(*) FROM JSON_TABLE(tree->>'$.rows', '$[*]' COLUMNS(value JSON PATH '$')) AS r WHERE r.value->>'$' = name OR JSON_CONTAINS_PATH(r.value, 'one', '$.a')) > 0")]
+        "(SELECT COUNT(*) FROM JSON_TABLE(tree->>'$.rows', '$[*]' COLUMNS(`$value` JSON PATH '$')) AS r WHERE CASE WHEN JSON_TYPE(r.`$value`) = 'STRING' THEN JSON_UNQUOTE(r.`$value`) = name ELSE FALSE END OR JSON_CONTAINS_PATH(r.`$value`, 'one', '$.a')) > 0")]
     [InlineData(TestDialects.BigQuery, "tree.rows.exists(r, r == \"x\" || \"q\" in r)",
-        "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(JSON_QUERY(tree, '$.rows'))) AS r WHERE JSON_VALUE(r) = 'x' OR CASE JSON_TYPE(r) WHEN 'array' THEN 'q' IN UNNEST(JSON_VALUE_ARRAY(r)) WHEN 'object' THEN r['q'] IS NOT NULL END)")]
+        "EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(JSON_QUERY(tree, '$.rows'))) AS r WHERE CASE WHEN JSON_TYPE(r) = 'string' THEN JSON_VALUE(r) = 'x' ELSE FALSE END OR CASE JSON_TYPE(r) WHEN 'array' THEN 'q' IN UNNEST(JSON_VALUE_ARRAY(r)) WHEN 'object' THEN r['q'] IS NOT NULL END)")]
     public void TheReviewFormIs(string dialect, string cel, string expected)
     {
         Convert(cel, dialect).Should().Be(expected);
@@ -339,20 +353,20 @@ public class Cel2SqlConformanceV034FormsTest
 
     [Theory]
     [InlineData(TestDialects.Sqlite, "key in tree",
-        "CASE json_type(tree) WHEN 'array' THEN COALESCE(key IN (SELECT value FROM json_each(tree) WHERE value IS NOT NULL), FALSE) WHEN 'object' THEN COALESCE(key IN (SELECT key FROM json_each(tree)), FALSE) END")]
-    [InlineData(TestDialects.Sqlite, "value in page", "CASE WHEN json_type(page) = 'object' THEN COALESCE(value IN (SELECT key FROM json_each(page)), FALSE) END")]
+        "CASE json_type(tree) WHEN 'array' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(tree)) WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS key) WHEN 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(tree)) WHERE \"$key\" = key) END")]
+    [InlineData(TestDialects.Sqlite, "value in page", "CASE WHEN json_type(page) = 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(page)) WHERE \"$key\" = value) END")]
     [InlineData(TestDialects.Sqlite, "value in doc.labels", "COALESCE(value IN (SELECT value FROM json_each(json_extract(doc, '$.labels')) WHERE value IS NOT NULL), FALSE)")]
     [InlineData(TestDialects.DuckDb, "key in tree",
-        "CASE json_type(tree) WHEN 'ARRAY' THEN COALESCE(key IN (SELECT json_extract_string(value, '$') FROM json_each(tree) WHERE json_extract_string(value, '$') IS NOT NULL), FALSE) WHEN 'OBJECT' THEN COALESCE(list_contains(json_keys(tree), key), FALSE) END")]
+        "CASE json_type(tree) WHEN 'ARRAY' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(tree)) WHERE json_type(\"$value\") IN ('VARCHAR', 'NULL') AND json_extract_string(\"$value\", '$') IS NOT DISTINCT FROM key) WHEN 'OBJECT' THEN list_contains(json_keys(tree), key) END")]
     [InlineData(TestDialects.DuckDb, "value in doc.labels",
         "COALESCE(value IN (SELECT json_extract_string(value, '$') FROM json_each(doc->'labels') WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)")]
     [InlineData(TestDialects.PostgreSql, "key in tree",
-        "CASE jsonb_typeof(tree) WHEN 'array' THEN key = ANY(ARRAY(SELECT jsonb_array_elements_text(tree))) WHEN 'object' THEN tree->key IS NOT NULL END")]
+        "CASE jsonb_typeof(tree) WHEN 'array' THEN tree @> jsonb_build_array(key) WHEN 'object' THEN tree->key IS NOT NULL END")]
     [InlineData(TestDialects.BigQuery, "value in page", "CASE WHEN JSON_TYPE(page) = 'object' THEN page[value] IS NOT NULL END")]
-    [InlineData(TestDialects.Spark, "value in page", "COALESCE(map_contains_key(from_json(page, 'MAP<STRING, STRING>'), value), CASE WHEN from_json(page, 'MAP<STRING, STRING>') IS NOT NULL THEN FALSE END)")]
-    [InlineData(TestDialects.MySql, "value in doc.labels", "COALESCE(value MEMBER OF(doc->'$.labels'), CASE WHEN doc->'$.labels' IS NOT NULL THEN FALSE END)")]
+    [InlineData(TestDialects.Spark, "value in page", "map_contains_key(from_json(page, 'MAP<STRING, STRING>'), value)")]
+    [InlineData(TestDialects.MySql, "value in doc.labels", "JSON_OVERLAPS(JSON_ARRAY(value), doc->'$.labels')")]
     [InlineData(TestDialects.MySql, "value in tree",
-        "CASE JSON_TYPE(tree) WHEN 'ARRAY' THEN COALESCE(value MEMBER OF(tree), CASE WHEN tree IS NOT NULL THEN FALSE END) WHEN 'OBJECT' THEN COALESCE(value MEMBER OF(JSON_KEYS(tree)), FALSE) END")]
+        "CASE JSON_TYPE(tree) WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY(value), tree) WHEN 'OBJECT' THEN value MEMBER OF(JSON_KEYS(tree)) END")]
     public void AColumnSoughtIsNotTakenForASubquerysColumn(string dialect, string cel, string expected)
     {
         // A column named key or value is written outside the json_each subquery, whose key and
@@ -364,28 +378,28 @@ public class Cel2SqlConformanceV034FormsTest
     [Theory]
     // A NULL column sought is in no list and no object's keys: FALSE, not NULL, under NOT.
     [InlineData(TestDialects.Sqlite, "!(key in tree)",
-        "NOT (CASE json_type(tree) WHEN 'array' THEN COALESCE(key IN (SELECT value FROM json_each(tree) WHERE value IS NOT NULL), FALSE) WHEN 'object' THEN COALESCE(key IN (SELECT key FROM json_each(tree)), FALSE) END)")]
+        "NOT (CASE json_type(tree) WHEN 'array' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM json_each(tree)) WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS key) WHEN 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(tree)) WHERE \"$key\" = key) END)")]
     [InlineData(TestDialects.DuckDb, "!(key in tree)",
-        "NOT (CASE json_type(tree) WHEN 'ARRAY' THEN COALESCE(key IN (SELECT json_extract_string(value, '$') FROM json_each(tree) WHERE json_extract_string(value, '$') IS NOT NULL), FALSE) WHEN 'OBJECT' THEN COALESCE(list_contains(json_keys(tree), key), FALSE) END)")]
+        "NOT (CASE json_type(tree) WHEN 'ARRAY' THEN EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(tree)) WHERE json_type(\"$value\") IN ('VARCHAR', 'NULL') AND json_extract_string(\"$value\", '$') IS NOT DISTINCT FROM key) WHEN 'OBJECT' THEN CASE WHEN key IS NULL THEN FALSE ELSE list_contains(json_keys(tree), key) END END)")]
     [InlineData(TestDialects.Sqlite, "!(value in doc.labels)",
         "NOT (CASE WHEN json_extract(doc, '$.labels') IS NOT NULL THEN COALESCE(value IN (SELECT value FROM json_each(json_extract(doc, '$.labels')) WHERE value IS NOT NULL), FALSE) END)")]
     // A method on a bare column is written outside the subquery too.
-    [InlineData(TestDialects.Sqlite, "key.lowerAscii() in page", "CASE WHEN json_type(page) = 'object' THEN COALESCE((LOWER(key)) IN (SELECT key FROM json_each(page)), FALSE) END")]
+    [InlineData(TestDialects.Sqlite, "key.lowerAscii() in page", "CASE WHEN json_type(page) = 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(page)) WHERE \"$key\" = LOWER(key)) END")]
     [InlineData(TestDialects.DuckDb, "value.lowerAscii() in tree.labels",
-        "CASE json_type(tree->'labels') WHEN 'ARRAY' THEN COALESCE(LOWER(value) IN (SELECT json_extract_string(value, '$') FROM json_each(tree->'labels') WHERE json_extract_string(value, '$') IS NOT NULL), FALSE) WHEN 'OBJECT' THEN COALESCE(list_contains(json_keys(tree->'labels'), (LOWER(value))), FALSE) END")]
+        "CASE json_type(tree->'labels') WHEN 'ARRAY' THEN LOWER(value) IN (SELECT json_extract_string(value, '$') FROM json_each(tree->'labels') WHERE json_extract_string(value, '$') IS NOT NULL) WHEN 'OBJECT' THEN list_contains(json_keys(tree->'labels'), LOWER(value)) END")]
     // A value sought that is read from JSON: the CASE follows the JSON value sought in, and a
     // missing value sought stays NULL.
     [InlineData(TestDialects.PostgreSql, "tree.k in tree.o",
         "CASE jsonb_typeof(tree->'o') WHEN 'array' THEN tree->>'k' = ANY(ARRAY(SELECT jsonb_array_elements_text(tree->'o'))) WHEN 'object' THEN tree->'o'->(tree->>'k') IS NOT NULL END")]
     [InlineData(TestDialects.Sqlite, "tree.k in tree.o",
-        "CASE json_type(tree, '$.o') WHEN 'array' THEN json_extract(tree, '$.k') IN (SELECT value FROM json_each(json_extract(tree, '$.o')) WHERE value IS NOT NULL) WHEN 'object' THEN (json_extract(tree, '$.k')) IN (SELECT key FROM json_each(json_extract(tree, '$.o'))) END")]
+        "CASE json_type(tree, '$.o') WHEN 'array' THEN json_extract(tree, '$.k') IN (SELECT value FROM json_each(json_extract(tree, '$.o')) WHERE value IS NOT NULL) WHEN 'object' THEN EXISTS (SELECT 1 FROM (SELECT key AS \"$key\" FROM json_each(json_extract(tree, '$.o'))) WHERE \"$key\" = json_extract(tree, '$.k')) END")]
     [InlineData(TestDialects.MySql, "tree.k in tree.o",
-        "CASE JSON_TYPE(tree->'$.o') WHEN 'ARRAY' THEN tree->>'$.k' MEMBER OF(tree->'$.o') WHEN 'OBJECT' THEN (tree->>'$.k') MEMBER OF(JSON_KEYS(tree->'$.o')) END")]
+        "CASE JSON_TYPE(tree->'$.o') WHEN 'ARRAY' THEN tree->>'$.k' MEMBER OF(tree->'$.o') WHEN 'OBJECT' THEN tree->>'$.k' MEMBER OF(JSON_KEYS(tree->'$.o')) END")]
     [InlineData(TestDialects.DuckDb, "page.title in tree",
         "CASE json_type(tree) WHEN 'ARRAY' THEN (page->>'title') IN (SELECT json_extract_string(value, '$') FROM json_each(tree) WHERE json_extract_string(value, '$') IS NOT NULL) WHEN 'OBJECT' THEN list_contains(json_keys(tree), (page->>'title')) END")]
     // Away from the top the list branch's COALESCE is guarded: a missing value sought stays NULL.
     [InlineData(TestDialects.PostgreSql, "!(tree.k in tree.o)",
-        "NOT (CASE WHEN jsonb_typeof(tree->'k') = 'null' THEN FALSE ELSE CASE jsonb_typeof(tree->'o') WHEN 'array' THEN CASE WHEN tree->>'k' IS NOT NULL THEN COALESCE(tree->>'k' = ANY(ARRAY(SELECT jsonb_array_elements_text(tree->'o'))), FALSE) END WHEN 'object' THEN tree->'o'->(tree->>'k') IS NOT NULL END END)")]
+        "NOT (CASE WHEN jsonb_typeof(tree->'k') = 'null' THEN FALSE ELSE CASE jsonb_typeof(tree->'o') WHEN 'array' THEN CASE WHEN tree->>'k' IS NOT NULL THEN COALESCE(tree->>'k' = ANY(ARRAY(SELECT jsonb_array_elements_text(tree->'o'))), FALSE) END WHEN 'object' THEN CASE WHEN tree->>'k' IS NOT NULL THEN tree->'o'->(tree->>'k') IS NOT NULL END END END)")]
     // Any right operand of -> that is not a literal is parenthesized where it is an operator.
     [InlineData(TestDialects.PostgreSql, "tree.a in page", "CASE WHEN jsonb_typeof(page) = 'object' THEN page->(tree->>'a') IS NOT NULL END")]
     public void TheMembershipFormIs(string dialect, string cel, string expected)
@@ -468,9 +482,11 @@ public class Cel2SqlConformanceV034FormsTest
         string cel = "name";
         for (int k = 0; k < 30; k++) cel = "((" + cel + " in tree) ? \"a\" : \"b\")";
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        // Spark refuses the column sought in a dyn value at once (suite v0.35.0).
         foreach (string dialect in AllDialects.Where(d => d != "OpenSearch"))
         {
-            Convert(cel + " in tree", dialect).Should().Be("ERR " + ErrorMessages.ConversionFailed, dialect);
+            Convert(cel + " in tree", dialect).Should().Be("ERR " + (dialect == TestDialects.Spark
+                ? ErrorMessages.UnsupportedDialectFeature : ErrorMessages.ConversionFailed), dialect);
         }
         sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
     }

@@ -307,6 +307,9 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         w.Append(") = 'null'");
     }
 
+    /// <summary><c>INT64</c>.</summary>
+    protected override string JsonIndexIntType => "INT64";
+
     /// <summary>
     /// <c>CASE WHEN JSON_TYPE(JSON_QUERY(tree, '$.n')) = 'number' THEN CASE WHEN
     /// CAST(JSON_VALUE(tree, '$.n') AS FLOAT64) BETWEEN 0 AND 2147483647 AND ... END END</c>.
@@ -333,8 +336,8 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
-        WriteJsonTypeCase(w, () =>
+        string? element, JsonSought sought, bool top) =>
+        WriteJsonDynCase(w, () =>
         {
             w.Append("JSON_TYPE(");
             writeJson();
@@ -345,7 +348,41 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
             w.Append('[');
             writeKey();
             w.Append("] IS NOT NULL");
-        }, mapOnly, coalesce);
+        }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: true, guardsFailingKey: true);
+
+    /// <summary>
+    /// <c>EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(X)) AS `$value` WHERE CASE WHEN
+    /// JSON_TYPE(`$value`) = ... END)</c>, the JSON type of each element tested: for a column
+    /// <c>'null'</c> (<c>v IS NULL</c>) and <c>'string'</c>, for a number <c>'number'</c>.
+    /// </summary>
+    public override void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson)
+    {
+        w.Append("EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(");
+        writeJson();
+        w.Append(")) AS `$value` WHERE CASE WHEN ");
+        if (sought == JsonSought.Number)
+        {
+            w.Append("JSON_TYPE(`$value`) = 'number' THEN CAST(JSON_VALUE(`$value`) AS FLOAT64) = ");
+            writeValue();
+        }
+        else if (sought is JsonSought.NumberValue or JsonSought.BoolValue)
+        {
+            w.Append("JSON_TYPE(`$value`) = 'null' THEN ");
+            writeValue();
+            w.Append(sought == JsonSought.NumberValue
+                ? " IS NULL WHEN JSON_TYPE(`$value`) = 'number' THEN CAST(JSON_VALUE(`$value`) AS FLOAT64) = "
+                : " IS NULL WHEN JSON_TYPE(`$value`) = 'boolean' THEN CAST(JSON_VALUE(`$value`) AS BOOL) = ");
+            writeValue();
+        }
+        else
+        {
+            w.Append("JSON_TYPE(`$value`) = 'null' THEN ");
+            writeValue();
+            w.Append(" IS NULL WHEN JSON_TYPE(`$value`) = 'string' THEN JSON_VALUE(`$value`) = ");
+            writeValue();
+        }
+        w.Append(" ELSE FALSE END)");
+    }
 
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
@@ -354,6 +391,47 @@ public sealed class BigQueryDialect : DialectBase, IIndexAdvisor
         writeBase();
         w.Append(", '$.").Append(escapedField).Append("') IS NOT NULL");
     }
+
+    /// <summary><c>JSON_TYPE(r) = 'array'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append("JSON_TYPE(").Append(iterVar).Append(") = 'array'");
+
+    /// <summary><c>JSON_TYPE(JSON_QUERY(r, '$[0]')) = 'number'</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append("JSON_TYPE(JSON_QUERY(").Append(iterVar).Append(", '$[").Append(index).Append("]')) = '")
+            .Append(kind switch { JsonElementKind.Number => "number", JsonElementKind.String => "string", JsonElementKind.Bool => "boolean", _ => "null" })
+            .Append('\'');
+
+    /// <summary><c>CAST(JSON_VALUE(r, '$[0]') AS FLOAT64)</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind)
+    {
+        w.Append(kind == JsonElementKind.String ? "JSON_VALUE(" : "CAST(JSON_VALUE(").Append(iterVar).Append(", '$[").Append(index).Append("]')");
+        w.Append(kind switch { JsonElementKind.Number => " AS FLOAT64)", JsonElementKind.Bool => " AS BOOL)", _ => ")" });
+    }
+
+    /// <summary>
+    /// <c>JSON_TYPE(r) = 'number'</c>, <c>'string'</c>, <c>'boolean'</c> (conformance SPEC.md,
+    /// "Loop elements compared with a value").
+    /// </summary>
+    public override void WriteJsonElementIsType(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        w.Append("JSON_TYPE(").Append(iterVar).Append(") = '")
+            .Append(kind switch { JsonElementKind.Number => "number", JsonElementKind.String => "string", _ => "boolean" })
+            .Append('\'');
+
+    /// <summary><c>CAST(JSON_VALUE(r) AS FLOAT64)</c>, <c>JSON_VALUE(r)</c>, <c>CAST(JSON_VALUE(r) AS BOOL)</c>.</summary>
+    public override void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind)
+    {
+        switch (kind)
+        {
+            case JsonElementKind.Number: w.Append("CAST(JSON_VALUE(").Append(iterVar).Append(") AS FLOAT64)"); break;
+            case JsonElementKind.Bool: w.Append("CAST(JSON_VALUE(").Append(iterVar).Append(") AS BOOL)"); break;
+            default: w.Append("JSON_VALUE(").Append(iterVar).Append(')'); break;
+        }
+    }
+
+    /// <summary><c>JSON_TYPE(r) = 'null'</c>.</summary>
+    public override void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
+        w.Append("JSON_TYPE(").Append(iterVar).Append(negated ? ") != 'null'" : ") = 'null'");
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {

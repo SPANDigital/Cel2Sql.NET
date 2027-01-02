@@ -51,18 +51,18 @@ public class Cel2SqlConformanceV025FormsTest
     {
         // product is a table of WithSchemas, which the expression does not read: not taken.
         ConvertWithoutNames("m.labels.exists(product, product == \"x\")")
-            .Should().Contain("jsonb_array_elements_text(m->'labels') AS product WHERE");
+            .Should().Contain("jsonb_array_elements_text(m->'labels') AS product(product) WHERE");
         // Nor is a JSON variable of WithJsonVariables that the expression does not read.
         Cel2SqlConverter.Convert(CompileWithoutNames("m.labels.exists(n, n == \"x\")"),
                 o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("m", "n"))
-            .Should().Contain("AS n WHERE");
+            .Should().Contain("AS n(n) WHERE");
         // With WithVariables the names given count, read or not.
         Cel2SqlConverter.Convert(CompileWithoutNames("m.labels.exists(n, n == \"x\")"),
                 o => o.WithDialect(TestDialects.Get(TestDialects.PostgreSql)).WithJsonVariables("m", "n").WithVariables("m", "N"))
             .Should().Contain("AS n(n) WHERE");
         // Nor is a field of a schema.
         ConvertWithoutNames("m.labels.exists(age, age == \"x\")")
-            .Should().Contain("AS age WHERE");
+            .Should().Contain("AS age(age) WHERE");
     }
 
     [Fact]
@@ -94,7 +94,7 @@ public class Cel2SqlConformanceV025FormsTest
             .Should().Contain("AS DOC(DOC)");
         // A name that differs by more than case keeps the bare alias.
         Cel2SqlConverter.Convert(Compile("default", "labels.exists(docs, docs == \"x\")"), Options("default", TestDialects.PostgreSql))
-            .Should().Contain("AS docs WHERE");
+            .Should().Contain("AS docs(docs) WHERE");
     }
 
     [Fact]

@@ -653,6 +653,9 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: false. PostgreSQL, MySQL, SQLite, DuckDB and BigQuery override.</summary>
     public virtual bool GuardsJsonKeyPresence => false;
 
+    /// <inheritdoc cref="IDialect.GuardsJsonKeyPresenceThroughIndex"/>
+    public virtual bool GuardsJsonKeyPresenceThroughIndex => false;
+
     /// <summary>Default: false. SQLite overrides.</summary>
     public virtual bool TestsJsonElementTypeForPresence => false;
 
@@ -663,6 +666,16 @@ public abstract class DialectBase : IDialect
     public virtual void WriteJsonNullTestOfValue(StringBuilder w, bool isJsonb, SqlWriter writeJson) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "the JSON null test is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// <c>CASE WHEN d BETWEEN 0 AND 2147483647 AND d = FLOOR(d) THEN CAST(d AS &lt;int&gt;) END</c>,
+    /// the int type <see cref="JsonIndexIntType"/>.
+    /// </summary>
+    public virtual void WriteJsonIndexOfDouble(StringBuilder w, SqlWriter writeIndex) =>
+        WriteJsonIndexOfNumber(w, null, writeIndex, JsonIndexIntType);
+
+    /// <summary>The integer type a JSON list index of a double is cast to. Default <c>INTEGER</c>.</summary>
+    protected virtual string JsonIndexIntType => "INTEGER";
 
     /// <summary>Default: <c>CASE WHEN i BETWEEN 0 AND 2147483647 THEN i END</c>. PostgreSQL overrides.</summary>
     public virtual void WriteJsonIndexOfInt(StringBuilder w, SqlWriter writeIndex)
@@ -724,7 +737,7 @@ public abstract class DialectBase : IDialect
     /// <summary>Default: fails with <c>unsupported-dialect-feature</c>. Every dialect but OpenSearch overrides.</summary>
     public virtual void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant = true, string? element = null, bool keyNullIsFalse = false) =>
+        string? element = null, JsonSought sought = JsonSought.Literal, bool top = true) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
 
@@ -734,13 +747,19 @@ public abstract class DialectBase : IDialect
     /// <paramref name="mapOnly"/> <c>CASE WHEN &lt;type&gt; = '&lt;object&gt;' THEN &lt;object&gt; END</c>.
     /// </summary>
     protected static void WriteJsonTypeCase(StringBuilder w, SqlWriter writeType, string arrayType, string objectType,
-        SqlWriter writeList, SqlWriter writeObject, bool mapOnly, bool coalesce)
+        SqlWriter writeList, SqlWriter writeObject, bool mapOnly, bool coalesce, SqlWriter? mapGuard = null)
     {
         if (mapOnly)
         {
             w.Append("CASE WHEN ");
             writeType();
-            w.Append(" = '").Append(objectType).Append("' THEN ");
+            w.Append(" = '").Append(objectType).Append('\'');
+            if (mapGuard != null)
+            {
+                w.Append(" AND ");
+                mapGuard();
+            }
+            w.Append(" THEN ");
             writeObject();
             w.Append(" END");
             return;
@@ -755,6 +774,70 @@ public abstract class DialectBase : IDialect
         writeObject();
         w.Append(" END");
     }
+
+    /// <summary>
+    /// <see cref="WriteJsonTypeCase"/> with the object branch for <paramref name="sought"/>: the
+    /// key test <paramref name="writeKeyTest"/>, <c>FALSE</c> for a number, and below the top
+    /// <c>CASE WHEN v IS NULL THEN FALSE ELSE &lt;test&gt; END</c> for a column where
+    /// <paramref name="nullColumnCase"/>, and where <paramref name="guardsFailingKey"/> (a key test
+    /// that is false, not NULL, for a NULL value) the test <c>v IS NOT NULL</c> of a value that may
+    /// fail, in the guard of a map and around the object branch otherwise (conformance SPEC.md, "A
+    /// value sought that is not a string literal").
+    /// </summary>
+    protected static void WriteJsonDynCase(StringBuilder w, SqlWriter writeType, string arrayType, string objectType,
+        SqlWriter writeList, SqlWriter writeKeyTest, SqlWriter writeKey, bool mapOnly, bool coalesce,
+        JsonSought sought, bool top, bool nullColumnCase, bool guardsFailingKey)
+    {
+        bool guardKey = guardsFailingKey && !top && sought is JsonSought.Expression or JsonSought.JsonValue;
+        SqlWriter writeObject = () =>
+        {
+            if (sought is JsonSought.Number or JsonSought.NumberValue or JsonSought.BoolValue)
+            {
+                w.Append("FALSE");
+                return;
+            }
+            if (sought == JsonSought.Column && !top && nullColumnCase)
+            {
+                w.Append("CASE WHEN ");
+                writeKey();
+                w.Append(" IS NULL THEN FALSE ELSE ");
+                writeKeyTest();
+                w.Append(" END");
+                return;
+            }
+            if (guardKey && !mapOnly)
+            {
+                w.Append("CASE WHEN ");
+                writeKey();
+                w.Append(" IS NOT NULL THEN ");
+                writeKeyTest();
+                w.Append(" END");
+                return;
+            }
+            writeKeyTest();
+        };
+        WriteJsonTypeCase(w, writeType, arrayType, objectType, writeList, writeObject, mapOnly, coalesce,
+            guardKey && mapOnly ? () =>
+            {
+                writeKey();
+                w.Append(" IS NOT NULL");
+            } : null);
+    }
+
+    /// <inheritdoc cref="IDialect.WriteJsonListMembershipTyped"/>
+    public virtual void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            SoughtName(sought) + " sought in a dyn JSON value is not supported by the "
+            + Name.Value() + " dialect");
+
+    /// <summary>What <paramref name="sought"/> is called in a message.</summary>
+    protected static string SoughtName(JsonSought sought) => sought switch
+    {
+        JsonSought.Number => "a number",
+        JsonSought.NumberValue => "a number value",
+        JsonSought.BoolValue => "a bool value",
+        _ => "a column",
+    };
 
     /// <summary>Default: true. Spark overrides.</summary>
     public virtual bool SupportsJsonElementKeyPresence => true;
@@ -880,6 +963,61 @@ public abstract class DialectBase : IDialect
 
     /// <inheritdoc cref="IDialect.WriteJsonElementText"/>
     public virtual void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) => WriteComprehensionElement(w, iterVar);
+
+    /// <inheritdoc cref="IDialect.WriteDerivedTableElement"/>
+    public virtual void WriteDerivedTableElement(StringBuilder w, string iterVar) => WriteComprehensionElement(w, iterVar);
+
+    /// <inheritdoc cref="IDialect.WriteDerivedTableElement(StringBuilder, string, bool)"/>
+    public virtual void WriteDerivedTableElement(StringBuilder w, string iterVar, bool privateColumn) => WriteDerivedTableElement(w, iterVar);
+
+    private ConversionException ElementIndexUnsupported() => ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+        "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIsArray"/>
+    public virtual void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) => throw ElementIndexUnsupported();
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIndexIsType"/>
+    public virtual void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        throw ElementIndexUnsupported();
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIndexAs"/>
+    public virtual void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind) =>
+        throw ElementIndexUnsupported();
+
+    /// <inheritdoc cref="IDialect.JsonListMembershipOfNullIsTrueForNull"/>
+    public virtual bool JsonListMembershipOfNullIsTrueForNull => false;
+
+    /// <inheritdoc cref="IDialect.WriteDerivedTableColumn"/>
+    public virtual void WriteDerivedTableColumn(StringBuilder w, bool privateColumn) => w.Append("value");
+
+    /// <inheritdoc cref="IDialect.LoopSourceArgumentsReadOwnColumns"/>
+    public virtual bool LoopSourceArgumentsReadOwnColumns => false;
+
+    /// <inheritdoc cref="IDialect.SupportsJsonElementComparison"/>
+    public virtual bool SupportsJsonElementComparison => true;
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIndexGuarded"/>
+    public virtual void WriteJsonElementIndexGuarded(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement,
+        IReadOnlyList<string> path, SqlWriter read) => WriteJsonIndexGuarded(w, isJsonb, writeElement, path, read);
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementIsType"/>
+    public virtual void WriteJsonElementIsType(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a loop element compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementAs"/>
+    public virtual void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a loop element compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementBoolLiteralComparison"/>
+    public virtual bool WriteJsonElementBoolLiteralComparison(StringBuilder w, bool isJsonb, string iterVar, bool literal, bool equals) => false;
+
+    /// <inheritdoc cref="IDialect.WriteJsonElementNullTest"/>
+    public virtual void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a loop element compared with a value is not supported by the " + Name.Value() + " dialect");
+
 
     /// <summary>Default: false. MySQL overrides.</summary>
     public virtual bool ComprehensionOverListComprehensionNeedsDerivedTable => false;

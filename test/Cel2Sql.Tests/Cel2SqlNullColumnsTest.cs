@@ -45,7 +45,7 @@ public class Cel2SqlNullColumnsTest
             "NOT EXISTS (SELECT 1 FROM UNNEST(tags) AS t WHERE t = 'a')" };
         // all() over a list column is guarded at the top too, and its element compared null-safe.
         yield return new object[] { "tags.all(t, t != \"a\")", TestDialects.MySql,
-            "CASE WHEN tags IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(tags, '$[*]' COLUMNS(value TEXT PATH '$')) AS t WHERE NOT (NOT (t.value <=> 'a'))) = 0 END" };
+            "CASE WHEN tags IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(tags, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS t WHERE NOT (NOT (t.`$value` <=> 'a'))) = 0 END" };
         // The length of a list column takes no COALESCE.
         yield return new object[] { "size(tags) + size(scores) > 1", TestDialects.MySql, "JSON_LENGTH(tags) + JSON_LENGTH(scores) > 1" };
         yield return new object[] { "size(tags) + size(scores) > 1", TestDialects.Sqlite, "json_array_length(tags) + json_array_length(scores) > 1" };

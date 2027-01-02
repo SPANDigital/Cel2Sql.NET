@@ -52,10 +52,121 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     public override void WriteArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
     {
         writeElem();
-        w.Append(" IN (SELECT value FROM json_each(");
-        writeArray();
-        w.Append("))");
+        w.Append(" IN (SELECT value FROM ");
+        WriteJsonEach(w, writeArray);
+        w.Append(')');
     }
+
+    /// <summary>
+    /// <c>json_each(X)</c>, or where <paramref name="writeArg"/> reads a column named as one of
+    /// json_each's own (<see cref="SourceColumnArgument"/>) <c>(SELECT X AS "$json"),
+    /// json_each("$json")</c>: SQLite reads an argument as a constraint on the function's
+    /// hidden columns, so <c>json_each(value)</c> reads its own <c>value</c> (conformance
+    /// SPEC.md, "Columns of a loop source"). Written after <c>FROM</c>.
+    /// </summary>
+    private static void WriteJsonEach(StringBuilder w, SqlWriter writeArg)
+    {
+        if (SourceColumnArgument.IsMarked(writeArg))
+        {
+            w.Append("(SELECT ");
+            writeArg();
+            w.Append(" AS \"$json\"), json_each(\"$json\")");
+            return;
+        }
+        w.Append("json_each(");
+        writeArg();
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>(SELECT value AS "$value"[, type AS "$type"] FROM json_each(X))</c>, or with
+    /// <c>key AS "$key"</c>: json_each's columns under names no CEL identifier can be, so a
+    /// bare name inside the subquery is a column of the outer row (conformance SPEC.md,
+    /// "Columns of a loop source").
+    /// </summary>
+    private static void WriteJsonEachRenamed(StringBuilder w, string columns, SqlWriter writeArg)
+    {
+        w.Append("(SELECT ").Append(columns).Append(" FROM ");
+        WriteJsonEach(w, writeArg);
+        w.Append(')');
+    }
+
+    /// <summary>
+    /// <c>r."$type" IN ('integer', 'real')</c>, <c>= 'text'</c>, <c>IN ('true', 'false')</c>:
+    /// json_each's type of the element (conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    public override void WriteJsonElementIsType(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        w.Append(iterVar).Append(".\"$type\"")
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('integer', 'real')",
+                JsonElementKind.String => " = 'text'",
+                _ => " IN ('true', 'false')",
+            });
+
+    /// <summary><c>r."$type" = 'array'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append(iterVar).Append(".\"$type\" = 'array'");
+
+    /// <summary><c>json_type(r."$value", '$[0]') IN ('integer', 'real')</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append("json_type(").Append(iterVar).Append(".\"$value\", '$[").Append(index).Append("]')")
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('integer', 'real')",
+                JsonElementKind.String => " = 'text'",
+                JsonElementKind.Bool => " IN ('true', 'false')",
+                _ => " = 'null'",
+            });
+
+    /// <summary><c>json_extract(r."$value", '$[0]')</c>, <c>(json_type(r."$value", '$[0]') = 'true')</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind)
+    {
+        if (kind == JsonElementKind.Bool)
+        {
+            w.Append("(json_type(").Append(iterVar).Append(".\"$value\", '$[").Append(index).Append("]') = 'true')");
+            return;
+        }
+        w.Append("json_extract(").Append(iterVar).Append(".\"$value\", '$[").Append(index).Append("]')");
+    }
+
+    /// <summary><c>r."$value"</c>, and for a boolean <c>(r."$type" = 'true')</c>: json_each gives <c>true</c> as 1.</summary>
+    public override void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind)
+    {
+        if (kind == JsonElementKind.Bool)
+        {
+            w.Append('(').Append(iterVar).Append(".\"$type\" = 'true')");
+            return;
+        }
+        w.Append(iterVar).Append(".\"$value\"");
+    }
+
+    /// <summary><c>r."$type" = 'true'</c>.</summary>
+    public override bool WriteJsonElementBoolLiteralComparison(StringBuilder w, bool isJsonb, string iterVar, bool literal, bool equals)
+    {
+        w.Append(iterVar).Append(".\"$type\"").Append(equals ? " = '" : " != '").Append(literal ? "true" : "false").Append('\'');
+        return true;
+    }
+
+    /// <summary><c>CASE WHEN r."$type" = 'array' THEN json_extract(r."$value", '$[0]') END</c>.</summary>
+    public override void WriteJsonElementIndexGuarded(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement,
+        IReadOnlyList<string> path, SqlWriter read)
+    {
+        w.Append("CASE WHEN ").Append(iterVar).Append(".\"$type\" = 'array' THEN ");
+        read();
+        w.Append(" END");
+    }
+
+    /// <summary><c>r."$type" = 'null'</c>.</summary>
+    public override void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
+        w.Append(iterVar).Append(".\"$type\"").Append(negated ? " != 'null'" : " = 'null'");
+
+    /// <summary>True: json_each reads its arguments as constraints on its hidden columns.</summary>
+    public override bool LoopSourceArgumentsReadOwnColumns => true;
+
+    private const string ValueColumns = "value AS \"$value\"";
+    private const string ElementColumns = "value AS \"$value\", type AS \"$type\"";
+    private const string KeyColumns = "key AS \"$key\"";
 
     // --- Type Casting ---
 
@@ -296,12 +407,8 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
         w.Append(", '$.").Append(escapedField).Append("') IS NOT NULL");
     }
 
-    public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
-    {
-        w.Append("json_each(");
-        writeExpr();
-        w.Append(')');
-    }
+    public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr) =>
+        WriteJsonEachRenamed(w, ElementColumns, writeExpr);
 
     /// <summary>
     /// <c>json_array_length(x)</c>: the length of an empty JSON array is 0, so there is no COALESCE, which would make
@@ -406,7 +513,7 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonElementIsObject(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement, IReadOnlyList<string> path)
     {
-        w.Append(iterVar).Append(".type = 'object'");
+        w.Append(iterVar).Append(".\"$type\" = 'object'");
         if (path.Count != 0)
         {
             w.Append(" AND ");
@@ -423,14 +530,14 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
-        WriteJsonTypeCase(w, () =>
+        string? element, JsonSought sought, bool top) =>
+        WriteJsonDynCase(w, () =>
         {
             if (element != null && path.Count == 0)
             {
                 // The element's json_each type: json_type(r.value) reads a string element
                 // holding JSON text as that text's type.
-                w.Append(element).Append(".type");
+                w.Append(element).Append(".\"$type\"");
                 return;
             }
             w.Append("json_type(");
@@ -443,22 +550,34 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
             w.Append(')');
         }, "array", "object", writeListForm, () =>
         {
-            if (!keyIsConstant)
-            {
-                if (keyNullIsFalse) w.Append("COALESCE(");
-                writeKey();
-                w.Append(" IN (SELECT key FROM json_each(");
-                writeJson();
-                w.Append("))");
-                if (keyNullIsFalse) w.Append(", FALSE)");
-                return;
-            }
-            w.Append("EXISTS (SELECT 1 FROM json_each(");
-            writeJson();
-            w.Append(") WHERE key = ");
+            w.Append("EXISTS (SELECT 1 FROM ");
+            WriteJsonEachRenamed(w, KeyColumns, writeJson);
+            w.Append(" WHERE \"$key\" = ");
             writeKey();
             w.Append(')');
-        }, mapOnly, coalesce);
+        }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: false, guardsFailingKey: true);
+
+    /// <summary>
+    /// <c>EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(X))
+    /// WHERE "$type" IN ('text', 'null') AND "$value" IS v)</c> for a column, and
+    /// <c>"$type" IN ('integer', 'real') AND "$value" = v</c> for a number: json_each gives an
+    /// object as its JSON text and <c>true</c> as 1, so the type is tested.
+    /// </summary>
+    public override void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson)
+    {
+        w.Append("EXISTS (SELECT 1 FROM ");
+        WriteJsonEachRenamed(w, ElementColumns, writeJson);
+        // json_each gives a JSON null as NULL, true as 1 of type 'true', and 1.0 as a real equal to 1.
+        w.Append(sought switch
+        {
+            JsonSought.Number => " WHERE \"$type\" IN ('integer', 'real') AND \"$value\" = ",
+            JsonSought.NumberValue => " WHERE \"$type\" IN ('integer', 'real', 'null') AND \"$value\" IS ",
+            JsonSought.BoolValue => " WHERE \"$type\" IN ('true', 'false', 'null') AND \"$value\" IS ",
+            _ => " WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS ",
+        });
+        writeValue();
+        w.Append(')');
+    }
 
     /// <summary>
     /// <c>v IN (SELECT value FROM json_each(X) WHERE value IS NOT NULL)</c>: the value sought
@@ -469,9 +588,9 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
     {
         if (nullIsFalse) w.Append("COALESCE(");
         writeElem();
-        w.Append(" IN (SELECT value FROM json_each(");
-        writeArray();
-        w.Append(") WHERE value IS NOT NULL)");
+        w.Append(" IN (SELECT value FROM ");
+        WriteJsonEach(w, writeArray);
+        w.Append(" WHERE value IS NOT NULL)");
         if (nullIsFalse) w.Append(", FALSE)");
     }
 
@@ -486,18 +605,18 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     public override void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray)
     {
-        w.Append("EXISTS (SELECT 1 FROM json_each(");
-        writeArray();
-        w.Append(") WHERE value = ");
+        w.Append("EXISTS (SELECT 1 FROM ");
+        WriteJsonEachRenamed(w, ValueColumns, writeArray);
+        w.Append(" WHERE \"$value\" = ");
         writeElem();
         w.Append(')');
     }
 
     public override void WriteNestedJsonArrayMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
     {
-        w.Append("EXISTS (SELECT 1 FROM json_each(");
-        writeArray();
-        w.Append(") WHERE value = ");
+        w.Append("EXISTS (SELECT 1 FROM ");
+        WriteJsonEachRenamed(w, ValueColumns, writeArray);
+        w.Append(" WHERE \"$value\" = ");
         writeElem();
         w.Append(')');
     }
@@ -945,20 +1064,17 @@ public sealed class SqliteDialect : DialectBase, IIndexAdvisor
 
     // --- Comprehensions ---
 
-    public override void WriteUnnest(StringBuilder w, SqlWriter writeSource)
-    {
-        w.Append("json_each(");
-        writeSource();
-        w.Append(')');
-    }
+    public override void WriteUnnest(StringBuilder w, SqlWriter writeSource) =>
+        WriteJsonEachRenamed(w, ElementColumns, writeSource);
 
     /// <summary>
-    /// <c>json_each(...) AS x</c> names a row whose column <c>value</c> is the element, so the
-    /// element is <c>x.value</c>.
+    /// <c>(SELECT value AS "$value", type AS "$type" FROM json_each(...)) AS x</c> names a row
+    /// whose column <c>"$value"</c> is the element, so the element is <c>x."$value"</c>
+    /// (conformance SPEC.md, "Columns of a loop source").
     /// </summary>
     public override void WriteComprehensionElement(StringBuilder w, string iterVar)
     {
-        w.Append(iterVar).Append(".value");
+        w.Append(iterVar).Append(".\"$value\"");
     }
 
     public override void WriteArraySubqueryOpen(StringBuilder w)

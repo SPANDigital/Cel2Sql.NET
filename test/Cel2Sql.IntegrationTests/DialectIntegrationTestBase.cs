@@ -20,19 +20,21 @@ public abstract class DialectIntegrationTestBase
     private DbConnection Connection => _fixture.Connection;
 
     /// <summary>
-    /// A constant list index that CEL cannot satisfy, negative or <see cref="long.MaxValue"/>, is
-    /// rejected before any SQL reaches the engine; on the dialects with native arrays the in-range index of the same list runs.
+    /// A constant list index that CEL cannot satisfy, negative or <see cref="long.MaxValue"/>,
+    /// reads nothing: the read is NULL, and the comparison selects no row, on every dialect
+    /// (conformance SPEC.md, "List indexes that read nothing", suite v0.35.0); on the dialects
+    /// with native arrays the in-range index of the same list runs.
     /// </summary>
     [Xunit.Theory]
     [Xunit.InlineData("string_list[-1] == \"good\"")]
     [Xunit.InlineData("string_list[9223372036854775807] == \"good\"")]
-    public void ConstantIndexOutOfRange_IsRejected(string cel)
+    public void ConstantIndexOutOfRange_ReadsNothing(string cel)
     {
         var ast = IntegrationCelEnv.Compile(cel);
-        var convert = () => Cel2SqlConverter.Convert(ast, o => o.WithDialect(Dialect));
-        convert.Should().Throw<Cel2Sql.Errors.ConversionException>();
-        var parameterized = () => Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(Dialect));
-        parameterized.Should().Throw<Cel2Sql.Errors.ConversionException>();
+        string sql = Cel2SqlConverter.Convert(ast, o => o.WithDialect(Dialect));
+        sql.Should().Be("NULL = 'good'");
+        ExecuteWhereClause(sql).Should().BeEmpty($"SQL '{sql}'");
+        Cel2SqlConverter.ConvertParameterized(ast, o => o.WithDialect(Dialect)).Sql.Should().StartWith("NULL = ");
 
         if (!Dialect.SupportsNativeArrays) return;
         string valid = Cel2SqlConverter.Convert(IntegrationCelEnv.Compile("string_list[0] == \"good\""), o => o.WithDialect(Dialect));

@@ -24,6 +24,26 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     {
     }
 
+    /// <summary>
+    /// False: a loop element compared with a value fails with <c>unsupported-dialect-feature</c>
+    /// (conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    /// <summary>True: <c>has()</c> through a list index tests its parent for NULL.</summary>
+    public override bool GuardsJsonKeyPresenceThroughIndex => true;
+
+    /// <summary>
+    /// <c>&lt;read&gt; IS NOT NULL</c>: used only for <c>has()</c> through a literal index no list
+    /// has, <c>CASE WHEN NULL IS NOT NULL THEN NULL IS NOT NULL END</c>
+    /// (<see cref="GuardsJsonKeyPresenceThroughIndex"/>).
+    /// </summary>
+    public override void WriteJsonIsObject(StringBuilder w, bool isJsonb, SqlWriter writeBase, IReadOnlyList<string> path)
+    {
+        writeBase();
+        w.Append(" IS NOT NULL");
+    }
+
+    public override bool SupportsJsonElementComparison => false;
+
     public override DialectName Name => DialectName.Spark;
 
     // --- Literals ---
@@ -276,6 +296,9 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         w.Append(')');
     }
 
+    /// <summary><c>INT</c>.</summary>
+    protected override string JsonIndexIntType => "INT";
+
     /// <summary>
     /// <c>CASE WHEN v BETWEEN 0 AND 2147483647 AND v = FLOOR(v) THEN CAST(v AS INT) END</c>, with
     /// no test of the JSON type: <c>v</c>, <c>from_json(tree, 'STRUCT&lt;`n`: DOUBLE&gt;').`n`</c>,
@@ -492,8 +515,17 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element, bool keyNullIsFalse)
+        string? element, JsonSought sought, bool top)
     {
+        // array_contains is NULL for a NULL value sought, and ARRAY<STRING> reads 1 and "1"
+        // alike (conformance SPEC.md, "A value sought that is not a string literal").
+        if (sought is JsonSought.Number or JsonSought.NumberValue or JsonSought.BoolValue
+            || (sought == JsonSought.Column && !mapOnly))
+        {
+            throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+                SoughtName(sought)
+                + " sought in a dyn JSON value is not supported by the spark dialect");
+        }
         int lastIndex = -1;
         for (int i = 0; i < path.Count; i++)
         {
@@ -536,19 +568,23 @@ public sealed class SparkDialect : DialectBase, IIndexAdvisor
         void MapContains()
         {
             // A NULL value sought (a NULL column) is in no map's keys, where map_contains_key is
-            // NULL: FALSE where the value is a map.
-            if (keyNullIsFalse) w.Append("COALESCE(");
+            // NULL: below the top, FALSE where the value is a map (conformance SPEC.md, "A value
+            // sought that is not a string literal").
+            bool nullIsFalse = sought == JsonSought.Column && !top;
+            if (nullIsFalse)
+            {
+                w.Append("CASE WHEN ");
+                FromJson("MAP<STRING, STRING>");
+                w.Append(" IS NOT NULL THEN CASE WHEN ");
+                writeKey();
+                w.Append(" IS NULL THEN FALSE ELSE ");
+            }
             w.Append("map_contains_key(");
             FromJson("MAP<STRING, STRING>");
             w.Append(", ");
             writeKey();
             w.Append(')');
-            if (keyNullIsFalse)
-            {
-                w.Append(", CASE WHEN ");
-                FromJson("MAP<STRING, STRING>");
-                w.Append(" IS NOT NULL THEN FALSE END)");
-            }
+            if (nullIsFalse) w.Append(" END END");
         }
         if (mapOnly)
         {

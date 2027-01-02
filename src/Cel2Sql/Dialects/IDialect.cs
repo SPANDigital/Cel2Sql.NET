@@ -399,6 +399,15 @@ public interface IDialect
     bool GuardsJsonKeyPresence => false;
 
     /// <summary>
+    /// Whether <c>has()</c> through a list index is guarded at the top too, where
+    /// <see cref="GuardsJsonKeyPresence"/> does not hold: Spark's <c>CASE WHEN &lt;parent&gt; IS
+    /// NOT NULL THEN ... END</c>. Through a literal index no list has, the guard is kept around
+    /// the NULL read, through <see cref="WriteJsonIsObject"/> (conformance SPEC.md, "List
+    /// indexes that read nothing"). Default false.
+    /// </summary>
+    bool GuardsJsonKeyPresenceThroughIndex => false;
+
+    /// <summary>
     /// Writes the test that the JSON value at <paramref name="path"/> below
     /// <paramref name="writeBase"/> (the base itself for an empty path) is an object, read as
     /// <see cref="WriteJsonNullTest"/> reads a value: <c>jsonb_typeof(tree-&gt;'a') = 'object'</c>.
@@ -460,6 +469,15 @@ public interface IDialect
     /// <c>CASE WHEN i BETWEEN 0 AND 2147483647 THEN i END</c>, NULL where CEL fails on the
     /// index, within the int4 that PostgreSQL's <c>-&gt;</c> takes (conformance SPEC.md,
     /// "Computed list indexes", "An index into a JSON list"). The default is that form.
+    /// </summary>
+    void WriteJsonIndexOfDouble(StringBuilder w, SqlWriter writeIndex) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a computed index into a JSON list is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// A computed index of CEL type int or uint into a JSON list (see above, the double
+    /// form is <see cref="WriteJsonIndexOfDouble"/>: <c>CASE WHEN d BETWEEN 0 AND 2147483647 AND
+    /// d = FLOOR(d) THEN CAST(d AS &lt;int&gt;) END</c>; conformance SPEC.md, "Computed list indexes").
     /// </summary>
     void WriteJsonIndexOfInt(StringBuilder w, SqlWriter writeIndex)
     {
@@ -524,20 +542,35 @@ public interface IDialect
     /// from and the steps to <c>X</c> (empty where <c>X</c> is the root); <paramref name="writeJson"/>
     /// writes <c>X</c> read as JSON; <paramref name="writeListForm"/> the membership of the value
     /// in <c>X</c> as a JSON list; <paramref name="writeKey"/> the value sought, a string literal
-    /// or a placeholder, or where not <paramref name="keyIsConstant"/> any other string
-    /// expression, which must be written outside any subquery (so that a column it names is not
-    /// taken for one of the subquery's); never written into a path. <paramref name="coalesce"/> asks for
-    /// <c>COALESCE(&lt;list form&gt;, FALSE)</c>. <paramref name="element"/> names the iteration
-    /// variable where <c>X</c> is the element of a comprehension over a JSON list itself.
-    /// <paramref name="keyNullIsFalse"/> asks for FALSE where the value sought is NULL (a NULL
-    /// column, CEL's null), where a form with it outside a subquery would be NULL. The default fails with
-    /// <c>unsupported-dialect-feature</c>; every dialect but OpenSearch overrides.
+    /// or a placeholder, or any other value <paramref name="sought"/> says, written as it is (a
+    /// dialect that writes it after an operator parenthesizes it); never written into a path.
+    /// <paramref name="coalesce"/> asks for <c>COALESCE(&lt;list form&gt;, FALSE)</c>.
+    /// <paramref name="element"/> names the iteration variable where <c>X</c> is the element of a
+    /// comprehension over a JSON list itself. Below the top (not <paramref name="top"/>) the object
+    /// branch of a column sought is <c>CASE WHEN v IS NULL THEN FALSE ELSE ... END</c> where the
+    /// key test is NULL for a NULL value, and where the key test is false for a NULL value the
+    /// guard of a value that may fail tests <c>v IS NOT NULL</c>; the object branch of a number is
+    /// <c>FALSE</c> (conformance SPEC.md, "A value sought that is not a string literal"). The
+    /// default fails with <c>unsupported-dialect-feature</c>; every dialect but OpenSearch overrides.
     /// </summary>
     void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant = true, string? element = null, bool keyNullIsFalse = false) =>
+        string? element = null, JsonSought sought = JsonSought.Literal, bool top = true) =>
         throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
             "membership in a JSON value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// The list branch of <see cref="WriteJsonDynMembership"/> for a column or a number sought
+    /// (<paramref name="sought"/> <see cref="JsonSought.Column"/> or <see cref="JsonSought.Number"/>),
+    /// which compares JSON values of the value's type only (conformance SPEC.md, "A value sought
+    /// that is not a string literal"): PostgreSQL <c>X @&gt; jsonb_build_array(v)</c>, MySQL
+    /// <c>JSON_OVERLAPS(JSON_ARRAY(v), X)</c>, and a test of each element's JSON type elsewhere.
+    /// The default fails with <c>unsupported-dialect-feature</c>.
+    /// </summary>
+    void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            (sought == JsonSought.Number ? "a number" : "a column") + " sought in a dyn JSON value is not supported by the "
+            + Name.Value() + " dialect");
 
     /// <summary>Writes a JSON array membership test for the IN operator.</summary>
     void WriteJsonArrayMembership(StringBuilder w, string jsonFunc, SqlWriter writeElem, SqlWriter writeArray);
@@ -863,6 +896,120 @@ public interface IDialect
     /// already text.
     /// </summary>
     void WriteJsonElementText(StringBuilder w, bool isJsonb, string iterVar) => WriteComprehensionElement(w, iterVar);
+
+    /// <summary>
+    /// The element of a comprehension over the derived table of a map() or filter()
+    /// (<see cref="ComprehensionOverListComprehensionNeedsDerivedTable"/>), whose column is
+    /// <c>value</c>: <c>y.value</c>. The default is <see cref="WriteComprehensionElement"/>.
+    /// </summary>
+    void WriteDerivedTableElement(StringBuilder w, string iterVar) => WriteComprehensionElement(w, iterVar);
+
+    /// <summary>
+    /// <see cref="WriteDerivedTableElement(StringBuilder, string)"/> where
+    /// <paramref name="privateColumn"/> names the column of the derived table as no CEL
+    /// identifier can be (<see cref="WriteDerivedTableColumn"/>): the expression reads an outer
+    /// column named as the derived table's own, which a bare name would find first.
+    /// </summary>
+    void WriteDerivedTableElement(StringBuilder w, string iterVar, bool privateColumn) => WriteDerivedTableElement(w, iterVar);
+
+    /// <summary>
+    /// The name of the column of the derived table of a map() or filter(): <c>value</c>, and
+    /// where <paramref name="privateColumn"/> a name no CEL identifier can be. Default <c>value</c>.
+    /// </summary>
+    void WriteDerivedTableColumn(StringBuilder w, bool privateColumn) => w.Append("value");
+
+    /// <summary>
+    /// Whether <see cref="WriteJsonArrayMembershipOfExpression"/> is true, not NULL, for a NULL
+    /// value sought in a list holding a JSON null: MySQL's <c>JSON_OVERLAPS(JSON_ARRAY(NULL), X)</c>.
+    /// A value sought that fails is then tested first. Default false.
+    /// </summary>
+    bool JsonListMembershipOfNullIsTrueForNull => false;
+
+    /// <summary>
+    /// Whether the dialect's loop source (SQLite's <c>json_each</c>) reads its argument as a
+    /// constraint on its own columns, so an argument that reads a column named as one of them
+    /// is written through a derived table (<see cref="SourceColumnArgument"/>; conformance
+    /// SPEC.md, "Columns of a loop source"). Default false.
+    /// </summary>
+    bool LoopSourceArgumentsReadOwnColumns => false;
+
+    /// <summary>
+    /// Whether a loop element read as JSON can be compared with a value by the JSON type of the
+    /// element (<see cref="WriteJsonElementIsType"/>; conformance SPEC.md, "Loop elements
+    /// compared with a value"). Default true; Spark, whose <c>ARRAY&lt;STRING&gt;</c> reads
+    /// <c>1</c>, <c>"1"</c> and <c>true</c> alike, and OpenSearch are false.
+    /// </summary>
+    bool SupportsJsonElementComparison => true;
+
+    /// <summary>
+    /// <see cref="WriteJsonIndexGuarded"/> where the path starts with an index into the loop
+    /// element <paramref name="iterVar"/> itself (<paramref name="writeElement"/>), read as JSON.
+    /// SQLite overrides: json_each gives a string element as its text, which <c>json_extract</c>
+    /// fails on, so the element's type is tested, <c>CASE WHEN r."$type" = 'array' THEN ... END</c>.
+    /// </summary>
+    void WriteJsonElementIndexGuarded(StringBuilder w, bool isJsonb, string iterVar, SqlWriter writeElement,
+        IReadOnlyList<string> path, SqlWriter read) => WriteJsonIndexGuarded(w, isJsonb, writeElement, path, read);
+
+    /// <summary>
+    /// The test that the loop element <paramref name="iterVar"/>, read as JSON, is of the JSON
+    /// type <paramref name="kind"/>: <c>jsonb_typeof(r) = 'number'</c>. The default fails.
+    /// </summary>
+    void WriteJsonElementIsType(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a loop element compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// The loop element <paramref name="iterVar"/>, read as JSON, as a value of
+    /// <paramref name="kind"/>, where <see cref="WriteJsonElementIsType"/> holds:
+    /// <c>(r #&gt;&gt; '{}')::numeric</c>. The default fails.
+    /// </summary>
+    void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a loop element compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes the element, a JSON boolean, compared with the bool literal
+    /// <paramref name="literal"/> (<paramref name="equals"/> for <c>==</c>, else <c>!=</c>), and
+    /// returns true, where the dialect reads a JSON boolean as text (MySQL
+    /// <c>JSON_UNQUOTE(r.`$value`) = 'true'</c>, SQLite <c>r."$type" = 'true'</c>); returns false,
+    /// writing nothing, where <see cref="WriteJsonElementAs"/> and the literal serve. Default false.
+    /// </summary>
+    bool WriteJsonElementBoolLiteralComparison(StringBuilder w, bool isJsonb, string iterVar, bool literal, bool equals) => false;
+
+    /// <summary>
+    /// <c>r == null</c> (or, where <paramref name="negated"/>, <c>r != null</c>) of the loop element
+    /// <paramref name="iterVar"/> read as JSON: <c>jsonb_typeof(r) = 'null'</c>. The default fails.
+    /// </summary>
+    /// <summary>
+    /// Writes the test that the loop element <paramref name="iterVar"/> is a JSON array, the
+    /// guard of a comparison of an index of it (<c>jsonb_typeof(r) = 'array'</c>).
+    /// </summary>
+    void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes the test that element <paramref name="index"/> of the loop element
+    /// <paramref name="iterVar"/>, an array, is a JSON value of <paramref name="kind"/>, or JSON
+    /// null where <paramref name="kind"/> is null (<c>jsonb_typeof(r-&gt;0) = 'number'</c>;
+    /// conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    /// <summary>
+    /// Writes element <paramref name="index"/> of the loop element <paramref name="iterVar"/> as
+    /// a value of <paramref name="kind"/>, a number or a bool (<c>(r-&gt;&gt;0)::numeric</c>).
+    /// </summary>
+    void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "an index into a loop element of a JSON list compared with a value is not supported by the " + Name.Value() + " dialect");
+
+    void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
+        throw ConversionException.Of(ErrorMessages.UnsupportedDialectFeature,
+            "a loop element compared with a value is not supported by the " + Name.Value() + " dialect");
+
 
     /// <summary>
     /// True when a comprehension over the result of <c>map()</c> or <c>filter()</c> must read

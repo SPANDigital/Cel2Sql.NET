@@ -30,9 +30,9 @@ public class Cel2SqlMissingKeysTest
     private static object[] Case(string env, string cel, string dialect, string expected) =>
         new object[] { env, cel, dialect, expected };
 
-    private const string PgItems = "jsonb_array_elements(product.items) AS i";
+    private const string PgItems = "jsonb_array_elements(product.items) AS i(i)";
     private const string G = "CASE WHEN product.items IS NOT NULL THEN ";
-    private const string MySqlItems = "JSON_TABLE(product.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i";
+    private const string MySqlItems = "JSON_TABLE(product.items, '$[*]' COLUMNS(`$value` JSON PATH '$')) AS i";
 
     public static IEnumerable<object[]> Forms()
     {
@@ -59,26 +59,26 @@ public class Cel2SqlMissingKeysTest
         // directly under NOT and FALSE NOT IN at the top, the any-of over a list that cannot be
         // NULL is compared with TRUE: a semijoin over JSON_TABLE selects nothing on 8.0 and 8.4.)
         yield return Case("product", "product.items.all(i, i.qty < 10) && product.price > 1.0", TestDialects.MySql,
-            G + "FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM " + MySqlItems + ") END AND product.price > 1.0");
+            G + "FALSE NOT IN (SELECT (i.`$value`->>'$.qty') + 0 < 10 FROM " + MySqlItems + ") END AND product.price > 1.0");
         yield return Case("product", "!product.items.all(i, i.qty < 10)", TestDialects.MySql,
-            "NOT (" + G + "FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM " + MySqlItems + ") END)");
+            "NOT (" + G + "FALSE NOT IN (SELECT (i.`$value`->>'$.qty') + 0 < 10 FROM " + MySqlItems + ") END)");
         yield return Case("product", "!(product.items.exists(i, i.qty > 5) && product.price > 1.0)", TestDialects.MySql,
-            "NOT (" + G + "TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END AND product.price > 1.0)");
+            "NOT (" + G + "TRUE IN (SELECT (i.`$value`->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END AND product.price > 1.0)");
         yield return Case("product", "(product.items.exists(i, i.qty > 5) ? 1 : 0) == 1", TestDialects.MySql,
-            "(CASE " + G + "TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1");
+            "(CASE " + G + "TRUE IN (SELECT (i.`$value`->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1");
         yield return Case("product", "!(!product.items.exists(i, i.qty > 5))", TestDialects.MySql,
-            "NOT NOT (" + G + "TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END)");
+            "NOT NOT (" + G + "TRUE IN (SELECT (i.`$value`->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END)");
         yield return Case("product", "!(!product.items.all(i, i.qty < 10))", TestDialects.MySql,
-            "NOT NOT (" + G + "FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM " + MySqlItems + ") END)");
+            "NOT NOT (" + G + "FALSE NOT IN (SELECT (i.`$value`->>'$.qty') + 0 < 10 FROM " + MySqlItems + ") END)");
         yield return Case("product", "!(product.price > 1.0 && !product.items.exists(i, i.qty > 5))", TestDialects.MySql,
-            "NOT (product.price > 1.0 AND NOT (" + G + "TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END))");
+            "NOT (product.price > 1.0 AND NOT (" + G + "TRUE IN (SELECT (i.`$value`->>'$.qty') + 0 > 5 FROM " + MySqlItems + ") END))");
         yield return Case("product", "!(!product.items.exists(i, i.qty > 5))", TestDialects.PostgreSql,
             "NOT NOT (" + G + "TRUE IN (SELECT (i->>'qty')::numeric > 5 FROM " + PgItems + ") END)");
         // Inside the CASE of a guarded list it is not compared.
         yield return Case("product", "product.metadata.variants.all(v, v.color != \"red\")", TestDialects.MySql,
-            "CASE WHEN product.metadata->'$.variants' IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN JSON_TYPE(v.value->'$.color') = 'NULL'"
-            + " THEN TRUE ELSE v.value->>'$.color' != 'red' END FROM JSON_TABLE(product.metadata->>'$.variants', '$[*]'"
-            + " COLUMNS(value JSON PATH '$')) AS v) END");
+            "CASE WHEN product.metadata->'$.variants' IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN JSON_TYPE(v.`$value`->'$.color') = 'NULL'"
+            + " THEN TRUE ELSE v.`$value`->>'$.color' != 'red' END FROM JSON_TABLE(product.metadata->>'$.variants', '$[*]'"
+            + " COLUMNS(`$value` JSON PATH '$')) AS v) END");
         // A dyn JSON value sought in a list of numbers is a number (SPEC.md, "JSON numbers").
         yield return Case("product", "!(product.metadata.delta in [3, 5])", TestDialects.PostgreSql,
             "NOT (CASE WHEN jsonb_typeof(product.metadata->'delta') = 'null' THEN FALSE ELSE (product.metadata->>'delta')::numeric = ANY(ARRAY[3, 5]) END)");

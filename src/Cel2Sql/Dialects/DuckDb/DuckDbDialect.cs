@@ -243,22 +243,55 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
     /// </summary>
     public override void WriteJsonDynMembership(StringBuilder w, bool isJsonb, SqlWriter writeRoot, IReadOnlyList<string> path,
         SqlWriter writeJson, SqlWriter writeListForm, SqlWriter writeKey, bool mapOnly, bool coalesce,
-        bool keyIsConstant, string? element, bool keyNullIsFalse) =>
-        WriteJsonTypeCase(w, () =>
+        string? element, JsonSought sought, bool top) =>
+        WriteJsonDynCase(w, () =>
         {
             w.Append("json_type(");
             writeJson();
             w.Append(')');
         }, "ARRAY", "OBJECT", writeListForm, () =>
         {
-            if (keyNullIsFalse) w.Append("COALESCE(");
             w.Append("list_contains(json_keys(");
             writeJson();
             w.Append("), ");
             writeKey();
             w.Append(')');
-            if (keyNullIsFalse) w.Append(", FALSE)");
-        }, mapOnly, coalesce);
+        }, writeKey, mapOnly, coalesce, sought, top, nullColumnCase: true, guardsFailingKey: true);
+
+    /// <summary>
+    /// <c>EXISTS (SELECT 1 FROM (SELECT value AS "$value" FROM json_each(X)) WHERE ...)</c>:
+    /// for a column <c>json_type("$value") IN ('VARCHAR', 'NULL') AND json_extract_string("$value",
+    /// '$') IS NOT DISTINCT FROM v</c>, for a number a <c>CASE</c> on the element's JSON type;
+    /// <c>json_extract_string</c> gives a number or a bool as its text.
+    /// </summary>
+    public override void WriteJsonListMembershipTyped(StringBuilder w, bool isJsonb, JsonSought sought, SqlWriter writeValue, SqlWriter writeJson)
+    {
+        w.Append("EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(");
+        writeJson();
+        if (sought == JsonSought.Number)
+        {
+            w.Append(")) WHERE CASE WHEN json_type(\"$value\") IN ('BIGINT', 'UBIGINT', 'DOUBLE') THEN (\"$value\"->>'$')::DOUBLE = ");
+            writeValue();
+            w.Append(" ELSE FALSE END)");
+            return;
+        }
+        if (sought is JsonSought.NumberValue or JsonSought.BoolValue)
+        {
+            // A NULL value is CEL's null, equal to a JSON null element only.
+            bool number = sought == JsonSought.NumberValue;
+            w.Append(number
+                ? ")) WHERE CASE WHEN json_type(\"$value\") IN ('BIGINT', 'UBIGINT', 'DOUBLE') THEN (\"$value\"->>'$')::DOUBLE = "
+                : ")) WHERE CASE WHEN json_type(\"$value\") = 'BOOLEAN' THEN (\"$value\"->>'$')::BOOLEAN = ");
+            writeValue();
+            w.Append(" WHEN json_type(\"$value\") = 'NULL' THEN ");
+            writeValue();
+            w.Append(" IS NULL ELSE FALSE END)");
+            return;
+        }
+        w.Append(")) WHERE json_type(\"$value\") IN ('VARCHAR', 'NULL') AND json_extract_string(\"$value\", '$') IS NOT DISTINCT FROM ");
+        writeValue();
+        w.Append(')');
+    }
 
     public override void WriteJsonExistence(StringBuilder w, bool isJsonb, string fieldName, SqlWriter writeBase)
     {
@@ -267,6 +300,48 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         string escapedField = EscapeJsonFieldName(fieldName);
         w.Append(", '$.").Append(escapedField).Append("')");
     }
+
+    /// <summary><c>json_type(r) = 'ARRAY'</c>.</summary>
+    public override void WriteJsonElementIsArray(StringBuilder w, bool isJsonb, string iterVar) =>
+        w.Append("json_type(").Append(iterVar).Append(") = 'ARRAY'");
+
+    /// <summary><c>json_type(r, '$[0]') IN ('BIGINT', 'UBIGINT', 'DOUBLE')</c>.</summary>
+    public override void WriteJsonElementIndexIsType(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind? kind) =>
+        w.Append("json_type(").Append(iterVar).Append(", '$[").Append(index).Append("]')")
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('BIGINT', 'UBIGINT', 'DOUBLE')",
+                JsonElementKind.String => " = 'VARCHAR'",
+                JsonElementKind.Bool => " = 'BOOLEAN'",
+                _ => " = 'NULL'",
+            });
+
+    /// <summary><c>json_extract_string(r, '$[0]')::DOUBLE</c>.</summary>
+    public override void WriteJsonElementIndexAs(StringBuilder w, bool isJsonb, string iterVar, long index, JsonElementKind kind) =>
+        w.Append("json_extract_string(").Append(iterVar).Append(", '$[").Append(index).Append("]')")
+            .Append(kind switch { JsonElementKind.Number => "::DOUBLE", JsonElementKind.Bool => "::BOOLEAN", _ => "" });
+
+    /// <summary>
+    /// <c>json_type(r) IN ('BIGINT', 'UBIGINT', 'DOUBLE')</c>, <c>= 'VARCHAR'</c>, <c>= 'BOOLEAN'</c>
+    /// (conformance SPEC.md, "Loop elements compared with a value").
+    /// </summary>
+    public override void WriteJsonElementIsType(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        w.Append("json_type(").Append(iterVar).Append(')')
+            .Append(kind switch
+            {
+                JsonElementKind.Number => " IN ('BIGINT', 'UBIGINT', 'DOUBLE')",
+                JsonElementKind.String => " = 'VARCHAR'",
+                _ => " = 'BOOLEAN'",
+            });
+
+    /// <summary><c>(r-&gt;&gt;'$')::DOUBLE</c>, <c>(r-&gt;&gt;'$')</c>, <c>(r-&gt;&gt;'$')::BOOLEAN</c>.</summary>
+    public override void WriteJsonElementAs(StringBuilder w, bool isJsonb, string iterVar, JsonElementKind kind) =>
+        w.Append('(').Append(iterVar).Append("->>'$')")
+            .Append(kind switch { JsonElementKind.Number => "::DOUBLE", JsonElementKind.Bool => "::BOOLEAN", _ => "" });
+
+    /// <summary><c>r IS NULL</c>: <c>CAST(... AS JSON[])</c> gives SQL NULL for a JSON null element.</summary>
+    public override void WriteJsonElementNullTest(StringBuilder w, bool isJsonb, string iterVar, bool negated) =>
+        w.Append(iterVar).Append(negated ? " IS NOT NULL" : " IS NULL");
 
     public override void WriteJsonArrayElements(StringBuilder w, bool isJsonb, bool asText, SqlWriter writeExpr)
     {
@@ -374,7 +449,8 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
         }), "INTEGER");
 
     /// <summary>
-    /// <c>EXISTS (SELECT 1 FROM json_each(arr) WHERE json_extract_string(value, '$') = elem)</c>.
+    /// <c>EXISTS (SELECT 1 FROM (SELECT value AS "$value" FROM json_each(arr)) WHERE
+    /// json_extract_string("$value", '$') = elem)</c>.
     /// The <c>value</c> column of <c>json_each</c> is JSON, and comparing it with a string
     /// parses the string as JSON, which fails ("Malformed JSON"); <c>json_extract_string</c>
     /// gives the element as text.
@@ -407,9 +483,12 @@ public sealed class DuckDbDialect : DialectBase, IIndexAdvisor
 
     private static void WriteJsonEachMembership(StringBuilder w, SqlWriter writeElem, SqlWriter writeArray)
     {
-        w.Append("EXISTS (SELECT 1 FROM json_each(");
+        // json_each's columns under a name no CEL identifier can be, so a bare name in the
+        // value sought is a column of the outer row (conformance SPEC.md, "Columns of a loop
+        // source").
+        w.Append("EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(");
         writeArray();
-        w.Append(") WHERE json_extract_string(value, '$') = ");
+        w.Append(")) WHERE json_extract_string(\"$value\", '$') = ");
         writeElem();
         w.Append(')');
     }
