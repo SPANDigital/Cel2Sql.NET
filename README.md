@@ -747,6 +747,22 @@ If you already hold a type-checked Cel.NET `Ast`, wrap it directly with
 > `'$.rows[' || (K) || ']'`, `JSON_QUERY_ARRAY(...)[SAFE_OFFSET(K)]`). Where the outermost field of
 > a Spark `from_json` schema is `_corrupt_record`, the call names another corrupt-record column.
 >
+> Suite v0.35.0 (SPEC.md, "Columns of a loop source", "Loop elements compared with a value",
+> "JSON lists", "Computed list indexes"): the columns of every loop source have names no CEL
+> identifier can be, so an outer column named `value` or `key` is never read as the element:
+> `jsonb_array_elements(X) AS r(r)` on PostgreSQL, ``COLUMNS(`$value` ...)`` on MySQL (and a
+> private column for the derived table of a `map()` or `filter()` beside a column named `value`),
+> `(SELECT value AS "$value", type AS "$type" FROM json_each(X)) AS r` on SQLite, whose argument
+> is read through `(SELECT value AS "$json")` where it names a column of `json_each`. A loop
+> element compared with a number, a bool or `null`, ordered, or indexed is compared under a test
+> of its JSON type, `CASE WHEN jsonb_typeof(r) = 'number' THEN (r #>> '{}')::numeric = 1 ELSE
+> FALSE END`; Spark and OpenSearch refuse it. A NULL column sought in a JSON object is NULL, as
+> cel-go fails there. A number, or an int, uint, double or bool value, sought in a `dyn` JSON list
+> matches JSON values of its type only, and no object's keys. A computed index that is a double or
+> `dyn()` is read where it is a whole number in range, and an index read through another list index
+> is a number too. A literal index into a list column that is negative or 2^31 or more reads
+> nothing, `NULL = 'good'`.
+>
 > `!x` as an operand of a comparison is parenthesized, `active = (NOT adult)`
 > (`active = (adult = false)` on OpenSearch): `active = NOT adult` is a syntax error on MySQL and
 > Spark. A Spark accessor with a zone reads `from_utc_timestamp(created_at, 'Asia/Tokyo')`, which
@@ -1089,7 +1105,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET — this library | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.34.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.34.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.35.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.35.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
